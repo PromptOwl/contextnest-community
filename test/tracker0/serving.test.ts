@@ -1,7 +1,8 @@
 /**
  * Tracker 0 — serving tasks into a live view (`nest-data` of a `data {select}`
  * block) and the page that carries the bridge. Rows EX-1..EX-22, EX-70, EX-71,
- * EX-73..EX-76 and EX-81 of the approved examples (2026-12-16).
+ * EX-73..EX-76 and EX-81 of PRD v3.1 (2026-12-17), and the access-table row
+ * "folder grantee (not a member)".
  *
  * Defaults (examples.md): the viewer loads
  * /nests/n1/nodes/nodes/tracker/board-view/view/hosted?mode=app with a session,
@@ -10,8 +11,8 @@
 import { describe, it, expect, beforeAll, beforeEach, afterAll } from "vitest";
 import {
   boot, buildNest, extraView, loadApp, loadPage, loadFrame, framePath, pagePath, at, asSession, asKey,
-  readOnlyKey, expectHidden, layoutData,
-  T1, T2, T3, D, A, V, SELECT, T1_UPDATED, T2_UPDATED, T1_BODY, T1_EXCERPT, T2_BODY, TASK_FIELDS,
+  readOnlyKey, withGrant, layoutData,
+  T1, T2, T3, T4, D, A, V, SELECT, T1_UPDATED, T2_UPDATED, T1_BODY, T1_EXCERPT, T2_BODY, TASK_FIELDS,
   type Ctx, type Nest,
 } from "./fixture.js";
 
@@ -38,12 +39,15 @@ beforeEach(() => {
 afterAll(() => ctx?.env.cleanup());
 
 describe("rows, columns and pickers", () => {
-  it('EX-1 editor ed: the frame loads; nest-data.t is {ok:true, kind:"data", source:"tasks"} with rows T1 and T2 only; columns are every VIEW_TASK_FIELDS name except body, columns, rank_key and rank; field_defs name estimate, severity, qa_url and age with their types', async () => {
+  it('EX-1 editor ed: the frame loads; nest-data.t is {ok:true, kind:"data", source:"tasks"} with rows T1, T2 and T3 only (T4 lacks #tracker; D is not a task); columns are every VIEW_TASK_FIELDS name except body, columns, rank_key and rank; field_defs name estimate, severity, qa_url and age with their types', async () => {
+    expect((await f.rest(ctx.u.ed, "GET", `/nodes/${T4}`)).status, "T4 is readable by ed").toBe(200);
     const { frame } = await loadApp(f, asSession(ctx.u.ed));
     expect(frame.status).toBe(200);
     const t = frame.data.t;
     expect(t).toMatchObject({ ok: true, kind: "data", source: "tasks" });
-    expect(t.rows.map((r: any) => r.id).sort()).toEqual([T1, T2].sort());
+    expect(t.rows.map((r: any) => r.id).sort()).toEqual([T1, T2, T3].sort());
+    expect(frame.raw).not.toContain(T4);
+    expect(frame.raw).not.toContain(D);
     const expected = TASK_FIELDS.filter((x) => !["body", "columns", "rank_key", "rank"].includes(x));
     expect([...t.columns].sort()).toEqual([...expected].sort());
     const defs = Object.fromEntries(t.field_defs.map((d: any) => [d.key, d.type]));
@@ -102,7 +106,7 @@ describe("rows, columns and pickers", () => {
     const vid = await extraView(f, "Due View", [{ id: "t", data: layoutData({ fields: ["title", "due"] }, f.boardId) }, htmlBlock]);
     const { frame } = await loadApp(f, asSession(ctx.u.ed), { viewId: vid });
     expect(frame.data.t.columns).toEqual(["title", "due"]);
-    expect(frame.data.t.rows.length).toBe(2);
+    expect(frame.data.t.rows.length).toBe(3);
     for (const r of frame.data.t.rows) expect(Object.keys(r).sort()).toEqual(["due", "id", "title"]);
     expect(rowOf(frame.data, T1)).toEqual({ id: T1, title: "Fix login", due: "2026-12-20" });
   });
@@ -142,23 +146,36 @@ describe("rows, columns and pickers", () => {
 });
 
 describe("read is viewer ∩ authors", () => {
-  it("EX-8 reader rd: rows are T1 and T2; the string nodes/hr/review-salaries appears nowhere in nest-data or cn-write-config", async () => {
-    await expectHidden(f, ctx.u.rd);
-    const { page, frame } = await loadApp(f, asSession(ctx.u.rd));
-    expect(frame.data.t.rows.map((r: any) => r.id).sort()).toEqual([T1, T2].sort());
-    expect(frame.raw).not.toContain(T3);
-    expect(page.config, "rd's page carries cn-write-config").not.toBeNull();
-    expect(JSON.stringify(page.config)).not.toContain(T3);
+  it("EX-8 folder grantee gr: the frame loads; rows are T1 and T2; the string nodes/hr/review-salaries appears nowhere in nest-data, and the page has no cn-write-config, because a grantee is not a member", async () => {
+    await withGrant(f, ctx.u.gr, "read", async () => {
+      const { page, frame } = await loadApp(f, asSession(ctx.u.gr));
+      expect(page.status).toBe(200);
+      expect(frame.status).toBe(200);
+      expect(frame.data.t.rows.map((r: any) => r.id).sort()).toEqual([T1, T2].sort());
+      expect(frame.raw).not.toContain(T3);
+      expect(page.config).toBeNull();
+      expect(page.body).not.toContain("cn-write-config");
+    });
   });
 
-  it("EX-9 reader rd; T2's parent is set to T3: T2 parent is null", async () => {
+  it("EX-9 folder grantee gr; o has set T2's parent to T3: the frame loads; T2 parent is null", async () => {
     const g = await buildNest(ctx);
-    await expectHidden(g, ctx.u.rd);
     const p = await g.rest(ctx.u.o, "PATCH", `/nodes/${T2}`, { parent: T3 });
     expect(p.status, JSON.stringify(p.data)).toBe(200);
-    const { frame } = await loadApp(g, asSession(ctx.u.rd));
-    expect(rowOf(frame.data, T2).parent).toBeNull();
-    expect(frame.raw).not.toContain(T3);
+    await withGrant(g, ctx.u.gr, "read", async () => {
+      const { frame } = await loadApp(g, asSession(ctx.u.gr));
+      expect(rowOf(frame.data, T2).parent).toBeNull();
+      expect(frame.raw).not.toContain(T3);
+    });
+  });
+
+  it('EX-15 folder grantee gr; the layout sets board:"b-1"; b-1 ranks tag:stage::todo = [T3, T1]: the frame loads; T1 rank is 0, and nothing in nest-data names T3', async () => {
+    const g = await buildNest(ctx, { rankTodo: [T3, T1], layout: { board: "b-1" } });
+    await withGrant(g, ctx.u.gr, "read", async () => {
+      const { frame } = await loadApp(g, asSession(ctx.u.gr));
+      expect(rowOf(frame.data, T1).rank).toBe(0);
+      expect(frame.raw).not.toContain(T3);
+    });
   });
 
   it('EX-10 org reader or; T1\'s severity is "low" in approved v4 and "high" in draft v5: T1 fields.severity is "low", version is 4 and status is "published"', async () => {
@@ -209,23 +226,14 @@ describe("boards and limits", () => {
     expect(frame.data.t.board).toEqual({ id: f.boardId, name: "Tracker board", dimension: "tag", tag_namespace: "stage" });
   });
 
-  it("EX-15 editor ed; b-1 ranks tag:stage::todo = [T3, T1]: T1 rank is 0", async () => {
-    const g = await buildNest(ctx, { rankTodo: [T3, T1], layout: { board: "b-1" } });
-    await expectHidden(g, ctx.u.ed);
-    const { frame } = await loadApp(g, asSession(ctx.u.ed));
-    expect(rowOf(frame.data, T1).rank).toBe(0);
-  });
-
   it('EX-16 editor ed; the layout\'s board is a private board created by o: nest-data.t is {ok:false, kind:"data", error:"not_found"}', async () => {
     const g = await buildNest(ctx, { layout: { board: "private" } });
     const { frame } = await loadApp(g, asSession(ctx.u.ed));
     expect(frame.data.t).toEqual({ ok: false, kind: "data", error: "not_found" });
   });
 
-  it("EX-17 editor ed; 3 matching tasks; limit:2: 2 rows, truncated:true", async () => {
+  it("EX-17 editor ed; 3 matching tasks (the fixture's T1, T2 and T3); limit:2: 2 rows, truncated:true", async () => {
     const g = await buildNest(ctx, { layout: { limit: 2 } });
-    const third = await g.rest(ctx.u.o, "POST", "/nodes", { title: "Third task", content: "three", type: "task", folder: "tracker", tags: ["tracker"] });
-    expect(third.status).toBe(201);
     const { frame } = await loadApp(g, asSession(ctx.u.ed));
     expect(frame.data.t.rows).toHaveLength(2);
     expect(frame.data.t.truncated).toBe(true);
@@ -266,7 +274,9 @@ describe("boards and limits", () => {
 });
 
 describe("who gets a page at all", () => {
-  it('EX-22 superadmin sa, not a member of n1: GET the view page, then the frame — both answer 404 {error:"Not found"}, neither body contains "Fix login", and there is no cn-write-config', async () => {
+  it('EX-22 superadmin sa, not a member of n1 (serverAdmin-only access): GET the view page, then the frame — both answer 404 {error:"Not found"}, the same as for a non-member; neither body contains "Fix login", and there is no cn-write-config', async () => {
+    // Negative space (answers Q1): the general rule admits sa to T1 today, so the view path does its own membership check.
+    expect((await ctx.app.request(`/nests/${f.nestId}/nodes/${T1}`, { headers: { Cookie: ctx.u.sa.cookie } })).status, "GET T1 as sa").toBe(200);
     for (const path of [pagePath(f), framePath(f)]) {
       const res = await ctx.app.request(path, { headers: { Cookie: ctx.u.sa.cookie } });
       expect(res.status, path).toBe(404);
@@ -295,6 +305,21 @@ describe("who gets a page at all", () => {
     const frame = await loadFrame(f, asKey(key), page.frameSrc("h") ?? framePath(f));
     expect(frame.status).toBe(200);
     expect(frame.data.t.rows.map((r: any) => r.id)).toContain(T1);
+  });
+});
+
+describe("access table: folder grantee (not a member)", () => {
+  it("EX-8 AT-grantee-nobridge folder grantees gr (read) and gw (write): the page has no cn-write-config and the frame no nest-write-token, so create, update, move, assign, comment and open have no bridge", async () => {
+    for (const [who, role] of [[ctx.u.gr, "read"], [ctx.u.gw, "write"]] as const) {
+      await withGrant(f, who, role, async () => {
+        const { page, frame } = await loadApp(f, asSession(who));
+        expect(page.status, who.email).toBe(200);
+        expect(frame.data.t.rows.map((r: any) => r.id).sort(), who.email).toEqual([T1, T2].sort());
+        expect(page.config, who.email).toBeNull();
+        expect(page.body, who.email).not.toContain("cn-write-config");
+        expect(frame.token, who.email).toBeNull();
+      });
+    }
   });
 });
 

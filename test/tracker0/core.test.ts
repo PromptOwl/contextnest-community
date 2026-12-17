@@ -6,6 +6,7 @@
  *   write.ts: WRITE_CAPS.MAX_TASK_OPS, WRITE_CAPS.SERVER_PER_MINUTE, viaHeader,
  *             parseViaHeader
  *   board-service.ts: mergeRank
+ *   engine: VIEW_TASK_FIELDS (Community imports it; answers QE2)
  *
  * Each test carries the id of the example row whose rule it computes; the same
  * row is also covered end to end in serving / bridge / rest / mcp tests.
@@ -14,7 +15,8 @@ import { describe, it, expect } from "vitest";
 import * as core from "../../src/views/core.js";
 import * as write from "../../src/views/write.js";
 import * as boards from "../../src/nests/board-service.js";
-import { T1, T2, T3, V, A, VIA, T1_BODY, T1_EXCERPT, T2_BODY, TASK_FIELDS } from "./fixture.js";
+import * as engine from "@promptowl/contextnest-engine";
+import { T1, T2, T3, T4, V, A, VIA, T1_BODY, T1_EXCERPT, T2_BODY, TASK_FIELDS } from "./fixture.js";
 
 const c = core as any;
 const w = write as any;
@@ -52,6 +54,12 @@ describe("core constants", () => {
 
   it("EX-1 core: VIEW_TASK_FIELDS is title, body, excerpt, status, stage, columns, rank_key, rank, assignee, due, priority, parent, tags, ticket, fields, version, updated_at", () => {
     expect([...(c.VIEW_TASK_FIELDS ?? [])]).toEqual(TASK_FIELDS);
+  });
+
+  it("EX-1 core: core.VIEW_TASK_FIELDS is the engine's exported list, imported rather than redefined (one list)", () => {
+    const fromEngine = (engine as any).VIEW_TASK_FIELDS;
+    expect(Array.isArray(fromEngine), "the engine exports VIEW_TASK_FIELDS").toBe(true);
+    expect(c.VIEW_TASK_FIELDS).toBe(fromEngine);
   });
 
   it("EX-57 core: WRITE_CAPS.MAX_TASK_OPS is 1", () => {
@@ -95,7 +103,7 @@ describe("visibleRank", () => {
     expect(visibleRank([T1], T2, readable)).toBeNull();
   });
 
-  it("EX-15 core: ranks [T3, T1] with T3 unreadable give T1 rank 0", () => {
+  it("EX-15 core: ranks [T3, T1] with T3 unreadable (the folder grantee gr) give T1 rank 0", () => {
     const visibleRank = fn(c, "visibleRank");
     expect(visibleRank([T3, T1], T1, new Set([T1, T2]))).toBe(0);
   });
@@ -160,10 +168,26 @@ describe("via header", () => {
 });
 
 describe("mergeRank", () => {
-  it("EX-37 core: stored [T3, T1], incoming [T1, X], T3 unreadable → [T3, T1, X]", () => {
+  const X = "nodes/add-sso";
+
+  it("EX-37 core: stored [T4, T1], incoming [T1, X], T4 absent and readable → [T4, T1, X] (T4, which the view never showed, keeps its place)", () => {
     const mergeRank = fn(b, "mergeRank");
-    const X = "nodes/add-sso";
+    expect(mergeRank([T4, T1], [T1, X], new Set([T1, T2, T3, T4, X]))).toEqual([T4, T1, X]);
+  });
+
+  it("EX-37 core: stored [T3, T1], incoming [T1, X], T3 absent and unreadable → [T3, T1, X]", () => {
+    const mergeRank = fn(b, "mergeRank");
     expect(mergeRank([T3, T1], [T1, X], new Set([T1, T2, X]))).toEqual([T3, T1, X]);
+  });
+
+  it("EX-37 core: an unreadable id sent in incoming is dropped: stored [T1], incoming [T3, T1], T3 unreadable → [T1]", () => {
+    const mergeRank = fn(b, "mergeRank");
+    expect(mergeRank([T1], [T3, T1], new Set([T1, T2]))).toEqual([T1]);
+  });
+
+  it("EX-37 core: a full-column order behaves as before: stored [T1, T2], incoming [T2, T1] → [T2, T1]", () => {
+    const mergeRank = fn(b, "mergeRank");
+    expect(mergeRank([T1, T2], [T2, T1], new Set([T1, T2]))).toEqual([T2, T1]);
   });
 
   it("EX-85 core: stored [T1], incoming [T1] → [T1]", () => {

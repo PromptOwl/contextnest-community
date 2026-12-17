@@ -18,11 +18,8 @@ beforeAll(async () => {
 
 afterAll(() => ctx?.env.cleanup());
 
-/** Find `key` anywhere in a tool's structured error (top level or under details). */
-const pick = (data: any, key: string) => data?.[key] ?? data?.details?.[key];
-
 describe("MCP parity", () => {
-  it('EX-82 agent with a read-write key of ed over MCP: context_create a view with view:{blocks:[{id:"t", data:{select:"type:task + #tracker", board:"b-1"}}, {id:"h", html:{ref:"nodes/tracker/app", data_from:["t"], write_to:["t"]}}]}, and read the tools/list descriptions → created; the context_create description has TASK_APP_RECIPE (at most 400 characters), which names data.select, the gesture rule and the two-step drag with no rollback', async () => {
+  it('EX-82 agent with a read-write key of ed over MCP: context_create a view with view:{blocks:[{id:"t", data:{select:"type:task + #tracker", board:"b-1"}}, {id:"h", html:{ref:"nodes/tracker/app", data_from:["t"], write_to:["t"]}}]}, and read the tools/list descriptions → created; the context_create description contains TASK_APP_RECIPE, which is exported from src/views/app-recipe.ts beside APP_RECIPE, is at most 400 characters and contains the literal strings data.select, gesture, two-step and no rollback', async () => {
     const f = await buildNest(ctx);
     const key = await readWriteKey(f, ctx.u.ed);
     const view = {
@@ -36,26 +33,25 @@ describe("MCP parity", () => {
 
     const tools = (await mcp(f, key, "tools/list", {})).result.tools as any[];
     const create = tools.find((t) => t.name === "context_create");
-    const tools_ = await import("../../src/mcp/tools.js");
-    const recipe = (tools_ as any).TASK_APP_RECIPE;
-    expect(typeof recipe, "TASK_APP_RECIPE is exported next to TOOL_DEFINITIONS").toBe("string");
+    const mod = (await import("../../src/views/app-recipe.js")) as any;
+    expect(typeof mod.APP_RECIPE, "APP_RECIPE lives in the same module").toBe("string");
+    const recipe = mod.TASK_APP_RECIPE;
+    expect(typeof recipe, "TASK_APP_RECIPE is exported from src/views/app-recipe.ts").toBe("string");
     expect(recipe.length).toBeLessThanOrEqual(400);
     expect(create.description).toContain(recipe);
-    expect(recipe).toContain("data.select");
-    expect(recipe).toMatch(/gesture/i);
-    expect(recipe).toMatch(/two[- ]step/i);
-    expect(recipe).toMatch(/no rollback|not rolled back|isn't rolled back/i);
+    for (const literal of ["data.select", "gesture", "two-step", "no rollback"]) expect(recipe).toContain(literal);
   });
 
-  it('EX-83 agent with a key of ed; T1 head 5: context_update {id:"nodes/tracker/fix-login", due:"2027-01-05", base_version:4} → tool error VALIDATION_FAILED with {conflict:true, current_version:5}, and T1 is unchanged', async () => {
+  it('EX-83 agent with a key of ed; T1 head 5: context_update {id:"nodes/tracker/fix-login", due:"2027-01-05", base_version:4} → tool error VALIDATION_FAILED with {conflict:true, current_version:5} at the top of structuredContent, and T1 is unchanged', async () => {
     const f = await buildNest(ctx);
     expect((await f.rest(ctx.u.o, "PATCH", `/nodes/${T1}`, { priority: "medium" })).status).toBe(200);
     const key = await readWriteKey(f, ctx.u.ed);
     const r = await callTool(f, key, "context_update", { id: T1, due: "2027-01-05", base_version: 4 });
     expect(r.isError).toBe(true);
     expect(r.data?.code).toBe("VALIDATION_FAILED");
-    expect(pick(r.data, "conflict")).toBe(true);
-    expect(pick(r.data, "current_version")).toBe(5);
+    expect(typeof r.data?.message).toBe("string");
+    expect(r.data?.conflict).toBe(true);
+    expect(r.data?.current_version).toBe(5);
     const now = await f.node(T1);
     expect(now.version).toBe(5);
     expect(now.due).toBe("2026-12-20");
@@ -75,7 +71,7 @@ describe("MCP parity", () => {
     const { mergeRank } = (await import("../../src/nests/board-service.js")) as any;
     expect(typeof mergeRank).toBe("function");
     const stored = (await boardRanks(f))["tag:stage::todo"];
-    const readable = new Set<string>([T1, "nodes/tracker/write-docs"]);
+    const readable = new Set<string>([T1, "nodes/tracker/write-docs", "nodes/hr/review-salaries", "nodes/ops/rotate-keys"]); // ed reads every task
     const expected = mergeRank(stored, [T1], readable);
     const r = await callTool(f, key, "context_board_rank", { board: f.boardId, key: "tag:stage::todo", order: [T1] });
     expect(r.isError, r.text).toBe(false);

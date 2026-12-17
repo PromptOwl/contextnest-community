@@ -138,3 +138,38 @@ These are rows or fixture lines that are ambiguous, can't be tested as written, 
 
 - `packages/engine/package-lock.json` is stale (v0.4.1, with pnpm paths), and `npm ci --ignore-scripts` fails on it with `Cannot read properties of null (reading 'edgesOut')`.
 - The red run used `pnpm@9 install --frozen-lockfile --ignore-scripts --config.node-linker=hoisted` at the repo root, into the `t0-engine-nm` volume.
+
+## Answers applied (PRD v3.1, 2026-12-17)
+
+- Q1: T3 is readable by every member; `gr`/`gw` folder grants (`withGrant` in fixture.ts) cover EX-8, EX-9, EX-15, EX-44, each asserting the grantee's 404 on T3 first and deleting the grant after. T4 `nodes/ops/rotate-keys` covers EX-36, EX-37, EX-43; EX-78 uses `nodes/tracker/ghost`. `restrictToOwnerAndAdmin()` is gone. EX-22 also asserts that `GET T1` as `sa` answers 200 today (negative space). Pure-core `mergeRank` now covers absent+readable, absent+unreadable, an unreadable id in `incoming` (dropped), and a full-column order.
+- Q5 (EX-50), Q6 (EX-62), Q7 (EX-40), Q8 (EX-34, exact body), Q12 (EX-28 `client.via_view` as `ed`; EX-42 `viaView`), Q13 (EX-83 top level only), Q14 (EX-82 from `src/views/app-recipe.js`, literal substrings), Q16 (n1 set private explicitly), Q19 (see R2-1): rows rewritten to the new text.
+- QE2: `core.test.ts` checks that `core.VIEW_TASK_FIELDS` is the engine's exported list (same reference).
+- EX-87..EX-90 adopted; missing-examples.md emptied.
+
+## Round 2
+
+**R2-1. Q19: the `task_rules` route (fixture)**
+
+- `PATCH /nests/n1 {task_rules:{…, ticket_prefix:"TRK"}}` answers 2xx today but the prefix is not applied: T1 gets `#ticket:t1-1` (from the nest name), not `#ticket:trk-1`.
+- The same whole object sent to `PATCH /nests/n1/settings` gives `#ticket:trk-1`. The fixture (and the Playwright helper) use `/settings`, and the fixture asserts T1 has `#ticket:trk-1` before any row runs.
+- Please confirm `/settings` is the intended route, or say that `PATCH /nests/:id` is meant to apply `task_rules` (then it's a bug outside this PRD).
+
+**R2-2. EX-50: "`ad`'s review stays open"**
+
+- The public interfaces name no read-back for an open review. The test checks that T1's head stays v5 with `ad`'s draft (`priority:"medium"`), and that `base_version:4` then gives 409. Which route or field shows the review is still open (e.g. node `status:"pending_review"`, a reviews list)?
+
+**R2-3. Folder write grantee `gw` writing with `X-CN-Via-View`**
+
+- The new access row says "no bridge" for grantees, and the answers say the via-view write guard checks membership. No row says what `gw` gets if it sends the header itself (e.g. `PATCH T1 {due, base_version:4}` with `X-CN-Via-View: <via>`): 404 as a non-member (like EX-89), or 403 `view_write_refused`? No test was written.
+
+**R2-4. Fixture line: grants "for EX-8, EX-9, EX-15, EX-44, EX-87"**
+
+- EX-87 is the removed member `rm` and names no grantee. The EX-87 tests use no grant. Assumed a typo.
+
+**R2-5. EX-62: reading back "A v2 approved"**
+
+- The setup asserts an entry with `version ≥ 2` whose `status` matches `approved` or `published` in `GET …/app/versions`. If the versions list names approval differently, please give the key.
+
+**R2-6. Running Community against the engine change (not a row; run steps)**
+
+- Community resolves `@promptowl/contextnest-engine` from npm (`^3.7.0`). Until an engine with the `data {select}` arm is installed in Community's `node_modules`, 92 Community tests stay red at the fixture's "create V" (400 `blocks.0.data.binding: Required`). That is missing behaviour, but it hides each row's own result. How will the developer's PR link the engine branch (published version bump, `file:`/link, or a vendored build)? The run steps need it.

@@ -1,19 +1,25 @@
 /**
- * Tracker 0 — the shared fixture of the approved examples (2026-12-16), built
- * through the public REST routes only, plus the harness that runs the shipped
- * write bridge (WRITE_BRIDGE_JS) against a fake window.
+ * Tracker 0 — the shared fixture of the approved examples (PRD v3.1,
+ * 2026-12-17), built through the public REST routes only, plus the harness
+ * that runs the shipped write bridge (WRITE_BRIDGE_JS) against a fake window.
  *
- * Fixture (examples.md "Fixtures used by every row"):
- *   Nest n1, governed, stage namespace `stage` (todo, doing, done), ticket
- *   prefix TRK; fields estimate/severity/qa_url (task), region (document only),
- *   age (time_in_status, task).
+ * Fixture (PRD "Fixtures used by every row"):
+ *   Nest n1, governed, private; task_rules (the whole object; see R2-1)
+ *   {exclusive_namespaces:["stage"], default_stage_tag:"stage:todo",
+ *   stage_order:["todo","doing","done"], ticket_numbering:true,
+ *   ticket_prefix:"TRK"}, set before T1; fields estimate/severity/qa_url
+ *   (task), region (document only), age (time_in_status, task).
  *   T1 nodes/tracker/fix-login "Fix login" (400 code points, v4, updated
  *   2026-12-15T10:00:00Z), T2 nodes/tracker/write-docs "Write docs" (40 code
  *   points, parent T1, v2, updated 2026-12-14T09:00:00Z), T3
- *   nodes/hr/review-salaries (only o and ad read it — questions.md Q1), doc D
- *   nodes/tracker/notes. Artifact A nodes/tracker/app (approved v1 by ed). View
- *   V nodes/tracker/board-view (approved v2 by o, `view:app`). Board b-1
- *   "Tracker board" (tag board on `stage`, todo rank [T1]).
+ *   nodes/hr/review-salaries (#tracker #stage:todo; every member reads it, the
+ *   folder grantees gr/gw don't), T4 nodes/ops/rotate-keys (#stage:todo only:
+ *   readable, never a row), created in that order; doc D nodes/tracker/notes.
+ *   Artifact A nodes/tracker/app (approved v1 by ed). View V
+ *   nodes/tracker/board-view (approved v2 by o, `view:app`). Board b-1
+ *   "Tracker board" (shared tag board on `stage`, todo rank [T1]).
+ *   Folder grantees gr (read) and gw (write) on nodes/tracker exist only inside
+ *   the rows that name them (`withGrant`), and are removed after.
  *
  * The clock: updated_at and time-in-status come from `Date`; the fixture fakes
  * only `Date` (vi.useFakeTimers({ toFake: ["Date"] })) while it writes — the
@@ -30,6 +36,7 @@ export type User = { apiKey: string; userId: string; email: string; cookie: stri
 export const T1 = "nodes/tracker/fix-login";
 export const T2 = "nodes/tracker/write-docs";
 export const T3 = "nodes/hr/review-salaries";
+export const T4 = "nodes/ops/rotate-keys";
 export const D = "nodes/tracker/notes";
 export const A = "nodes/tracker/app";
 export const V = "nodes/tracker/board-view";
@@ -65,7 +72,7 @@ var on=document.getElementById("open-on-load");if(on)on.onclick=function(){};});
 </script></head><body><ul id="rows"></ul><pre id="result"></pre></body></html>`;
 
 export interface Users {
-  o: User; ad: User; ed: User; rd: User; rm: User; sa: User; or: User; pu: User; ana: User;
+  o: User; ad: User; ed: User; rd: User; rm: User; sa: User; or: User; pu: User; ana: User; gr: User; gw: User;
 }
 
 export interface Ctx {
@@ -74,7 +81,7 @@ export interface Ctx {
   u: Users;
 }
 
-/** One app per test file: the nine principals of the examples. */
+/** One app per test file: the principals of the examples. */
 export async function boot(): Promise<Ctx> {
   const env = setupTestEnv();
   const app = await createTestApp("key", { superAdmins: ["sa@t.test"] });
@@ -88,6 +95,8 @@ export async function boot(): Promise<Ctx> {
     ["or", "or@t.test", "Org Reader"],
     ["pu", "pu@t.test", "Public Reader"],
     ["ana", "ana@t.test", "Ana"],
+    ["gr", "gr@t.test", "Grant Reader"],
+    ["gw", "gw@t.test", "Grant Writer"],
   ];
   const u = {} as Users;
   let n = 0;
@@ -120,6 +129,8 @@ export interface NestOpts {
   /** A second html block `h2` writing to `t` as well (EX-59): html ids become h1 and h2. */
   twoWriters?: boolean;
   visibility?: "private" | "org" | "public";
+  /** false: build n1 without V (REST-only rows that never load the view: EX-44, EX-47, EX-72, EX-90). */
+  view?: boolean;
 }
 
 export interface Nest {
@@ -162,9 +173,11 @@ export async function buildNest(ctx: Ctx, opts: NestOpts = {}): Promise<Nest> {
   const base = `/nests/${nestId}`;
   const rest = (who: User, method: string, path: string, body?: unknown) => req(who, method, `${base}${path}`, body);
 
+  // answers Q19 names PATCH /nests/n1; that route answers 2xx but ignores ticket_prefix today (T1 got
+  // #ticket:t1-1), so the fixture sends the same whole object to PATCH /nests/n1/settings
+  // (questions.md Round 2, R2-1). Sent before T1.
   await must(
     rest(u.o, "PATCH", "/settings", {
-      ...(opts.t1Prime === "tag" ? { prime_tags: ["prime"] } : {}),
       task_rules: {
         exclusive_namespaces: ["stage"],
         default_stage_tag: "stage:todo",
@@ -173,8 +186,11 @@ export async function buildNest(ctx: Ctx, opts: NestOpts = {}): Promise<Nest> {
         ticket_prefix: "TRK",
       },
     }),
-    "n1 settings",
+    "n1 task_rules",
   );
+  if (opts.t1Prime === "tag") await must(rest(u.o, "PATCH", "/settings", { prime_tags: ["prime"] }), "n1 prime tags");
+  // answers Q16: n1 is private.
+  await must(rest(u.o, "PATCH", "/visibility", { visibility: "private" }), "n1 private");
   const members: [User, string][] = [[u.ad, "admin"], [u.ed, "write"], [u.rd, "read"], [u.ana, "write"]];
   if (opts.withRm) members.push([u.rm, "write"]);
   const collab: Record<string, string> = {};
@@ -233,6 +249,8 @@ export async function buildNest(ctx: Ctx, opts: NestOpts = {}): Promise<Nest> {
     });
   }
   expect((await rest(u.o, "GET", `/nodes/${T1}`)).data.node.version, "T1 is at v4").toBe(4);
+  const t1Tags = (await rest(u.o, "GET", `/nodes/${T1}`)).data.node.tags;
+  expect(t1Tags, `task_rules applied: T1 is #ticket:trk-1 (tags ${JSON.stringify(t1Tags)})`).toContain("#ticket:trk-1");
   // ana was on the nest when T1 was assigned; the roster (EX-20) is o, ad, ed and rd.
   await must(rest(u.o, "DELETE", `/collaborators/${collab["ana@t.test"]}`), "remove ana");
 
@@ -263,7 +281,12 @@ export async function buildNest(ctx: Ctx, opts: NestOpts = {}): Promise<Nest> {
     "create T3",
   );
   expect(t3.node.id).toBe(T3);
-  await restrictToOwnerAndAdmin(ctx, nestId, T3);
+
+  const t4 = await must(
+    rest(u.o, "POST", "/nodes", { title: "Rotate keys", content: "Quarterly.", type: "task", folder: "ops", tags: ["stage:todo"] }),
+    "create T4",
+  );
+  expect(t4.node.id).toBe(T4);
 
   const d = await must(
     rest(u.o, "POST", "/nodes", { title: "Notes", content: "Tracker notes.", folder: "tracker", tags: ["tracker"], fields: { region: "EMEA" } }),
@@ -283,26 +306,7 @@ export async function buildNest(ctx: Ctx, opts: NestOpts = {}): Promise<Nest> {
   }
 
   // V, written by o, approved v2.
-  const data = layoutData(opts.layout, boardId, privateBoardId);
-  const html = opts.twoWriters
-    ? [
-        { id: "h1", html: { ref: A, data_from: ["t"], write_to: ["t"] } },
-        { id: "h2", html: { ref: A, data_from: ["t"], write_to: ["t"] } },
-      ]
-    : [{ id: "h", html: { ref: A, data_from: ["t"], write_to: ["t"] } }];
-  const view = await must(
-    rest(u.o, "POST", "/nodes", {
-      title: "Board View",
-      type: "view",
-      folder: "tracker",
-      content: "Tracker.",
-      tags: ["view:app"],
-      view: { blocks: [{ id: "t", data }, ...html] },
-    }),
-    "create V (needs the engine's data {select} arm)",
-  );
-  expect(view.node.id).toBe(V);
-  await must(rest(u.o, "PATCH", `/nodes/${V}`, { content: "Tracker board." }), "V v2");
+  if (opts.view !== false) await buildView(rest, u.o, opts, boardId, privateBoardId);
 
   if (opts.visibility && opts.visibility !== "private") {
     await must(
@@ -315,6 +319,31 @@ export async function buildNest(ctx: Ctx, opts: NestOpts = {}): Promise<Nest> {
   return { ctx, nestId, boardId, privateBoardId, enc: encodeURIComponent(nestId), rest, node, collab };
 }
 
+type Rest = (who: User, method: string, path: string, body?: unknown) => Promise<{ status: number; data: any }>;
+
+async function buildView(rest: Rest, o: User, opts: NestOpts, boardId: string, privateBoardId: string | null) {
+  const data = layoutData(opts.layout, boardId, privateBoardId);
+  const html = opts.twoWriters
+    ? [
+        { id: "h1", html: { ref: A, data_from: ["t"], write_to: ["t"] } },
+        { id: "h2", html: { ref: A, data_from: ["t"], write_to: ["t"] } },
+      ]
+    : [{ id: "h", html: { ref: A, data_from: ["t"], write_to: ["t"] } }];
+  const view = await must(
+    rest(o, "POST", "/nodes", {
+      title: "Board View",
+      type: "view",
+      folder: "tracker",
+      content: "Tracker.",
+      tags: ["view:app"],
+      view: { blocks: [{ id: "t", data }, ...html] },
+    }),
+    "create V (needs the engine's data {select} arm)",
+  );
+  expect(view.node.id).toBe(V);
+  await must(rest(o, "PATCH", `/nodes/${V}`, { content: "Tracker board." }), "V v2");
+}
+
 export function layoutData(layout: Layout = {}, boardId: string, privateBoardId: string | null = null) {
   const data: Record<string, unknown> = { select: layout.select ?? SELECT };
   if (layout.fields) data.fields = layout.fields;
@@ -325,19 +354,29 @@ export function layoutData(layout: Layout = {}, boardId: string, privateBoardId:
 }
 
 /**
- * T3 is readable by o and ad only. The interfaces name no route that limits a
- * member's read of one document (questions.md Q1); until the PRD names it,
- * this is the one place the fixture would call it. Tests that need T3 hidden
- * assert that precondition first (`expectHidden`).
+ * Run `fn` while `who` (gr or gw) holds a folder grant on nodes/tracker
+ * (answers Q1): POST /nests/n1/grants {target_type:"folder",
+ * target:"nodes/tracker", email, role}. The row first asserts that the grantee
+ * gets 404 on T3, and the grant is removed after (DELETE /nests/n1/grants/:id),
+ * because the people roster counts grant holders (EX-20).
  */
-export async function restrictToOwnerAndAdmin(_ctx: Ctx, _nestId: string, _nodeId: string): Promise<void> {
-  // Intentionally empty: see questions.md Q1.
+export async function withGrant<T>(f: Nest, who: User, role: "read" | "write", fn: () => Promise<T>): Promise<T> {
+  const g = await f.rest(f.ctx.u.o, "POST", "/grants", { target_type: "folder", target: "nodes/tracker", email: who.email, role });
+  expect(g.status, `grant ${role} to ${who.email}: ${JSON.stringify(g.data)}`).toBeLessThan(300);
+  const id = g.data?.grant?.id ?? g.data?.id;
+  expect(id, `grant id in ${JSON.stringify(g.data)}`).toBeTruthy();
+  try {
+    await expectHidden(f, who);
+    return await fn();
+  } finally {
+    await f.rest(f.ctx.u.o, "DELETE", `/grants/${id}`);
+  }
 }
 
-/** Fixture precondition for rows that need T3 unreadable by `who` (questions.md Q1). */
+/** Fixture precondition for the grantee rows: `who` must not read T3 (answers Q1). */
 export async function expectHidden(f: Nest, who: User, id = T3) {
   const r = await f.rest(who, "GET", `/nodes/${id}`);
-  expect(r.status, `fixture precondition (questions.md Q1): ${who.email} must not read ${id}`).toBe(404);
+  expect(r.status, `fixture precondition (answers Q1): ${who.email} must not read ${id}`).toBe(404);
 }
 
 // ── Serving ─────────────────────────────────────────────────────────────────
@@ -453,14 +492,16 @@ export async function callTool(f: Nest, key: string, name: string, args: Record<
   };
 }
 
+let keySeq = 0;
+
 export async function readOnlyKey(f: Nest, who: User): Promise<string> {
-  const r = await jsonRequest(f.ctx.app, "POST", "/auth/keys", { label: "ro", nest_id: f.nestId, capability: "read" }, who.apiKey);
+  const r = await jsonRequest(f.ctx.app, "POST", "/auth/keys", { label: `ro-${++keySeq}`, nest_id: f.nestId, capability: "read" }, who.apiKey);
   expect(r.status, JSON.stringify(r.data)).toBeLessThan(300);
   return r.data.api_key as string;
 }
 
 export async function readWriteKey(f: Nest, who: User): Promise<string> {
-  const r = await jsonRequest(f.ctx.app, "POST", "/auth/keys", { label: "rw", nest_id: f.nestId }, who.apiKey);
+  const r = await jsonRequest(f.ctx.app, "POST", "/auth/keys", { label: `rw-${++keySeq}`, nest_id: f.nestId }, who.apiKey);
   expect(r.status, JSON.stringify(r.data)).toBeLessThan(300);
   return r.data.api_key as string;
 }
@@ -661,8 +702,8 @@ export async function comments(f: Nest, id = T1) {
   return (r.data?.comments ?? []) as any[];
 }
 
-export async function versions(f: Nest, id = T1) {
-  const r = await f.rest(f.ctx.u.o, "GET", `/nodes/${id}/versions`);
+export async function versions(f: Nest, id = T1, who: User = f.ctx.u.o) {
+  const r = await f.rest(who, "GET", `/nodes/${id}/versions`);
   return (r.data?.versions ?? r.data ?? []) as any[];
 }
 

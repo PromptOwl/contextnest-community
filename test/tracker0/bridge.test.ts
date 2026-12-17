@@ -2,7 +2,8 @@
  * Tracker 0 — the write bridge for task targets, run for real: the shipped
  * WRITE_BRIDGE_JS with the page's own cn-write-config, posting through a fake
  * window, and (unless a row needs canned answers) its fetch forwarded to the
- * app with the viewer's session cookie. Rows EX-23..EX-69 and EX-77..EX-80.
+ * app with the viewer's session cookie. Rows EX-23..EX-69 and EX-77..EX-80 of
+ * PRD v3.1 (2026-12-17).
  *
  * Defaults (examples.md): every message is posted inside a user gesture
  * (`userActivation.isActive` true) unless the row says "no gesture"; the frame
@@ -11,8 +12,8 @@
 import { describe, it, expect, beforeAll, beforeEach, afterAll } from "vitest";
 import {
   boot, buildNest, openApp, loadApp, loadPage, asSession, cannedFetch, write, update, open, headerMap,
-  comments, versions, boardRanks, expectHidden, APP_HTML,
-  T1, T2, T3, D, A, VIA, T1_BODY,
+  comments, versions, boardRanks, APP_HTML,
+  T1, T2, T4, D, A, VIA, T1_BODY,
   type Ctx, type Nest,
 } from "./fixture.js";
 
@@ -113,15 +114,16 @@ describe("update", () => {
     expect(last(bridge).row).toMatchObject({ id: T1, title: "Fix login", version: 5, due: "2026-12-31" });
   });
 
-  it("EX-28 editor ed: EX-26's update succeeds → the PATCH carried X-CN-Via-View: nodes/tracker/board-view@2;nodes/tracker/app@1;h;t, and T1's v5 history entry records that value as via_view", async () => {
+  it("EX-28 editor ed: EX-26's update succeeds → the PATCH carried X-CN-Via-View: nodes/tracker/board-view@2;nodes/tracker/app@1;h;t, and the version:5 entry of GET /nests/n1/nodes/nodes/tracker/fix-login/versions (as ed) has client.via_view equal to that string", async () => {
     const g = await buildNest(ctx);
     const { bridge, token, page } = await openApp(g, ctx.u.ed);
     expect(page.config.frames.h.targets.t.via).toBe(VIA);
     await bridge.post("h", update(token(), { due: "2026-12-31" }));
     expect(last(bridge)).toMatchObject({ ok: true, version: 5 });
     expect(headerMap(bridge.calls[0].init.headers)["x-cn-via-view"]).toBe(VIA);
-    const v5 = (await versions(g)).find((v: any) => v.version === 5);
-    expect(v5?.via_view ?? v5?.viaView).toBe(VIA);
+    const v5 = (await versions(g, T1, ctx.u.ed)).find((v: any) => v.version === 5);
+    expect(v5, "the version:5 entry").toBeTruthy();
+    expect(v5.client?.via_view).toBe(VIA);
   });
 
   it('EX-31 editor ed; T1 v4: the frame posts an update set:{tags:["#tracker","#stage:todo","#urgent-fix"]}, base_version:4 → ok true, and row.tags is ["#tracker","#stage:todo","#urgent-fix","#ticket:trk-1"] in stored order', async () => {
@@ -140,10 +142,10 @@ describe("update", () => {
     expect((await f.node(T1)).assignee).toBe("ana@t.test");
   });
 
-  it('EX-43 admin ad: the frame posts updates set:{parent:"nodes/hr/review-salaries"}, then set:{parent:"nodes/none"}, each base_version:4 → both {ok:false, error:"not_writable"}, no fetch', async () => {
-    await expectHidden(f, ctx.u.ed); // ed wrote A: rows are ad ∩ ed
-    const { bridge, token } = await openApp(f, ctx.u.ad);
-    await bridge.post("h", update(token(), { parent: T3 }));
+  it('EX-43 editor ed: the frame posts updates set:{parent:"nodes/ops/rotate-keys"} (T4, readable but not a row), then set:{parent:"nodes/none"}, each base_version:4 → both {ok:false, error:"not_writable"}, no fetch', async () => {
+    expect((await f.rest(ctx.u.ed, "GET", `/nodes/${T4}`)).status, "T4 is readable by ed").toBe(200);
+    const { bridge, token } = await openApp(f, ctx.u.ed);
+    await bridge.post("h", update(token(), { parent: T4 }));
     await bridge.post("h", update(token(), { parent: "nodes/none" }));
     expect(bridge.results("h").map((r) => [r.ok, r.error])).toEqual([
       [false, "not_writable"],
@@ -290,14 +292,15 @@ describe("move", () => {
     expect(last(bridge).row).toMatchObject({ stage: "doing", tags: ["#tracker", "#stage:doing", "#ticket:trk-1"] });
   });
 
-  it('EX-34 editor ed; the layout has board:"b-1"; T1 v4: the frame posts {op:"move", task:T1, rank:{key:"tag:stage::todo", order:["nodes/tracker/fix-login","nodes/tracker/write-docs"]}}, base_version:4 → POST /nests/n1/boards/b-1/rank with {key, order}; ok true, status 200 and row.rank:0', async () => {
+  it('EX-34 editor ed; the layout has board:"b-1"; T1 v4: the frame posts {op:"move", task:T1, rank:{key:"tag:stage::todo", order:["nodes/tracker/fix-login","nodes/tracker/write-docs"]}}, base_version:4 → the bridge sends POST /nests/n1/boards/b-1/rank with {key:"tag:stage::todo", order:["nodes/tracker/fix-login","nodes/tracker/write-docs"], task:"nodes/tracker/fix-login", base_version:4}; the result has ok true, status 200 and row.rank:0', async () => {
     const g = await buildNest(ctx, { layout: { board: "b-1" } });
     const { bridge, token } = await openApp(g, ctx.u.ed);
     await bridge.post("h", rankMove(token(), [T1, T2]));
     expect(bridge.calls).toHaveLength(1);
     expect(bridge.calls[0].url).toBe(`/nests/${g.nestId}/boards/${g.boardId}/rank`);
     expect(bridge.calls[0].init.method).toBe("POST");
-    expect(json(bridge.calls[0].init)).toMatchObject({ key: "tag:stage::todo", order: [T1, T2] });
+    expect(json(bridge.calls[0].init)).toEqual({ key: "tag:stage::todo", order: [T1, T2], task: T1, base_version: 4 });
+    expect(headerMap(bridge.calls[0].init.headers)).toEqual({ "content-type": "application/json", "x-cn-via-view": VIA });
     expect(last(bridge)).toMatchObject({ ok: true, status: 200 });
     expect(last(bridge).row.rank).toBe(0);
   });
@@ -309,23 +312,23 @@ describe("move", () => {
     expect(bridge.calls).toHaveLength(0);
   });
 
-  it('EX-36 editor ed; board b-1: the frame posts a rank move with order:["nodes/tracker/fix-login","nodes/hr/review-salaries"] → {ok:false, error:"not_writable"}, no fetch', async () => {
+  it('EX-36 editor ed; board b-1: the frame posts a rank move for T1 with order:["nodes/tracker/fix-login","nodes/ops/rotate-keys"] (T4 is readable but is not a row) → {ok:false, error:"not_writable"}, no fetch', async () => {
+    expect((await fb.rest(ctx.u.ed, "GET", `/nodes/${T4}`)).status, "T4 is readable by ed").toBe(200);
     const { bridge, token } = await openApp(fb, ctx.u.ed);
-    await bridge.post("h", rankMove(token(), [T1, T3]));
+    await bridge.post("h", rankMove(token(), [T1, T4]));
     expect(last(bridge)).toMatchObject({ ok: false, error: "not_writable" });
     expect(bridge.calls).toHaveLength(0);
   });
 
-  it("EX-37 editor ed; b-1 ranks tag:stage::todo = [T3, T1]; created task X is in ids: the frame posts a rank move order:[T1, X] → the stored order becomes [T3, T1, X]", async () => {
-    const g = await buildNest(ctx, { layout: { board: "b-1" }, rankTodo: [T3, T1] });
-    await expectHidden(g, ctx.u.ed);
+  it("EX-37 editor ed; b-1 ranks tag:stage::todo = [T4, T1]; created task X is in ids: the frame posts a rank move order:[T1, X] → the stored order becomes [T4, T1, X]; T4, which the view never showed, keeps its place", async () => {
+    const g = await buildNest(ctx, { layout: { board: "b-1" }, rankTodo: [T4, T1] });
     const { bridge, token } = await openApp(g, ctx.u.ed);
     await bridge.post("h", create(token(), { title: "Add SSO", body: "Okta first", tags: ["tracker"] }));
     const X = last(bridge).task as string;
     expect(last(bridge)).toMatchObject({ ok: true });
     await bridge.post("h", rankMove(token(), [T1, X]));
     expect(last(bridge)).toMatchObject({ ok: true });
-    expect((await boardRanks(g))["tag:stage::todo"]).toEqual([T3, T1, X]);
+    expect((await boardRanks(g))["tag:stage::todo"]).toEqual([T4, T1, X]);
   });
 
   it('EX-38 editor ed; board b-1: the frame posts a rank move for T1 with key:"tag:stage::done" → {ok:false, error:"not_writable"}, no fetch', async () => {
@@ -342,21 +345,26 @@ describe("move", () => {
     expect(bridge.calls).toHaveLength(0);
   });
 
-  it('EX-40 editor ed; board b-1; the rank request will get 409: the frame posts move {stage:"doing"} then move {rank} in one gesture → the first result is ok with row.stage:"doing"; the second is {ok:false, status:409}; T1 stays in "doing"', async () => {
+  it('EX-40 editor ed; board b-1; T1 v4 in todo: inside one gesture the frame posts {op:"move", task:T1, stage:"doing"} with base_version:4, then, after that result, {op:"move", task:T1, rank:{key:"tag:stage::doing", order:["nodes/tracker/fix-login"]}} with base_version:4 → the first result is ok with row.stage:"doing", row.version:5 and row.rank_key:"tag:stage::doing"; the bridge took the new key from that row, so the second message is sent; the server answers 409, and the result is {ok:false, status:409, current_version:5}; T1 stays in "doing" at v5, with no rollback', async () => {
     const g = await buildNest(ctx, { layout: { board: "b-1" } });
     const { bridge, token } = await openApp(g, ctx.u.ed);
     await bridge.post("h", stageMove(token(), "doing"));
-    await bridge.post("h", rankMove(token(), [T1], "tag:stage::doing"));
-    const [first, second] = bridge.results("h");
+    const first = last(bridge);
     expect(first).toMatchObject({ ok: true });
-    expect(first.row.stage).toBe("doing");
-    expect(second).toMatchObject({ ok: false, status: 409 });
-    expect((await g.node(T1)).tags).toContain("#stage:doing");
+    expect(first.row).toMatchObject({ stage: "doing", version: 5, rank_key: "tag:stage::doing" });
+    await bridge.post("h", rankMove(token(), [T1], "tag:stage::doing"));
+    expect(bridge.calls, "the second message is sent").toHaveLength(2);
+    expect(bridge.calls[1].url).toBe(`/nests/${g.nestId}/boards/${g.boardId}/rank`);
+    const second = last(bridge);
+    expect(second).toMatchObject({ ok: false, status: 409, current_version: 5 });
+    const now = await g.node(T1);
+    expect(now.tags).toContain("#stage:doing");
+    expect(now.version).toBe(5);
   });
 });
 
 describe("comment", () => {
-  it('EX-42 editor ed: the frame posts {op:"comment", task:T1, body:"Repro on iOS 18"} → POST /nests/n1/nodes/nodes/tracker/fix-login/comments with {body:"Repro on iOS 18"}; result {ok:true, status:201, comment_id:<id>}, and the comment row records via_view', async () => {
+  it('EX-42 editor ed: the frame posts {op:"comment", task:T1, body:"Repro on iOS 18"} → the bridge sends POST /nests/n1/nodes/nodes/tracker/fix-login/comments with {body:"Repro on iOS 18"}; the result is {ok:true, status:201, comment_id:<id>}, and the comment with that id in GET /nests/n1/nodes/nodes/tracker/fix-login/comments has viaView equal to the via header', async () => {
     const { bridge, token } = await openApp(f, ctx.u.ed);
     await bridge.post("h", comment(token(), "Repro on iOS 18"));
     expect(bridge.calls).toHaveLength(1);
@@ -367,27 +375,30 @@ describe("comment", () => {
     expect(res).toMatchObject({ ok: true, status: 201 });
     expect(typeof res.comment_id).toBe("string");
     const row = (await comments(f)).find((c) => c.id === res.comment_id);
-    expect(row?.via_view ?? row?.viaView).toBe(VIA);
+    expect(row, "the comment with the returned id").toBeTruthy();
+    expect(row.viaView).toBe(VIA);
   });
 });
 
 describe("review rules", () => {
-  it('EX-50 editor ed; T1 prime; rd has an open review on T1: the frame posts an update set:{priority:"low"}, base_version:4 → {ok:false, status:423}, and T1 is unchanged', async () => {
+  it('EX-50 editor ed; T1 prime; ad saved a draft of T1 (head v5) and sent it to review with POST /nests/n1/nodes/nodes/tracker/fix-login/submit-review: the frame posts an update set:{priority:"low"}, base_version:5 → {ok:false, status:423}; T1\'s head stays v5, and ad\'s review stays open; with base_version:4 the answer would be 409, because the version is checked before the review lock', async () => {
     const g = await buildNest(ctx, { t1Prime: "flag" });
-    const { bridge, token } = await openApp(g, ctx.u.ed);
-    // A review someone else opened (questions.md Q5: a reader cannot submit one; o does).
-    let opened = await g.rest(ctx.u.rd, "POST", `/nodes/${T1}/submit-review`, {});
-    if (opened.status >= 300) {
-      expect((await g.rest(ctx.u.o, "PATCH", `/nodes/${T1}`, { due: "2026-12-22" })).status).toBe(200);
-      opened = await g.rest(ctx.u.o, "POST", `/nodes/${T1}/submit-review`, {});
-    }
+    // answers Q5: as ad, PATCH T1 {priority:"medium"} (prime, so a draft at v5), then submit-review {note:"x"}.
+    const draft = await g.rest(ctx.u.ad, "PATCH", `/nodes/${T1}`, { priority: "medium" });
+    expect(draft.status, JSON.stringify(draft.data)).toBe(200);
+    expect((await g.node(T1, ctx.u.ad)).version, "ad's draft is head v5").toBe(5);
+    const opened = await g.rest(ctx.u.ad, "POST", `/nodes/${T1}/submit-review`, { note: "x" });
     expect(opened.status, JSON.stringify(opened.data)).toBeLessThan(300);
-    const before = await g.node(T1);
-    await bridge.post("h", update(token(), { priority: "low" }));
+    const { bridge, token } = await openApp(g, ctx.u.ed);
+    await bridge.post("h", update(token(), { priority: "low" }, { base_version: 5 }));
     expect(last(bridge)).toMatchObject({ ok: false, status: 423 });
-    const after = await g.node(T1);
-    expect(after.version).toBe(before.version);
-    expect(after.priority).toBe(before.priority);
+    expect((await g.node(T1, ctx.u.ad)).version).toBe(5);
+    await bridge.post("h", update(token(), { priority: "low" }, { base_version: 4 }));
+    expect(last(bridge)).toMatchObject({ ok: false, status: 409 });
+    const after = await g.node(T1, ctx.u.ad);
+    expect(after.version).toBe(5);
+    expect(after.priority).toBe("medium");
+    // "ad's review stays open": the public interfaces name no read-back for an open review (questions.md Round 2, R2-2).
   });
 
   it('EX-51 editor ed; T1 prime by tag #prime; T1 v4: the frame posts an update set:{tags:["#tracker","#stage:todo"]} (removing #prime), base_version:4 → {ok:true, state:"draft", review_id:<id>}; or still sees approved T1 v4 with #prime', async () => {
@@ -451,15 +462,25 @@ describe("budgets", () => {
 });
 
 describe("trust re-checked per request", () => {
-  it('EX-62 editor ed, page open; artifact A\'s approval is then withdrawn: the frame posts an update of T1, base_version:4 → {ok:false, status:403, error:"view_write_refused", reason:"artifact_not_approved"}, and T1 is unchanged', async () => {
+  it('EX-62 editor ed, page open on A v1; then a new version of A is approved (A v2): the frame posts an update of T1, base_version:4 → {ok:false, status:403, error:"view_write_refused", reason:"artifact_changed"}, and T1 is unchanged', async () => {
     const g = await buildNest(ctx);
-    const { bridge, token } = await openApp(g, ctx.u.ed);
-    // questions.md Q6: "withdrawn" taken as the approved version going back to draft.
-    const back = await g.rest(ctx.u.o, "PATCH", `/nodes/${A}`, { status: "draft" });
-    expect(back.status, JSON.stringify(back.data)).toBe(200);
+    const { bridge, token, page } = await openApp(g, ctx.u.ed);
+    expect(page.config.frames.h.targets.t.via).toBe(VIA);
+    // answers Q6: o PATCHes A's content, and the draft is approved the way the fixture approves T1's prime draft.
+    const edit = await g.rest(ctx.u.o, "PATCH", `/nodes/${A}`, { content: APP_HTML.replace("<pre id=\"result\"></pre>", "<pre id=\"result\"></pre><p>v2</p>") });
+    expect(edit.status, JSON.stringify(edit.data)).toBe(200);
+    const draftVersion = edit.data.version ?? edit.data.node?.version;
+    expect(draftVersion, "the draft version").toBeGreaterThan(1);
+    await g.rest(ctx.u.o, "POST", `/nodes/${A}/submit-review`, {});
+    const ok = await g.rest(ctx.u.o, "POST", `/nodes/${A}/approve`, { baseVersion: draftVersion, note: "ok" });
+    expect(ok.status, JSON.stringify(ok.data)).toBeLessThan(300);
+    const av = await versions(g, A);
+    expect(av.some((v: any) => v.version >= 2 && /approved|published/.test(String(v.status))), JSON.stringify(av)).toBe(true);
     await bridge.post("h", update(token(), { due: "2026-12-31" }));
-    expect(last(bridge)).toMatchObject({ ok: false, status: 403, error: "view_write_refused", reason: "artifact_not_approved" });
-    expect((await g.node(T1)).version).toBe(4);
+    expect(last(bridge)).toMatchObject({ ok: false, status: 403, error: "view_write_refused", reason: "artifact_changed" });
+    const now = await g.node(T1);
+    expect(now.version).toBe(4);
+    expect(now.due).toBe("2026-12-20");
   });
 
   it('EX-63 editor ed, page open; CN_VIEW_WRITES is then set off: the frame posts an update of T1, base_version:4 → {ok:false, status:403, error:"view_write_refused", reason:"kill_switch"}, and T1 is unchanged', async () => {
@@ -544,10 +565,16 @@ describe("nest-open", () => {
     expect(bridge.navigations[0].startsWith("replace:")).toBe(false);
   });
 
-  it('EX-78 reader rd: the frame posts nest-open node:"nodes/hr/review-salaries" → {ok:false, node:"nodes/hr/review-salaries", error:"not_openable"}, no navigation', async () => {
+  it('EX-78 reader rd: the frame posts nest-open node:"nodes/tracker/ghost" (no such document) → {ok:false, node:"nodes/tracker/ghost", error:"not_openable"}, no navigation; the same answer EX-79 gives for a readable document', async () => {
+    const ghost = "nodes/tracker/ghost";
+    expect((await f.rest(ctx.u.o, "GET", `/nodes/${ghost}`)).status, "no such document").toBe(404);
     const { bridge, token } = await openApp(f, ctx.u.rd);
-    await bridge.post("h", open(token(), T3));
-    expect(last(bridge)).toMatchObject({ type: "nest-open-result", ok: false, node: T3, error: "not_openable" });
+    await bridge.post("h", open(token(), ghost));
+    await bridge.post("h", open(token(), D));
+    const [g1, d1] = bridge.results("h");
+    expect(g1).toMatchObject({ type: "nest-open-result", ok: false, node: ghost, error: "not_openable" });
+    const strip = (r: any) => ({ ...r, node: undefined });
+    expect(strip(g1), "same answer as for a readable non-row (EX-79)").toEqual(strip(d1));
     expect(bridge.navigations).toEqual([]);
   });
 

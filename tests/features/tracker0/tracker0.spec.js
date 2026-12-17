@@ -1,5 +1,5 @@
 /**
- * Tracker 0 Test Suite — the screen rows of the approved examples (2026-12-16)
+ * Tracker 0 Test Suite — the screen rows of the approved examples (PRD v3.1, 2026-12-17)
  *
  * Journey: a view whose `t` block binds `{select: "type:task + #tracker"}` is
  * shown as its app on the document page. A click on a row in the app posts
