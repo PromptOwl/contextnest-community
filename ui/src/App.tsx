@@ -1405,6 +1405,8 @@ export default function App() {
           view.page === "dashboard" ? { ...view, tab: view.tab ?? DEFAULT_PAGE_ID } : view,
           licenseGate || installingKey ? "license_setup" : loginGate ? "login" : null,
         );
+  // Keyed on pageview.key alone, on purpose: props is a new object every
+  // render, so depending on it would send a view per render, not per screen.
   useEffect(() => {
     if (pageview) track("$pageview", pageview.props);
   }, [pageview?.key]);
