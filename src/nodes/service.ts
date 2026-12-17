@@ -84,7 +84,31 @@ import {
   wholeNestRead,
   isChatFolder,
   ownDraftIds,
+  withheldDrafts,
+  withheldDraft,
 } from "../governance/access-guard.js";
+
+/**
+ * Who last edited each served row (po-1568): `upTo` bounds every row (the
+ * approved-only view); otherwise only the withheld drafts are bounded at their
+ * approved version, so a viewer's byline never names a hidden draft's writer.
+ */
+async function latestEditsServed(
+  nestId: string,
+  ids: string[],
+  upTo: Map<string, number> | undefined,
+  withheld: Set<string>,
+  approvedMap: Map<string, number> | null,
+) {
+  if (upTo || withheld.size === 0) return versions.getLatestVersionAttributions(nestId, ids, upTo);
+  const bounded = new Map([...withheld].filter((id) => approvedMap?.has(id)).map((id) => [id, approvedMap!.get(id)!] as [string, number]));
+  const [live, served] = await Promise.all([
+    versions.getLatestVersionAttributions(nestId, ids.filter((id) => !withheld.has(id))),
+    versions.getLatestVersionAttributions(nestId, ids, bounded),
+  ]);
+  for (const [id, v] of served) live.set(id, v);
+  return live;
+}
 import { isPublicReader } from "../shared/access.js";
 import { isHeadlessIdentity } from "../auth/headless.js";
 import { CHANNEL_TAG, hasTag, isChannelDoc } from "../channels/channel-node.js";
@@ -1113,6 +1137,8 @@ export async function getNodeForCaller(
   // reveals which documents a governed nest holds. Denying an id that does not
   // exist is the point — the two cases have to look identical.
   if (selector.id && !(await canReadNode(nestId, selector.id, userId, userEmail))) {
+    // po-1568: a draft withheld from a view-only member answers as a miss.
+    if (await withheldDraft(nestId, selector.id, userId)) throw new NotFoundError(`Node not found: ${selector.id}`);
     throw new ForbiddenError(
       "Access denied — no steward assignment for this node",
     );
@@ -1301,9 +1327,12 @@ export async function listNodesForCaller(
   // the access gate, below) — filtering on the live file here would let them
   // probe an unapproved draft's values.
   const approvedFields = approvedOnly || filters.approvedFields === true;
+  // po-1568: a view-only member's withheld drafts are served (and filtered) at
+  // their approved version, like a public reader's documents.
+  const withheld = approvedOnly ? new Set<string>() : await withheldDrafts(nestId, userId);
   const scoped = !hasFieldFilters || approvedFields
     ? folderScoped
-    : folderScoped.filter((d) => matchesFields(d.frontmatter.type, storedFieldsOf(d.frontmatter.metadata)));
+    : folderScoped.filter((d) => withheld.has(d.id) || matchesFields(d.frontmatter.type, storedFieldsOf(d.frontmatter.metadata)));
   const nodes: ContextNode[] = scoped.map((d) => ({
     id: d.id,
     filePath: "",
@@ -1358,7 +1387,7 @@ export async function listNodesForCaller(
 
   // Approved versions, reconstructed at most once per node and shared by the
   // approved field filter and the enrichment below. null = none / unreadable.
-  const approvedMap = approvedVersions ?? (approvedFields ? await versions.getApprovedVersions(nestId) : null);
+  const approvedMap = approvedVersions ?? (approvedFields || withheld.size ? await versions.getApprovedVersions(nestId) : null);
   const approvedRaw = new Map<string, Promise<{ raw: string; version: number } | null>>();
   const loadApproved = (id: string) => {
     let p = approvedRaw.get(id);
@@ -1374,11 +1403,12 @@ export async function listNodesForCaller(
     }
     return p;
   };
-  if (approvedFields && hasFieldFilters) {
+  if ((approvedFields || withheld.size) && hasFieldFilters) {
     // ponytail: reconstructs every accessible node's approved version to
     // filter — an approved-values index if governed nests grow large.
     const keep = await Promise.all(
       accessible.map(async (d) => {
+        if (!approvedFields && !withheld.has(d.id)) return true; // matched on live values above
         const a = await loadApproved(d.id);
         if (own.has(d.id)) return matchesFields(d.frontmatter.type, storedFieldsOf(d.frontmatter.metadata));
         return !!a && matchesFields(d.frontmatter.type, fieldsOfRaw(d.id, a.raw));
@@ -1432,10 +1462,12 @@ export async function listNodesForCaller(
   // ?approved_only) gets the approved version's writers, as context_get
   // names them: a hidden draft's author and agent stay behind the gate.
   const lastEdits = (await canSeeEditors(nestId, userId, { publicReader }))
-    ? await versions.getLatestVersionAttributions(
+    ? await latestEditsServed(
         nestId,
         accessible.map((d) => d.id),
         approvedFields ? (approvedMap ?? new Map()) : undefined,
+        withheld,
+        approvedMap,
       )
     : null;
 
@@ -1459,11 +1491,12 @@ export async function listNodesForCaller(
 
       // Field values from the approved version, never the live draft.
       const isOwn = own.has(doc.id);
-      const approved = approvedFields && !isOwn ? await loadApproved(doc.id) : null;
-      if (approvedFields && !isOwn) setStoredFields(r, approved ? fieldsOfRaw(doc.id, approved.raw) : {});
+      const servedApproved = (approvedFields && !isOwn) || withheld.has(doc.id);
+      const approved = servedApproved ? await loadApproved(doc.id) : null;
+      if (servedApproved) setStoredFields(r, approved ? fieldsOfRaw(doc.id, approved.raw) : {});
 
-      if (approvedVersions && !isOwn) {
-        const wanted = approvedVersions.get(doc.id);
+      if ((approvedVersions && !isOwn) || withheld.has(doc.id)) {
+        const wanted = (approvedVersions ?? approvedMap)?.get(doc.id);
         if (wanted != null) {
           r.content = approved ? bodyOnly(doc.id, approved.raw) : "";
           r.version = approved?.version ?? wanted;
@@ -1813,10 +1846,12 @@ export async function nestCensus(
   );
 
   const { statuses: statusMap, approved } = await versions.getDisplayState(nestId);
+  // po-1568: a view-only member's withheld drafts count as the approved version they are served.
+  const withheld = await withheldDrafts(nestId, userId);
   const statuses: Record<string, number> = {};
   let aiReady = 0;
   for (const d of visible) {
-    const st = statusMap.get(d.id) ?? "draft";
+    const st = withheld.has(d.id) ? "published" : (statusMap.get(d.id) ?? "draft");
     statuses[st] = (statuses[st] || 0) + 1;
     if (approved.has(d.id)) aiReady++;
   }
@@ -1850,7 +1885,7 @@ export async function nestCensus(
   // mode, so everyone who gets here is reading the live nest — the latest
   // edit, draft included, is the honest editor, as on a member's list.
   const recentEdits = (await canSeeEditors(nestId, userId))
-    ? await versions.getLatestVersionAttributions(nestId, recentDocs.map((d) => d.id))
+    ? await latestEditsServed(nestId, recentDocs.map((d) => d.id), undefined, withheld, withheld.size ? await versions.getApprovedVersions(nestId) : null)
     : null;
   const recent = recentDocs.map((d) => {
     const last = recentEdits?.get(d.id);

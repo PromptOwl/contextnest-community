@@ -62,6 +62,7 @@ import {
   titleScore,
 } from "./nodes/search.js";
 import { resolveCallerEmail, filterAccessible, canReadNode } from "./governance/access-guard.js";
+import { swapSurfaceEditBodies } from "./nodes/readable-body.js";
 import { assertSoleNodePatchRoute, credentialMayContribute } from "./governance/org-contribution.js";
 import { contributionRoutes } from "./nests/contribution-routes.js";
 import {
@@ -2952,7 +2953,10 @@ export function createApp(): Hono<AuthEnv> {
           if (matches.length === 0) return [];
           // Per-nest stewardship filtering, same call the nest-scoped route
           // makes — a hit never leaks a doc the caller couldn't open directly.
-          const accessible = await filterAccessible(nest.id, userId, userEmail, matches);
+          // A withheld draft or pending Surfaces edit is matched on its approved body (po-1568).
+          const readable = await filterAccessible(nest.id, userId, userEmail, matches);
+          const swapped = await swapSurfaceEditBodies(nest.id, userId, readable);
+          const accessible = swapped === readable ? readable : matchDocuments(swapped, q);
           return accessible.map((n) => ({
             ...toSearchHit(n, q),
             nest_id: nest.id,
@@ -3496,7 +3500,7 @@ export function createApp(): Hono<AuthEnv> {
     // node access, so a doc grantee only ever resolves what they can read.
     const isReadQuery =
       parts.length === 2 &&
-      ["context", "query", "search", "export", "chat", "cards"].includes(parts[1]);
+      ["context", "query", "table-query", "search", "export", "chat", "cards"].includes(parts[1]);
     // Checking a title or folder against the structure rules reads, never
     // writes: viewers check names in the new-document form. The handler asks
     // for owner/admin itself when the body carries draft rules.

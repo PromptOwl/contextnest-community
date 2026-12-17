@@ -423,7 +423,9 @@ test.describe('Document version history', { tag: ['@regression', '@area-content-
     expect(items).toContain('Version history');
     await viewer.page.versionHistoryItem.click();
     await viewer.page.waitForDialog();
-    await expect(viewer.page.rows).toHaveCount(await api.versionCount(nest.id, doc.id));
+    // PO-1568: a viewer lists the versions up to the approved one, never the draft on top.
+    const sealed = (await api.versions(nest.id, doc.id)).versions.filter((v) => v.status !== 'draft');
+    await expect(viewer.page.rows).toHaveCount(sealed.length);
     await viewer.page.versionRow(1).hover();
     await expect(viewer.page.restoreIcon(1)).toHaveCount(0);
     await expect(viewer.page.lockedRestoreIcon(1)).toHaveCount(0);

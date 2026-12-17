@@ -404,11 +404,9 @@ describe("context_list names the served (approved) version's editor under stewar
     expect(item.last_edit.client).toMatchObject({ agent: "agent-draft" });
   });
 
-  // Review (2026-11-16, 18:46): could a Viewer be served approved-only on the
-  // list while the census names the draft's editor? No: only a public reader,
-  // ?approved_only and an agent's context_list read approved content. A
-  // Viewer's REST list is the live nest, so it and the census agree.
-  it("Given a Viewer on the same governed nest, then the REST list and the census name the same edit", async () => {
+  // PO-1568: a Viewer reads approved content only, so the list and the census
+  // both name the approved version's edit, never the draft's.
+  it("PO-1568 Given a Viewer on the same governed nest, then the REST list and the census name the same approved edit", async () => {
     await resetAuthRateLimit();
     const viewer = await registerUser(app, "viewer@home.test", "Viewer");
     const added = await jsonRequest(
@@ -424,7 +422,8 @@ describe("context_list names the served (approved) version's editor under stewar
     const row = rows.find((r) => r.id === docId);
     const { data } = await jsonRequest(app, "GET", `/nests/${govNest}/census`, undefined, viewer.apiKey);
     const item = (data.census.recent as any[]).find((r) => r.id === docId);
-    expect(row.last_edit.client).toMatchObject({ agent: "agent-draft" });
+    expect(row.last_edit.client).toMatchObject({ agent: "agent-approved" });
+    expect(JSON.stringify(row)).not.toContain("agent-draft");
     expect(item.last_edit).toEqual(row.last_edit);
   });
 
