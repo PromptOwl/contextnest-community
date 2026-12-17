@@ -1,30 +1,31 @@
-# Tracker 0 community Vitest, red run (blind test writer, round 2: PRD v3.1 answers), 2026-12-17T21:11Z
+# Tracker 0 community Vitest, red run (blind test writer, round 3: Round 2 answers), 2026-12-17T21:13Z
 # docker run --rm --user 1000:1000 -e HOME=/tmp --memory=2g -e NO_COLOR=1 -v <worktree>:/app -v t0-community-nm:/app/node_modules -w /app node:22 node_modules/.bin/vitest run test/tracker0/ --pool=forks --maxWorkers=1
 # node_modules: the volume t0-community-nm installed in round 1 (package-lock.json unchanged from origin/development, so no reinstall)
 # Playwright spec tests/features/tracker0 not run (needs a built server); node --check passes.
 #
-# 118 tests: 114 red, 4 green already.
+# 120 tests: 116 red, 4 green already.
 # green already: EX-72; EX-90 AT-rokey-create; EX-90 AT-rokey-move; EX-90 AT-rokey-assign (read-only keys are refused today)
 # red reasons:
-#   92 at the fixture's 'create V': the engine's data {select} arm is missing (Community uses the npm engine; questions.md R2-6)
+#   94 at the fixture's 'create V': the engine's data {select} arm is missing (incl. the two IF-R2-3 tests)
+#   BLOCKED: these 'create V' reds are blocked on the engine arm until the developer installs the built engine package into t0-community-nm (R2-6); package.json moves to the released engine version once it ships.
 #   20 in core.test.ts: missing exports (VIEW_TASK_FIELDS from the engine, CAPS.TASK_EXCERPT_CHARS, WRITE_CAPS, taskExcerpt, stageOf, visibleRank, orderTaskRows, projectTaskRow, viaHeader, mergeRank)
 #   EX-44: a folder write grantee can set parent to T3 (200, wanted 400 'parent not found')
 #   EX-47: header/body base_version mismatch answers 409, wanted 400 'base_version mismatch'
 
  RUN  v3.2.6 /app
- ❯ test/tracker0/mcp.test.ts (5 tests | 5 failed) 12047ms
-   × MCP parity > EX-82 agent with a read-write key of ed over MCP: context_create a view with view:{blocks:[{id:"t", data:{select:"type:task + #tracker", board:"b-1"}}, {id:"h", html:{ref:"nodes/tracker/app", data_from:["t"], write_to:["t"]}}]}, and read the tools/list descriptions → created; the context_create description contains TASK_APP_RECIPE, which is exported from src/views/app-recipe.ts beside APP_RECIPE, is at most 400 characters and contains the literal strings data.select, gesture, two-step and no rollback 1058ms
+ ❯ test/tracker0/mcp.test.ts (5 tests | 5 failed) 12663ms
+   × MCP parity > EX-82 agent with a read-write key of ed over MCP: context_create a view with view:{blocks:[{id:"t", data:{select:"type:task + #tracker", board:"b-1"}}, {id:"h", html:{ref:"nodes/tracker/app", data_from:["t"], write_to:["t"]}}]}, and read the tools/list descriptions → created; the context_create description contains TASK_APP_RECIPE, which is exported from src/views/app-recipe.ts beside APP_RECIPE, is at most 400 characters and contains the literal strings data.select, gesture, two-step and no rollback 1229ms
      → create V (needs the engine's data {select} arm): 400 {"error":"Invalid view block — blocks.0.data.binding: Required; blocks.0.data: Unrecognized key(s) in object: 'select'"}: expected false to be true // Object.is equality
-   × MCP parity > EX-83 agent with a key of ed; T1 head 5: context_update {id:"nodes/tracker/fix-login", due:"2027-01-05", base_version:4} → tool error VALIDATION_FAILED with {conflict:true, current_version:5} at the top of structuredContent, and T1 is unchanged 1043ms
+   × MCP parity > EX-83 agent with a key of ed; T1 head 5: context_update {id:"nodes/tracker/fix-login", due:"2027-01-05", base_version:4} → tool error VALIDATION_FAILED with {conflict:true, current_version:5} at the top of structuredContent, and T1 is unchanged 1079ms
      → create V (needs the engine's data {select} arm): 400 {"error":"Invalid view block — blocks.0.data.binding: Required; blocks.0.data: Unrecognized key(s) in object: 'select'"}: expected false to be true // Object.is equality
-   × MCP parity > EX-84 agent with a key of ed; T1 v4: context_update {id:"nodes/tracker/fix-login", stage:"doing", base_version:4} → T1 tags become ["#tracker","#stage:doing","#ticket:trk-1"] 921ms
+   × MCP parity > EX-84 agent with a key of ed; T1 v4: context_update {id:"nodes/tracker/fix-login", stage:"doing", base_version:4} → T1 tags become ["#tracker","#stage:doing","#ticket:trk-1"] 989ms
      → create V (needs the engine's data {select} arm): 400 {"error":"Invalid view block — blocks.0.data.binding: Required; blocks.0.data: Unrecognized key(s) in object: 'select'"}: expected false to be true // Object.is equality
-   × MCP parity > EX-85 agent with a key of ed: context_board_rank {board:"b-1", key:"tag:stage::todo", order:["nodes/tracker/fix-login"]} → board b-1's tag:stage::todo order equals EX-34's merge rule applied to that order 950ms
+   × MCP parity > EX-85 agent with a key of ed: context_board_rank {board:"b-1", key:"tag:stage::todo", order:["nodes/tracker/fix-login"]} → board b-1's tag:stage::todo order equals EX-34's merge rule applied to that order 893ms
      → create V (needs the engine's data {select} arm): 400 {"error":"Invalid view block — blocks.0.data.binding: Required; blocks.0.data: Unrecognized key(s) in object: 'select'"}: expected false to be true // Object.is equality
-   × MCP parity > EX-86 agent with a key of rd: context_board_rank {board:"b-1", key:"tag:stage::todo", order:["nodes/tracker/fix-login"]} → tool error UNAUTHORIZED_ACTION "You need write access to rank this board.", and the ranks are unchanged 1003ms
+   × MCP parity > EX-86 agent with a key of rd: context_board_rank {board:"b-1", key:"tag:stage::todo", order:["nodes/tracker/fix-login"]} → tool error UNAUTHORIZED_ACTION "You need write access to rank this board.", and the ranks are unchanged 965ms
      → create V (needs the engine's data {select} arm): 400 {"error":"Invalid view block — blocks.0.data.binding: Required; blocks.0.data: Unrecognized key(s) in object: 'select'"}: expected false to be true // Object.is equality
 stderr | src/nodes/seal-queue.ts:115:15
-[seal] failed, retrying in 5s 3d9295a5-4f59-4791-a27f-cb7c193d9d23 Error: ENOENT: no such file or directory, mkdir '/app/data/test/ea70d383-b7fa-4ed2-9fb3-988681bd4d5c/nests/3d9295a5-4f59-4791-a27f-cb7c193d9d23/.versions'
+[seal] failed, retrying in 5s 1f27c745-6681-46b0-a040-a014bb3aaa6b Error: ENOENT: no such file or directory, mkdir '/app/data/test/cabbd227-c5ae-48aa-9b76-4865f78c1f6b/nests/1f27c745-6681-46b0-a040-a014bb3aaa6b/.versions'
     at mkdir (node:internal/fs/promises:858:10)
     at withVaultLock (file:///app/node_modules/@promptowl/contextnest-engine/dist/chunk-2GXVQWYI.js:7840:3)
     at sealOnce (/app/src/nodes/seal-queue.ts:192:3)
@@ -32,19 +33,23 @@ stderr | src/nodes/seal-queue.ts:115:15
   errno: -2,
   code: 'ENOENT',
   syscall: 'mkdir',
-  path: '/app/data/test/ea70d383-b7fa-4ed2-9fb3-988681bd4d5c/nests/3d9295a5-4f59-4791-a27f-cb7c193d9d23/.versions'
+  path: '/app/data/test/cabbd227-c5ae-48aa-9b76-4865f78c1f6b/nests/1f27c745-6681-46b0-a040-a014bb3aaa6b/.versions'
 }
 stderr | test/tracker0/rest.test.ts > REST rules any caller meets > EX-47 editor ed; T1 head 4: PATCH T1 with header X-Base-Version: 3 and body base_version:4 → 400 base_version mismatch, and T1 is unchanged
-[version-conflict] nest=ba68e16a-fc60-4413-b86e-6e311b10424d node=nodes/tracker/fix-login base=3 current=4 updated_by=o@t.test
- ❯ test/tracker0/rest.test.ts (15 tests | 11 failed) 6163ms
-   × REST rules any caller meets > EX-44 folder write grantee gw via REST, without the header: PATCH T1 with {parent:"nodes/hr/review-salaries"}, then with {parent:"nodes/none"} → both answer 400 with error:"parent not found", and T1's parent is unchanged 1438ms
+[version-conflict] nest=a48f5da3-3211-47f7-9df5-a10dc3d4f0fb node=nodes/tracker/fix-login base=3 current=4 updated_by=o@t.test
+ ❯ test/tracker0/rest.test.ts (17 tests | 13 failed) 4891ms
+   × REST rules any caller meets > EX-44 folder write grantee gw via REST, without the header: PATCH T1 with {parent:"nodes/hr/review-salaries"}, then with {parent:"nodes/none"} → both answer 400 with error:"parent not found", and T1's parent is unchanged 1044ms
      → nodes/hr/review-salaries: expected 200 to be 400 // Object.is equality
-   × REST rules any caller meets > EX-47 editor ed; T1 head 4: PATCH T1 with header X-Base-Version: 3 and body base_version:4 → 400 base_version mismatch, and T1 is unchanged 3ms
+   × REST rules any caller meets > EX-47 editor ed; T1 head 4: PATCH T1 with header X-Base-Version: 3 and body base_version:4 → 400 base_version mismatch, and T1 is unchanged 5ms
      → expected 409 to be 400 // Object.is equality
-   × REST rules any caller meets > EX-60 editor ed; 60 requests with the same X-CN-Via-View in 60 s from two open pages: a 61st arrives → 429 {error:"rate_limited"}, and nothing is written 1ms
+   × REST rules any caller meets > EX-60 editor ed; 60 requests with the same X-CN-Via-View in 60 s from two open pages: a 61st arrives → 429 {error:"rate_limited"}, and nothing is written 7ms
      → create V (needs the engine's data {select} arm): 400 {"error":"Invalid view block — blocks.0.data.binding: Required; blocks.0.data: Unrecognized key(s) in object: 'select'"}: expected false to be true // Object.is equality
-   ✓ REST rules any caller meets > EX-72 read-only key of ed: PATCH T1, then POST …/fix-login/comments {body:"x"}, with the key → both answer 403, error begins "This API key is read-only", and there is no change or comment 15ms
-   × EX-87 removed member (AT-removed-*) > EX-87 AT-removed-create rm, removed after loading the app: POST /nests/n1/nodes (create) via the view → 404, and no task is created 1ms
+   ✓ REST rules any caller meets > EX-72 read-only key of ed: PATCH T1, then POST …/fix-login/comments {body:"x"}, with the key → both answer 403, error begins "This API key is read-only", and there is no change or comment 26ms
+   × IF-R2-3 the X-CN-Via-View header only restricts, never grants > IF-R2-3 header never grants: gw PATCH T1 with X-CN-Via-View answers the same status as the same PATCH without the header 1ms
+     → create V (needs the engine's data {select} arm): 400 {"error":"Invalid view block — blocks.0.data.binding: Required; blocks.0.data: Unrecognized key(s) in object: 'select'"}: expected false to be true // Object.is equality
+   × IF-R2-3 the X-CN-Via-View header only restricts, never grants > IF-R2-3 gw PATCH T3 with the header: 404, and T3 is unchanged 0ms
+     → create V (needs the engine's data {select} arm): 400 {"error":"Invalid view block — blocks.0.data.binding: Required; blocks.0.data: Unrecognized key(s) in object: 'select'"}: expected false to be true // Object.is equality
+   × EX-87 removed member (AT-removed-*) > EX-87 AT-removed-create rm, removed after loading the app: POST /nests/n1/nodes (create) via the view → 404, and no task is created 0ms
      → create V (needs the engine's data {select} arm): 400 {"error":"Invalid view block — blocks.0.data.binding: Required; blocks.0.data: Unrecognized key(s) in object: 'select'"}: expected false to be true // Object.is equality
    × EX-87 removed member (AT-removed-*) > EX-87 AT-removed-move rm, removed after loading the app: PATCH T1 {stage:"doing", base_version:4} (move) via the view → 404, and T1 stays in todo 0ms
      → create V (needs the engine's data {select} arm): 400 {"error":"Invalid view block — blocks.0.data.binding: Required; blocks.0.data: Unrecognized key(s) in object: 'select'"}: expected false to be true // Object.is equality
@@ -61,24 +66,9 @@ stderr | test/tracker0/rest.test.ts > REST rules any caller meets > EX-47 editor
    × EX-89 superadmin, not a member (AT-superadmin-write) > EX-89 AT-superadmin-write superadmin sa, not a member, with the X-CN-Via-View header: create, update, move, assign, comment and rank as in EX-88 → each answers 404 {error:"Not found"}, and nothing changes 0ms
      → create V (needs the engine's data {select} arm): 400 {"error":"Invalid view block — blocks.0.data.binding: Required; blocks.0.data: Unrecognized key(s) in object: 'select'"}: expected false to be true // Object.is equality
    ✓ EX-90 read-only key (AT-rokey-*) > EX-90 AT-rokey-create read-only key of ed: POST /nests/n1/nodes (create) with the key → 403, error begins "This API key is read-only", and no task is created 5ms
-   ✓ EX-90 read-only key (AT-rokey-*) > EX-90 AT-rokey-move read-only key of ed: PATCH T1 {stage:"doing"} and the b-1 rank (move) with the key → each 403, error begins "This API key is read-only", and nothing changes 22ms
-   ✓ EX-90 read-only key (AT-rokey-*) > EX-90 AT-rokey-assign read-only key of ed: PATCH T1 {assignee:"rd@t.test"} (assign) with the key → 403, error begins "This API key is read-only", and nothing changes 18ms
-stderr | src/nodes/seal-queue.ts:115:15
-[seal] failed, retrying in 5s 186d8992-a25b-416e-8459-e7899c9218f8 Error: ENOENT: no such file or directory, open '/app/data/test/ddc7a100-383c-4516-b1c7-dd15d59f87f9/nests/186d8992-a25b-416e-8459-e7899c9218f8/context.yaml'
-    at open (node:internal/fs/promises:639:25)
-    at writeFile (node:internal/fs/promises:1222:14)
-    at NestStorage.writeContextYaml (file:///app/node_modules/@promptowl/contextnest-engine/dist/chunk-2GXVQWYI.js:6120:5)
-    at NestStorage.regenerateIndex (file:///app/node_modules/@promptowl/contextnest-engine/dist/chunk-2GXVQWYI.js:5313:5)
-    at file:///app/node_modules/@promptowl/contextnest-engine/dist/chunk-2GXVQWYI.js:10773:7
-    at withVaultLock (file:///app/node_modules/@promptowl/contextnest-engine/dist/chunk-2GXVQWYI.js:7871:12)
-    at sealOnce (/app/src/nodes/seal-queue.ts:192:3)
-    at /app/src/nodes/seal-queue.ts:109:60 {
-  errno: -2,
-  code: 'ENOENT',
-  syscall: 'open',
-  path: '/app/data/test/ddc7a100-383c-4516-b1c7-dd15d59f87f9/nests/186d8992-a25b-416e-8459-e7899c9218f8/context.yaml'
-}
-[seal] failed, retrying in 5s 817da806-7112-48d6-babb-dbdfc647b39d Error: ENOENT: no such file or directory, mkdir '/app/data/test/3da5e728-2360-4ebb-b79c-6379817c330c/nests/817da806-7112-48d6-babb-dbdfc647b39d/.versions'
+   ✓ EX-90 read-only key (AT-rokey-*) > EX-90 AT-rokey-move read-only key of ed: PATCH T1 {stage:"doing"} and the b-1 rank (move) with the key → each 403, error begins "This API key is read-only", and nothing changes 23ms
+   ✓ EX-90 read-only key (AT-rokey-*) > EX-90 AT-rokey-assign read-only key of ed: PATCH T1 {assignee:"rd@t.test"} (assign) with the key → 403, error begins "This API key is read-only", and nothing changes 19ms
+[seal] failed, retrying in 5s 13e08142-90d9-4b31-a949-9e8b56044287 Error: ENOENT: no such file or directory, mkdir '/app/data/test/4e1310dc-64bc-467d-8e7f-b66751e91bda/nests/13e08142-90d9-4b31-a949-9e8b56044287/.versions'
     at mkdir (node:internal/fs/promises:858:10)
     at withVaultLock (file:///app/node_modules/@promptowl/contextnest-engine/dist/chunk-2GXVQWYI.js:7840:3)
     at sealOnce (/app/src/nodes/seal-queue.ts:192:3)
@@ -86,26 +76,26 @@ stderr | src/nodes/seal-queue.ts:115:15
   errno: -2,
   code: 'ENOENT',
   syscall: 'mkdir',
-  path: '/app/data/test/3da5e728-2360-4ebb-b79c-6379817c330c/nests/817da806-7112-48d6-babb-dbdfc647b39d/.versions'
+  path: '/app/data/test/4e1310dc-64bc-467d-8e7f-b66751e91bda/nests/13e08142-90d9-4b31-a949-9e8b56044287/.versions'
 }
- ❯ test/tracker0/serving.test.ts (30 tests | 30 failed) 3347ms
-   × rows, columns and pickers > EX-1 editor ed: the frame loads; nest-data.t is {ok:true, kind:"data", source:"tasks"} with rows T1, T2 and T3 only (T4 lacks #tracker; D is not a task); columns are every VIEW_TASK_FIELDS name except body, columns, rank_key and rank; field_defs name estimate, severity, qa_url and age with their types 8ms
+ ❯ test/tracker0/serving.test.ts (30 tests | 30 failed) 2973ms
+   × rows, columns and pickers > EX-1 editor ed: the frame loads; nest-data.t is {ok:true, kind:"data", source:"tasks"} with rows T1, T2 and T3 only (T4 lacks #tracker; D is not a task); columns are every VIEW_TASK_FIELDS name except body, columns, rank_key and rank; field_defs name estimate, severity, qa_url and age with their types 23ms
      → create V (needs the engine's data {select} arm): 400 {"error":"Invalid view block — blocks.0.data.binding: Required; blocks.0.data: Unrecognized key(s) in object: 'select'"}: expected false to be true // Object.is equality
-   × rows, columns and pickers > EX-2 editor ed: T1's row is {id:"nodes/tracker/fix-login", title:"Fix login", status:"published", stage:"todo", assignee:"ana@t.test", due:"2026-12-20", priority:"high", parent:null, tags:["#tracker","#stage:todo","#ticket:trk-1"], ticket:"TRK-1", version:4, updated_at:"2026-12-15T10:00:00Z"} and has no author, collaborators or last_edit key 1ms
+   × rows, columns and pickers > EX-2 editor ed: T1's row is {id:"nodes/tracker/fix-login", title:"Fix login", status:"published", stage:"todo", assignee:"ana@t.test", due:"2026-12-20", priority:"high", parent:null, tags:["#tracker","#stage:todo","#ticket:trk-1"], ticket:"TRK-1", version:4, updated_at:"2026-12-15T10:00:00Z"} and has no author, collaborators or last_edit key 3ms
      → create V (needs the engine's data {select} arm): 400 {"error":"Invalid view block — blocks.0.data.binding: Required; blocks.0.data: Unrecognized key(s) in object: 'select'"}: expected false to be true // Object.is equality
-   × rows, columns and pickers > EX-3 editor ed: T1 excerpt is its first 280 code points with excerpt_truncated:true; T2 has its full 40-code-point body and excerpt_truncated:false; neither row has body 0ms
+   × rows, columns and pickers > EX-3 editor ed: T1 excerpt is its first 280 code points with excerpt_truncated:true; T2 has its full 40-code-point body and excerpt_truncated:false; neither row has body 1ms
      → create V (needs the engine's data {select} arm): 400 {"error":"Invalid view block — blocks.0.data.binding: Required; blocks.0.data: Unrecognized key(s) in object: 'select'"}: expected false to be true // Object.is equality
-   × rows, columns and pickers > EX-4 editor ed; the layout sets fields:["title","body"]: T1's row is {id, title:"Fix login", body:<all 400 code points>}, and config targets.t.body_editable is true 0ms
+   × rows, columns and pickers > EX-4 editor ed; the layout sets fields:["title","body"]: T1's row is {id, title:"Fix login", body:<all 400 code points>}, and config targets.t.body_editable is true 1ms
      → create V (needs the engine's data {select} arm): 400 {"error":"Invalid view block — blocks.0.data.binding: Required; blocks.0.data: Unrecognized key(s) in object: 'select'"}: expected false to be true // Object.is equality
-   × rows, columns and pickers > EX-5 editor ed; T2 has no field values and age 7200 s: T2 fields is {estimate:null, severity:null, qa_url:null, age:7200} 0ms
+   × rows, columns and pickers > EX-5 editor ed; T2 has no field values and age 7200 s: T2 fields is {estimate:null, severity:null, qa_url:null, age:7200} 1ms
      → create V (needs the engine's data {select} arm): 400 {"error":"Invalid view block — blocks.0.data.binding: Required; blocks.0.data: Unrecognized key(s) in object: 'select'"}: expected false to be true // Object.is equality
    × rows, columns and pickers > EX-6 editor ed; the layout sets fields:["title","due"]: each row is exactly {id, title, due} and columns is ["title","due"] 0ms
      → create V (needs the engine's data {select} arm): 400 {"error":"Invalid view block — blocks.0.data.binding: Required; blocks.0.data: Unrecognized key(s) in object: 'select'"}: expected false to be true // Object.is equality
-   × rows, columns and pickers > EX-7 editor ed; the layout's select is "type:task + #nothing": nest-data.t is {ok:true, kind:"data", source:"tasks", rows:[]} with all picker keys present 0ms
+   × rows, columns and pickers > EX-7 editor ed; the layout's select is "type:task + #nothing": nest-data.t is {ok:true, kind:"data", source:"tasks", rows:[]} with all picker keys present 1ms
      → create V (needs the engine's data {select} arm): 400 {"error":"Invalid view block — blocks.0.data.binding: Required; blocks.0.data: Unrecognized key(s) in object: 'select'"}: expected false to be true // Object.is equality
    × rows, columns and pickers > EX-20 reader rd: nest-data.t has viewer:{can_write:false}, the four priorities, stages todo/doing/done, and assignees o, ad, ed and rd with display names 0ms
      → create V (needs the engine's data {select} arm): 400 {"error":"Invalid view block — blocks.0.data.binding: Required; blocks.0.data: Unrecognized key(s) in object: 'select'"}: expected false to be true // Object.is equality
-   × rows, columns and pickers > EX-21 editor ed: nest-data.t.viewer is {can_write:true} 0ms
+   × rows, columns and pickers > EX-21 editor ed: nest-data.t.viewer is {can_write:true} 1ms
      → create V (needs the engine's data {select} arm): 400 {"error":"Invalid view block — blocks.0.data.binding: Required; blocks.0.data: Unrecognized key(s) in object: 'select'"}: expected false to be true // Object.is equality
    × read is viewer ∩ authors > EX-8 folder grantee gr: the frame loads; rows are T1 and T2; the string nodes/hr/review-salaries appears nowhere in nest-data, and the page has no cn-write-config, because a grantee is not a member 0ms
      → create V (needs the engine's data {select} arm): 400 {"error":"Invalid view block — blocks.0.data.binding: Required; blocks.0.data: Unrecognized key(s) in object: 'select'"}: expected false to be true // Object.is equality
@@ -149,7 +139,7 @@ stderr | src/nodes/seal-queue.ts:115:15
      → create V (needs the engine's data {select} arm): 400 {"error":"Invalid view block — blocks.0.data.binding: Required; blocks.0.data: Unrecognized key(s) in object: 'select'"}: expected false to be true // Object.is equality
    × kill switches, drafts and trust > EX-81 viewer ed; artifact A's v1 was written by superadmin sa, who is not a member of n1: nest-data.t is {ok:false, kind:"data", error:"withheld"}, and the page has no cn-write-config (author_cannot_write) 0ms
      → create V (needs the engine's data {select} arm): 400 {"error":"Invalid view block — blocks.0.data.binding: Required; blocks.0.data: Unrecognized key(s) in object: 'select'"}: expected false to be true // Object.is equality
-[seal] failed, retrying in 5s 3911268d-164c-4636-a147-4d4759c559d7 Error: ENOENT: no such file or directory, mkdir '/app/data/test/b1c05e9f-92ba-413e-b8f5-92866cef6aa4/nests/3911268d-164c-4636-a147-4d4759c559d7/.versions'
+[seal] failed, retrying in 5s 292ddfdd-0ab3-414f-bc11-586b3c186174 Error: ENOENT: no such file or directory, mkdir '/app/data/test/29ad2ef4-d044-4140-b545-2c580de7ea83/nests/292ddfdd-0ab3-414f-bc11-586b3c186174/.versions'
     at mkdir (node:internal/fs/promises:858:10)
     at withVaultLock (file:///app/node_modules/@promptowl/contextnest-engine/dist/chunk-2GXVQWYI.js:7840:3)
     at sealOnce (/app/src/nodes/seal-queue.ts:192:3)
@@ -157,18 +147,18 @@ stderr | src/nodes/seal-queue.ts:115:15
   errno: -2,
   code: 'ENOENT',
   syscall: 'mkdir',
-  path: '/app/data/test/b1c05e9f-92ba-413e-b8f5-92866cef6aa4/nests/3911268d-164c-4636-a147-4d4759c559d7/.versions'
+  path: '/app/data/test/29ad2ef4-d044-4140-b545-2c580de7ea83/nests/292ddfdd-0ab3-414f-bc11-586b3c186174/.versions'
 }
- ❯ test/tracker0/bridge.test.ts (48 tests | 48 failed) 2948ms
-   × gesture, busy, token > EX-23 editor ed; no gesture since load: the frame posts a valid update of T1 with base_version:4 → {ok:false, error:"no_gesture"}, no fetch, T1 unchanged 9ms
+ ❯ test/tracker0/bridge.test.ts (48 tests | 48 failed) 3036ms
+   × gesture, busy, token > EX-23 editor ed; no gesture since load: the frame posts a valid update of T1 with base_version:4 → {ok:false, error:"no_gesture"}, no fetch, T1 unchanged 25ms
      → create V (needs the engine's data {select} arm): 400 {"error":"Invalid view block — blocks.0.data.binding: Required; blocks.0.data: Unrecognized key(s) in object: 'select'"}: expected false to be true // Object.is equality
-   × gesture, busy, token > EX-24 owner o; no gesture: the frame posts nest-open for T1 on load → {ok:false, node:"nodes/tracker/fix-login", error:"no_gesture"}, no navigation 1ms
+   × gesture, busy, token > EX-24 owner o; no gesture: the frame posts nest-open for T1 on load → {ok:false, node:"nodes/tracker/fix-login", error:"no_gesture"}, no navigation 3ms
      → create V (needs the engine's data {select} arm): 400 {"error":"Invalid view block — blocks.0.data.binding: Required; blocks.0.data: Unrecognized key(s) in object: 'select'"}: expected false to be true // Object.is equality
    × gesture, busy, token > EX-25 editor ed; an update of T1 is in flight: the frame posts a second nest-write → {ok:false, error:"busy"}, no second fetch 0ms
      → create V (needs the engine's data {select} arm): 400 {"error":"Invalid view block — blocks.0.data.binding: Required; blocks.0.data: Unrecognized key(s) in object: 'select'"}: expected false to be true // Object.is equality
-   × gesture, busy, token > EX-61 editor ed: the frame posts an update with token:"wrong…" → {ok:false, error:"bad_token"}, no fetch 0ms
+   × gesture, busy, token > EX-61 editor ed: the frame posts an update with token:"wrong…" → {ok:false, error:"bad_token"}, no fetch 1ms
      → create V (needs the engine's data {select} arm): 400 {"error":"Invalid view block — blocks.0.data.binding: Required; blocks.0.data: Unrecognized key(s) in object: 'select'"}: expected false to be true // Object.is equality
-   × update > EX-26 editor ed: the frame posts {block:"t", base_version:4, ops:[{op:"update", task:"nodes/tracker/fix-login", set:{due:"2026-12-31"}}]} → PATCH /nests/n1/nodes/nodes/tracker/fix-login, credentials same-origin, body {due:"2026-12-31", base_version:4, submit_review:true}; result {ok:true, op:"update", status:200, task:"nodes/tracker/fix-login", version:5, state:"published"} 0ms
+   × update > EX-26 editor ed: the frame posts {block:"t", base_version:4, ops:[{op:"update", task:"nodes/tracker/fix-login", set:{due:"2026-12-31"}}]} → PATCH /nests/n1/nodes/nodes/tracker/fix-login, credentials same-origin, body {due:"2026-12-31", base_version:4, submit_review:true}; result {ok:true, op:"update", status:200, task:"nodes/tracker/fix-login", version:5, state:"published"} 1ms
      → create V (needs the engine's data {select} arm): 400 {"error":"Invalid view block — blocks.0.data.binding: Required; blocks.0.data: Unrecognized key(s) in object: 'select'"}: expected false to be true // Object.is equality
    × update > EX-27 editor ed: EX-26's update succeeds → the result also carries row: T1's projected TaskRow with version:5 and due:"2026-12-31" 0ms
      → create V (needs the engine's data {select} arm): 400 {"error":"Invalid view block — blocks.0.data.binding: Required; blocks.0.data: Unrecognized key(s) in object: 'select'"}: expected false to be true // Object.is equality
@@ -265,7 +255,7 @@ stderr | src/nodes/seal-queue.ts:115:15
      → the engine exports VIEW_TASK_FIELDS: expected false to be true // Object.is equality
    × core constants > EX-57 core: WRITE_CAPS.MAX_TASK_OPS is 1 1ms
      → expected undefined to be 1 // Object.is equality
-   × core constants > EX-60 core: WRITE_CAPS.SERVER_PER_MINUTE is 60 1ms
+   × core constants > EX-60 core: WRITE_CAPS.SERVER_PER_MINUTE is 60 0ms
      → expected undefined to be 60 // Object.is equality
    × taskExcerpt > EX-3 core: T1's 400-code-point body gives its first 280 code points and truncated:true; T2's 40-code-point body is whole and truncated:false 2ms
      → taskExcerpt is exported: expected 'undefined' to be 'function' // Object.is equality
@@ -277,7 +267,7 @@ stderr | src/nodes/seal-queue.ts:115:15
      → visibleRank is exported: expected 'undefined' to be 'function' // Object.is equality
    × orderTaskRows > EX-18 core: with no board, rows go newest updated_at first, ties by id ascending 1ms
      → orderTaskRows is exported: expected 'undefined' to be 'function' // Object.is equality
-   × projectTaskRow > EX-6 core: fields ["title","due"] project a row to exactly {id, title, due} 0ms
+   × projectTaskRow > EX-6 core: fields ["title","due"] project a row to exactly {id, title, due} 1ms
      → projectTaskRow is exported: expected 'undefined' to be 'function' // Object.is equality
    × projectTaskRow > EX-4 core: fields ["title","body"] project to {id, title, body} with all 400 code points 0ms
      → projectTaskRow is exported: expected 'undefined' to be 'function' // Object.is equality
@@ -287,9 +277,9 @@ stderr | src/nodes/seal-queue.ts:115:15
      → projectTaskRow is exported: expected 'undefined' to be 'function' // Object.is equality
    × via header > EX-28 core: viaHeader(V@2, A@1, h, t) is nodes/tracker/board-view@2;nodes/tracker/app@1;h;t and parses back 1ms
      → viaHeader is exported: expected 'undefined' to be 'function' // Object.is equality
-   × mergeRank > EX-37 core: stored [T4, T1], incoming [T1, X], T4 absent and readable → [T4, T1, X] (T4, which the view never showed, keeps its place) 0ms
+   × mergeRank > EX-37 core: stored [T4, T1], incoming [T1, X], T4 absent and readable → [T4, T1, X] (T4, which the view never showed, keeps its place) 1ms
      → mergeRank is exported: expected 'undefined' to be 'function' // Object.is equality
-   × mergeRank > EX-37 core: stored [T3, T1], incoming [T1, X], T3 absent and unreadable → [T3, T1, X] 0ms
+   × mergeRank > EX-37 core: stored [T3, T1], incoming [T1, X], T3 absent and unreadable → [T3, T1, X] 1ms
      → mergeRank is exported: expected 'undefined' to be 'function' // Object.is equality
    × mergeRank > EX-37 core: an unreadable id sent in incoming is dropped: stored [T1], incoming [T3, T1], T3 unreadable → [T1] 0ms
      → mergeRank is exported: expected 'undefined' to be 'function' // Object.is equality
@@ -297,7 +287,7 @@ stderr | src/nodes/seal-queue.ts:115:15
      → mergeRank is exported: expected 'undefined' to be 'function' // Object.is equality
    × mergeRank > EX-85 core: stored [T1], incoming [T1] → [T1] 0ms
      → mergeRank is exported: expected 'undefined' to be 'function' // Object.is equality
-⎯⎯⎯⎯⎯⎯ Failed Tests 114 ⎯⎯⎯⎯⎯⎯
+⎯⎯⎯⎯⎯⎯ Failed Tests 116 ⎯⎯⎯⎯⎯⎯
  FAIL  test/tracker0/bridge.test.ts > gesture, busy, token > EX-23 editor ed; no gesture since load: the frame posts a valid update of T1 with base_version:4 → {ok:false, error:"no_gesture"}, no fetch, T1 unchanged
  FAIL  test/tracker0/bridge.test.ts > gesture, busy, token > EX-24 owner o; no gesture: the frame posts nest-open for T1 on load → {ok:false, node:"nodes/tracker/fix-login", error:"no_gesture"}, no navigation
  FAIL  test/tracker0/bridge.test.ts > gesture, busy, token > EX-25 editor ed; an update of T1 is in flight: the frame posts a second nest-write → {ok:false, error:"busy"}, no second fetch
@@ -358,10 +348,10 @@ AssertionError: create V (needs the engine's data {select} arm): 400 {"error":"I
        |                                                                                ^
     163|   return res.data;
     164| }
- ❯ buildView test/tracker0/fixture.ts:332:16
- ❯ buildNest test/tracker0/fixture.ts:309:28
+ ❯ buildView test/tracker0/fixture.ts:330:16
+ ❯ buildNest test/tracker0/fixture.ts:307:28
  ❯ test/tracker0/bridge.test.ts:37:9
-⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/114]⎯
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/116]⎯
  FAIL  test/tracker0/core.test.ts > core constants > EX-3 core: CAPS.TASK_EXCERPT_CHARS is 280
 AssertionError: expected undefined to be 280 // Object.is equality
 - Expected: 
@@ -375,7 +365,7 @@ undefined
        |                                        ^
      53|   });
      54| 
-⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/114]⎯
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/116]⎯
  FAIL  test/tracker0/core.test.ts > core constants > EX-1 core: VIEW_TASK_FIELDS is title, body, excerpt, status, stage, columns, rank_key, rank, assignee, due, priority, parent, tags, ticket, fields, version, updated_at
 AssertionError: expected [] to deeply equal [ 'title', 'body', 'excerpt', …(14) ]
 - Expected
@@ -407,7 +397,7 @@ AssertionError: expected [] to deeply equal [ 'title', 'body', 'excerpt', …(14
        |                                             ^
      57|   });
      58| 
-⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/114]⎯
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/116]⎯
  FAIL  test/tracker0/core.test.ts > core constants > EX-1 core: core.VIEW_TASK_FIELDS is the engine's exported list, imported rather than redefined (one list)
 AssertionError: the engine exports VIEW_TASK_FIELDS: expected false to be true // Object.is equality
 - Expected
@@ -421,7 +411,7 @@ AssertionError: the engine exports VIEW_TASK_FIELDS: expected false to be true /
        |                                                                              ^
      62|     expect(c.VIEW_TASK_FIELDS).toBe(fromEngine);
      63|   });
-⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/114]⎯
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/116]⎯
  FAIL  test/tracker0/core.test.ts > core constants > EX-57 core: WRITE_CAPS.MAX_TASK_OPS is 1
 AssertionError: expected undefined to be 1 // Object.is equality
 - Expected: 
@@ -435,7 +425,7 @@ undefined
        |                                        ^
      67|   });
      68| 
-⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/114]⎯
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/116]⎯
  FAIL  test/tracker0/core.test.ts > core constants > EX-60 core: WRITE_CAPS.SERVER_PER_MINUTE is 60
 AssertionError: expected undefined to be 60 // Object.is equality
 - Expected: 
@@ -449,7 +439,7 @@ undefined
        |                                             ^
      71|   });
      72| });
-⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[6/114]⎯
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[6/116]⎯
  FAIL  test/tracker0/core.test.ts > taskExcerpt > EX-3 core: T1's 400-code-point body gives its first 280 code points and truncated:true; T2's 40-code-point body is whole and truncated:false
 AssertionError: taskExcerpt is exported: expected 'undefined' to be 'function' // Object.is equality
 Expected: "function"
@@ -462,7 +452,7 @@ Received: "undefined"
      27|   return mod[name] as (...a: any[]) => any;
      28| };
  ❯ test/tracker0/core.test.ts:76:25
-⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[7/114]⎯
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[7/116]⎯
  FAIL  test/tracker0/core.test.ts > stageOf > EX-2 core: tags #tracker, #stage:todo, #ticket:trk-1 under the `stage` namespace are stage "todo"
 AssertionError: stageOf is exported: expected 'undefined' to be 'function' // Object.is equality
 Expected: "function"
@@ -475,7 +465,7 @@ Received: "undefined"
      27|   return mod[name] as (...a: any[]) => any;
      28| };
  ❯ test/tracker0/core.test.ts:90:21
-⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[8/114]⎯
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[8/116]⎯
  FAIL  test/tracker0/core.test.ts > visibleRank > EX-14 core: T1 alone in tag:stage::todo has rank 0; T2, not ranked, has rank null
 AssertionError: visibleRank is exported: expected 'undefined' to be 'function' // Object.is equality
 Expected: "function"
@@ -488,7 +478,7 @@ Received: "undefined"
      27|   return mod[name] as (...a: any[]) => any;
      28| };
  ❯ test/tracker0/core.test.ts:100:25
-⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[9/114]⎯
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[9/116]⎯
  FAIL  test/tracker0/core.test.ts > visibleRank > EX-15 core: ranks [T3, T1] with T3 unreadable (the folder grantee gr) give T1 rank 0
 AssertionError: visibleRank is exported: expected 'undefined' to be 'function' // Object.is equality
 Expected: "function"
@@ -501,7 +491,7 @@ Received: "undefined"
      27|   return mod[name] as (...a: any[]) => any;
      28| };
  ❯ test/tracker0/core.test.ts:107:25
-⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[10/114]⎯
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[10/116]⎯
  FAIL  test/tracker0/core.test.ts > orderTaskRows > EX-18 core: with no board, rows go newest updated_at first, ties by id ascending
 AssertionError: orderTaskRows is exported: expected 'undefined' to be 'function' // Object.is equality
 Expected: "function"
@@ -514,7 +504,7 @@ Received: "undefined"
      27|   return mod[name] as (...a: any[]) => any;
      28| };
  ❯ test/tracker0/core.test.ts:114:27
-⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[11/114]⎯
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[11/116]⎯
  FAIL  test/tracker0/core.test.ts > projectTaskRow > EX-6 core: fields ["title","due"] project a row to exactly {id, title, due}
 AssertionError: projectTaskRow is exported: expected 'undefined' to be 'function' // Object.is equality
 Expected: "function"
@@ -527,7 +517,7 @@ Received: "undefined"
      27|   return mod[name] as (...a: any[]) => any;
      28| };
  ❯ test/tracker0/core.test.ts:127:28
-⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[12/114]⎯
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[12/116]⎯
  FAIL  test/tracker0/core.test.ts > projectTaskRow > EX-4 core: fields ["title","body"] project to {id, title, body} with all 400 code points
 AssertionError: projectTaskRow is exported: expected 'undefined' to be 'function' // Object.is equality
 Expected: "function"
@@ -540,7 +530,7 @@ Received: "undefined"
      27|   return mod[name] as (...a: any[]) => any;
      28| };
  ❯ test/tracker0/core.test.ts:132:28
-⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[13/114]⎯
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[13/116]⎯
  FAIL  test/tracker0/core.test.ts > projectTaskRow > EX-3 core: excerpt brings excerpt_truncated with it, and no body
 AssertionError: projectTaskRow is exported: expected 'undefined' to be 'function' // Object.is equality
 Expected: "function"
@@ -553,7 +543,7 @@ Received: "undefined"
      27|   return mod[name] as (...a: any[]) => any;
      28| };
  ❯ test/tracker0/core.test.ts:137:28
-⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[14/114]⎯
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[14/116]⎯
  FAIL  test/tracker0/core.test.ts > projectTaskRow > EX-2 core: a projected row never carries author, collaborators or last_edit
 AssertionError: projectTaskRow is exported: expected 'undefined' to be 'function' // Object.is equality
 Expected: "function"
@@ -566,7 +556,7 @@ Received: "undefined"
      27|   return mod[name] as (...a: any[]) => any;
      28| };
  ❯ test/tracker0/core.test.ts:144:28
-⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[15/114]⎯
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[15/116]⎯
  FAIL  test/tracker0/core.test.ts > via header > EX-28 core: viaHeader(V@2, A@1, h, t) is nodes/tracker/board-view@2;nodes/tracker/app@1;h;t and parses back
 AssertionError: viaHeader is exported: expected 'undefined' to be 'function' // Object.is equality
 Expected: "function"
@@ -579,7 +569,7 @@ Received: "undefined"
      27|   return mod[name] as (...a: any[]) => any;
      28| };
  ❯ test/tracker0/core.test.ts:157:23
-⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[16/114]⎯
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[16/116]⎯
  FAIL  test/tracker0/core.test.ts > mergeRank > EX-37 core: stored [T4, T1], incoming [T1, X], T4 absent and readable → [T4, T1, X] (T4, which the view never showed, keeps its place)
 AssertionError: mergeRank is exported: expected 'undefined' to be 'function' // Object.is equality
 Expected: "function"
@@ -592,7 +582,7 @@ Received: "undefined"
      27|   return mod[name] as (...a: any[]) => any;
      28| };
  ❯ test/tracker0/core.test.ts:174:23
-⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[17/114]⎯
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[17/116]⎯
  FAIL  test/tracker0/core.test.ts > mergeRank > EX-37 core: stored [T3, T1], incoming [T1, X], T3 absent and unreadable → [T3, T1, X]
 AssertionError: mergeRank is exported: expected 'undefined' to be 'function' // Object.is equality
 Expected: "function"
@@ -605,7 +595,7 @@ Received: "undefined"
      27|   return mod[name] as (...a: any[]) => any;
      28| };
  ❯ test/tracker0/core.test.ts:179:23
-⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[18/114]⎯
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[18/116]⎯
  FAIL  test/tracker0/core.test.ts > mergeRank > EX-37 core: an unreadable id sent in incoming is dropped: stored [T1], incoming [T3, T1], T3 unreadable → [T1]
 AssertionError: mergeRank is exported: expected 'undefined' to be 'function' // Object.is equality
 Expected: "function"
@@ -618,7 +608,7 @@ Received: "undefined"
      27|   return mod[name] as (...a: any[]) => any;
      28| };
  ❯ test/tracker0/core.test.ts:184:23
-⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[19/114]⎯
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[19/116]⎯
  FAIL  test/tracker0/core.test.ts > mergeRank > EX-37 core: a full-column order behaves as before: stored [T1, T2], incoming [T2, T1] → [T2, T1]
 AssertionError: mergeRank is exported: expected 'undefined' to be 'function' // Object.is equality
 Expected: "function"
@@ -631,7 +621,7 @@ Received: "undefined"
      27|   return mod[name] as (...a: any[]) => any;
      28| };
  ❯ test/tracker0/core.test.ts:189:23
-⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[20/114]⎯
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[20/116]⎯
  FAIL  test/tracker0/core.test.ts > mergeRank > EX-85 core: stored [T1], incoming [T1] → [T1]
 AssertionError: mergeRank is exported: expected 'undefined' to be 'function' // Object.is equality
 Expected: "function"
@@ -644,7 +634,7 @@ Received: "undefined"
      27|   return mod[name] as (...a: any[]) => any;
      28| };
  ❯ test/tracker0/core.test.ts:194:23
-⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[21/114]⎯
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[21/116]⎯
  FAIL  test/tracker0/mcp.test.ts > MCP parity > EX-82 agent with a read-write key of ed over MCP: context_create a view with view:{blocks:[{id:"t", data:{select:"type:task + #tracker", board:"b-1"}}, {id:"h", html:{ref:"nodes/tracker/app", data_from:["t"], write_to:["t"]}}]}, and read the tools/list descriptions → created; the context_create description contains TASK_APP_RECIPE, which is exported from src/views/app-recipe.ts beside APP_RECIPE, is at most 400 characters and contains the literal strings data.select, gesture, two-step and no rollback
 AssertionError: create V (needs the engine's data {select} arm): 400 {"error":"Invalid view block — blocks.0.data.binding: Required; blocks.0.data: Unrecognized key(s) in object: 'select'"}: expected false to be true // Object.is equality
 - Expected
@@ -658,10 +648,10 @@ AssertionError: create V (needs the engine's data {select} arm): 400 {"error":"I
        |                                                                                ^
     163|   return res.data;
     164| }
- ❯ buildView test/tracker0/fixture.ts:332:16
- ❯ buildNest test/tracker0/fixture.ts:309:28
+ ❯ buildView test/tracker0/fixture.ts:330:16
+ ❯ buildNest test/tracker0/fixture.ts:307:28
  ❯ test/tracker0/mcp.test.ts:23:15
-⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[22/114]⎯
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[22/116]⎯
  FAIL  test/tracker0/mcp.test.ts > MCP parity > EX-83 agent with a key of ed; T1 head 5: context_update {id:"nodes/tracker/fix-login", due:"2027-01-05", base_version:4} → tool error VALIDATION_FAILED with {conflict:true, current_version:5} at the top of structuredContent, and T1 is unchanged
 AssertionError: create V (needs the engine's data {select} arm): 400 {"error":"Invalid view block — blocks.0.data.binding: Required; blocks.0.data: Unrecognized key(s) in object: 'select'"}: expected false to be true // Object.is equality
 - Expected
@@ -675,10 +665,10 @@ AssertionError: create V (needs the engine's data {select} arm): 400 {"error":"I
        |                                                                                ^
     163|   return res.data;
     164| }
- ❯ buildView test/tracker0/fixture.ts:332:16
- ❯ buildNest test/tracker0/fixture.ts:309:28
+ ❯ buildView test/tracker0/fixture.ts:330:16
+ ❯ buildNest test/tracker0/fixture.ts:307:28
  ❯ test/tracker0/mcp.test.ts:46:15
-⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[23/114]⎯
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[23/116]⎯
  FAIL  test/tracker0/mcp.test.ts > MCP parity > EX-84 agent with a key of ed; T1 v4: context_update {id:"nodes/tracker/fix-login", stage:"doing", base_version:4} → T1 tags become ["#tracker","#stage:doing","#ticket:trk-1"]
 AssertionError: create V (needs the engine's data {select} arm): 400 {"error":"Invalid view block — blocks.0.data.binding: Required; blocks.0.data: Unrecognized key(s) in object: 'select'"}: expected false to be true // Object.is equality
 - Expected
@@ -692,10 +682,10 @@ AssertionError: create V (needs the engine's data {select} arm): 400 {"error":"I
        |                                                                                ^
     163|   return res.data;
     164| }
- ❯ buildView test/tracker0/fixture.ts:332:16
- ❯ buildNest test/tracker0/fixture.ts:309:28
+ ❯ buildView test/tracker0/fixture.ts:330:16
+ ❯ buildNest test/tracker0/fixture.ts:307:28
  ❯ test/tracker0/mcp.test.ts:61:15
-⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[24/114]⎯
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[24/116]⎯
  FAIL  test/tracker0/mcp.test.ts > MCP parity > EX-85 agent with a key of ed: context_board_rank {board:"b-1", key:"tag:stage::todo", order:["nodes/tracker/fix-login"]} → board b-1's tag:stage::todo order equals EX-34's merge rule applied to that order
 AssertionError: create V (needs the engine's data {select} arm): 400 {"error":"Invalid view block — blocks.0.data.binding: Required; blocks.0.data: Unrecognized key(s) in object: 'select'"}: expected false to be true // Object.is equality
 - Expected
@@ -709,10 +699,10 @@ AssertionError: create V (needs the engine's data {select} arm): 400 {"error":"I
        |                                                                                ^
     163|   return res.data;
     164| }
- ❯ buildView test/tracker0/fixture.ts:332:16
- ❯ buildNest test/tracker0/fixture.ts:309:28
+ ❯ buildView test/tracker0/fixture.ts:330:16
+ ❯ buildNest test/tracker0/fixture.ts:307:28
  ❯ test/tracker0/mcp.test.ts:69:15
-⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[25/114]⎯
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[25/116]⎯
  FAIL  test/tracker0/mcp.test.ts > MCP parity > EX-86 agent with a key of rd: context_board_rank {board:"b-1", key:"tag:stage::todo", order:["nodes/tracker/fix-login"]} → tool error UNAUTHORIZED_ACTION "You need write access to rank this board.", and the ranks are unchanged
 AssertionError: create V (needs the engine's data {select} arm): 400 {"error":"Invalid view block — blocks.0.data.binding: Required; blocks.0.data: Unrecognized key(s) in object: 'select'"}: expected false to be true // Object.is equality
 - Expected
@@ -726,10 +716,10 @@ AssertionError: create V (needs the engine's data {select} arm): 400 {"error":"I
        |                                                                                ^
     163|   return res.data;
     164| }
- ❯ buildView test/tracker0/fixture.ts:332:16
- ❯ buildNest test/tracker0/fixture.ts:309:28
+ ❯ buildView test/tracker0/fixture.ts:330:16
+ ❯ buildNest test/tracker0/fixture.ts:307:28
  ❯ test/tracker0/mcp.test.ts:82:15
-⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[26/114]⎯
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[26/116]⎯
  FAIL  test/tracker0/rest.test.ts > REST rules any caller meets > EX-44 folder write grantee gw via REST, without the header: PATCH T1 with {parent:"nodes/hr/review-salaries"}, then with {parent:"nodes/none"} → both answer 400 with error:"parent not found", and T1's parent is unchanged
 AssertionError: nodes/hr/review-salaries: expected 200 to be 400 // Object.is equality
 - Expected
@@ -743,9 +733,9 @@ AssertionError: nodes/hr/review-salaries: expected 200 to be 400 // Object.is eq
        |                                  ^
      87|         expect(r.data.error, parent).toBe("parent not found");
      88|       }
- ❯ withGrant test/tracker0/fixture.ts:370:12
+ ❯ withGrant test/tracker0/fixture.ts:368:12
  ❯ test/tracker0/rest.test.ts:83:5
-⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[27/114]⎯
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[27/116]⎯
  FAIL  test/tracker0/rest.test.ts > REST rules any caller meets > EX-47 editor ed; T1 head 4: PATCH T1 with header X-Base-Version: 3 and body base_version:4 → 400 base_version mismatch, and T1 is unchanged
 AssertionError: expected 409 to be 400 // Object.is equality
 - Expected
@@ -759,8 +749,10 @@ AssertionError: expected 409 to be 400 // Object.is equality
        |                      ^
      98|     expect(String(r.data.error)).toContain("base_version mismatch");
      99|     const now = await plain.node(T1);
-⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[28/114]⎯
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[28/116]⎯
  FAIL  test/tracker0/rest.test.ts > REST rules any caller meets > EX-60 editor ed; 60 requests with the same X-CN-Via-View in 60 s from two open pages: a 61st arrives → 429 {error:"rate_limited"}, and nothing is written
+ FAIL  test/tracker0/rest.test.ts > IF-R2-3 the X-CN-Via-View header only restricts, never grants > IF-R2-3 header never grants: gw PATCH T1 with X-CN-Via-View answers the same status as the same PATCH without the header
+ FAIL  test/tracker0/rest.test.ts > IF-R2-3 the X-CN-Via-View header only restricts, never grants > IF-R2-3 gw PATCH T3 with the header: 404, and T3 is unchanged
  FAIL  test/tracker0/rest.test.ts > EX-87 removed member (AT-removed-*) > EX-87 AT-removed-create rm, removed after loading the app: POST /nests/n1/nodes (create) via the view → 404, and no task is created
  FAIL  test/tracker0/rest.test.ts > EX-87 removed member (AT-removed-*) > EX-87 AT-removed-move rm, removed after loading the app: PATCH T1 {stage:"doing", base_version:4} (move) via the view → 404, and T1 stays in todo
  FAIL  test/tracker0/rest.test.ts > EX-87 removed member (AT-removed-*) > EX-87 AT-removed-assign rm, removed after loading the app: PATCH T1 {assignee:"rm@t.test", base_version:4} (assign) via the view → 404, and T1 stays assigned to ana
@@ -781,10 +773,10 @@ AssertionError: create V (needs the engine's data {select} arm): 400 {"error":"I
        |                                                                                ^
     163|   return res.data;
     164| }
- ❯ buildView test/tracker0/fixture.ts:332:16
- ❯ buildNest test/tracker0/fixture.ts:309:28
+ ❯ buildView test/tracker0/fixture.ts:330:16
+ ❯ buildNest test/tracker0/fixture.ts:307:28
  ❯ test/tracker0/rest.test.ts:53:9
-⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[29/114]⎯
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[29/116]⎯
  FAIL  test/tracker0/serving.test.ts > rows, columns and pickers > EX-1 editor ed: the frame loads; nest-data.t is {ok:true, kind:"data", source:"tasks"} with rows T1, T2 and T3 only (T4 lacks #tracker; D is not a task); columns are every VIEW_TASK_FIELDS name except body, columns, rank_key and rank; field_defs name estimate, severity, qa_url and age with their types
  FAIL  test/tracker0/serving.test.ts > rows, columns and pickers > EX-2 editor ed: T1's row is {id:"nodes/tracker/fix-login", title:"Fix login", status:"published", stage:"todo", assignee:"ana@t.test", due:"2026-12-20", priority:"high", parent:null, tags:["#tracker","#stage:todo","#ticket:trk-1"], ticket:"TRK-1", version:4, updated_at:"2026-12-15T10:00:00Z"} and has no author, collaborators or last_edit key
  FAIL  test/tracker0/serving.test.ts > rows, columns and pickers > EX-3 editor ed: T1 excerpt is its first 280 code points with excerpt_truncated:true; T2 has its full 40-code-point body and excerpt_truncated:false; neither row has body
@@ -827,11 +819,11 @@ AssertionError: create V (needs the engine's data {select} arm): 400 {"error":"I
        |                                                                                ^
     163|   return res.data;
     164| }
- ❯ buildView test/tracker0/fixture.ts:332:16
- ❯ buildNest test/tracker0/fixture.ts:309:28
+ ❯ buildView test/tracker0/fixture.ts:330:16
+ ❯ buildNest test/tracker0/fixture.ts:307:28
  ❯ test/tracker0/serving.test.ts:30:9
-⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[30/114]⎯
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[30/116]⎯
  Test Files  5 failed (5)
-      Tests  114 failed | 4 passed (118)
-   Start at  21:10:30
-   Duration  27.14s (transform 4.98s, setup 0ms, collect 1.33s, tests 24.53s, environment 1ms, prepare 421ms)
+      Tests  116 failed | 4 passed (120)
+   Start at  21:13:10
+   Duration  26.40s (transform 5.11s, setup 0ms, collect 1.38s, tests 23.59s, environment 4ms, prepare 466ms)

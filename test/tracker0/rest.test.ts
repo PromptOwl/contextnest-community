@@ -129,6 +129,33 @@ describe("REST rules any caller meets", () => {
   });
 });
 
+describe("IF-R2-3 the X-CN-Via-View header only restricts, never grants", () => {
+  beforeEach(needsView);
+
+  it("IF-R2-3 header never grants: gw PATCH T1 with X-CN-Via-View answers the same status as the same PATCH without the header", async () => {
+    const g = await buildNest(ctx);
+    await withGrant(g, ctx.u.gw, "write", async () => {
+      const v1 = (await g.node(T1)).version;
+      const withHeader = await call(g, session(ctx.u.gw), "PATCH", `/nodes/${T1}`, { due: "2026-12-31", base_version: v1 }, viaView);
+      const v2 = (await g.node(T1)).version;
+      const without = await call(g, session(ctx.u.gw), "PATCH", `/nodes/${T1}`, { due: "2027-01-02", base_version: v2 });
+      expect(withHeader.status, `with header ${JSON.stringify(withHeader.data)}; without ${JSON.stringify(without.data)}`).toBe(without.status);
+    });
+  });
+
+  it("IF-R2-3 gw PATCH T3 with the header: 404, and T3 is unchanged", async () => {
+    const g = await buildNest(ctx);
+    const before = await g.node(T3);
+    await withGrant(g, ctx.u.gw, "write", async () => {
+      const r = await call(g, session(ctx.u.gw), "PATCH", `/nodes/${T3}`, { due: "2026-12-31", base_version: before.version }, viaView);
+      expect(r.status).toBe(404);
+    });
+    const after = await g.node(T3);
+    expect(after.version).toBe(before.version);
+    expect(after.due ?? null).toBe(before.due ?? null);
+  });
+});
+
 describe("EX-87 removed member (AT-removed-*)", () => {
   let g: Nest;
   let removedError: unknown = null;

@@ -38,8 +38,7 @@ class Tracker0Api extends NestSettingsApi {
   async trackerNest(name) {
     const nest = await this.createNest(name, 'Tracker 0 suite (safe to delete)');
     const base = `/nests/${nest.id}`;
-    // The whole task_rules object, sent before T1. PATCH /nests/:id (answers Q19) ignores ticket_prefix
-    // today, so this uses /settings (test/tracker0/questions.md Round 2, R2-1).
+    // The whole task_rules object via PATCH /nests/:id/settings, sent before T1 (R2-1, confirmed).
     await this.expectOk('PATCH', `${base}/settings`, {
       task_rules: {
         exclusive_namespaces: ['stage'],

@@ -398,7 +398,8 @@ describe("review rules", () => {
     const after = await g.node(T1, ctx.u.ad);
     expect(after.version).toBe(5);
     expect(after.priority).toBe("medium");
-    // "ad's review stays open": the public interfaces name no read-back for an open review (questions.md Round 2, R2-2).
+    // R2-2: the head staying v5 (ad's draft, priority "medium") and base_version:4 giving 409 are the
+    // observable stand-in for "ad's review stays open".
   });
 
   it('EX-51 editor ed; T1 prime by tag #prime; T1 v4: the frame posts an update set:{tags:["#tracker","#stage:todo"]} (removing #prime), base_version:4 → {ok:true, state:"draft", review_id:<id>}; or still sees approved T1 v4 with #prime', async () => {
@@ -474,8 +475,9 @@ describe("trust re-checked per request", () => {
     await g.rest(ctx.u.o, "POST", `/nodes/${A}/submit-review`, {});
     const ok = await g.rest(ctx.u.o, "POST", `/nodes/${A}/approve`, { baseVersion: draftVersion, note: "ok" });
     expect(ok.status, JSON.stringify(ok.data)).toBeLessThan(300);
-    const av = await versions(g, A);
-    expect(av.some((v: any) => v.version >= 2 && /approved|published/.test(String(v.status))), JSON.stringify(av)).toBe(true);
+    // R2-5: GET …/app/versions has a top-level approvedVersion.
+    const av = await g.rest(ctx.u.o, "GET", `/nodes/${A}/versions`);
+    expect(av.data?.approvedVersion, JSON.stringify(av.data)).toBe(2);
     await bridge.post("h", update(token(), { due: "2026-12-31" }));
     expect(last(bridge)).toMatchObject({ ok: false, status: 403, error: "view_write_refused", reason: "artifact_changed" });
     const now = await g.node(T1);

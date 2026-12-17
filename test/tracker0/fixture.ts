@@ -4,7 +4,7 @@
  * that runs the shipped write bridge (WRITE_BRIDGE_JS) against a fake window.
  *
  * Fixture (PRD "Fixtures used by every row"):
- *   Nest n1, governed, private; task_rules (the whole object; see R2-1)
+ *   Nest n1, governed, private; task_rules via PATCH /nests/n1/settings (the whole object; R2-1)
  *   {exclusive_namespaces:["stage"], default_stage_tag:"stage:todo",
  *   stage_order:["todo","doing","done"], ticket_numbering:true,
  *   ticket_prefix:"TRK"}, set before T1; fields estimate/severity/qa_url
@@ -173,9 +173,7 @@ export async function buildNest(ctx: Ctx, opts: NestOpts = {}): Promise<Nest> {
   const base = `/nests/${nestId}`;
   const rest = (who: User, method: string, path: string, body?: unknown) => req(who, method, `${base}${path}`, body);
 
-  // answers Q19 names PATCH /nests/n1; that route answers 2xx but ignores ticket_prefix today (T1 got
-  // #ticket:t1-1), so the fixture sends the same whole object to PATCH /nests/n1/settings
-  // (questions.md Round 2, R2-1). Sent before T1.
+  // R2-1 (confirmed): PATCH /nests/n1/settings with the whole task_rules object, sent before T1.
   await must(
     rest(u.o, "PATCH", "/settings", {
       task_rules: {

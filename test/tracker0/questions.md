@@ -173,3 +173,12 @@ These are rows or fixture lines that are ambiguous, can't be tested as written, 
 **R2-6. Running Community against the engine change (not a row; run steps)**
 
 - Community resolves `@promptowl/contextnest-engine` from npm (`^3.7.0`). Until an engine with the `data {select}` arm is installed in Community's `node_modules`, 92 Community tests stay red at the fixture's "create V" (400 `blocks.0.data.binding: Required`). That is missing behaviour, but it hides each row's own result. How will the developer's PR link the engine branch (published version bump, `file:`/link, or a vendored build)? The run steps need it.
+
+## Round 2 answers applied (2026-12-17)
+
+- R2-1 confirmed: `PATCH /nests/n1/settings` stays (fixture and Playwright helper).
+- R2-2 confirmed: EX-50's comment names head-stays-v5 plus the 409 on `base_version:4` as the stand-in for "review stays open".
+- R2-3 rule (the header only restricts, never grants): new tests in rest.test.ts, `IF-R2-3 header never grants: gw PATCH T1 with X-CN-Via-View` (same status as without the header) and `IF-R2-3 gw PATCH T3 with the header` (404, T3 unchanged).
+- R2-4 confirmed typo: EX-87 uses no grant.
+- R2-5: EX-62 asserts top-level `approvedVersion === 2` from `GET …/app/versions`.
+- R2-6: not a test question; red.txt notes the 92 "create V" reds are blocked on the engine arm until the built engine is installed in `t0-community-nm`.
