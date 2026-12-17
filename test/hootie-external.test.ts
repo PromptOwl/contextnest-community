@@ -20,7 +20,8 @@
  *   H-D7  (denied) a reader of that nest gets nothing; hootie_use takes only
  *         admin / write / read
  *   H-D8  (PO-1716) below admin, only the tools the owner marked as reads:
- *         a changing tool is not listed, not proposed, not run
+ *         a changing tool is not listed, not proposed, not run; with no
+ *         read_tools marked, nothing at all (EX-5)
  *   H-D9  (PO-1716, denied) someone who reaches the nest only through its
  *         visibility never uses its connection
  *
@@ -325,6 +326,9 @@ describe("outside tools a nest connected", () => {
     expect(usableTools({ permission: "write", isPublicReader: false }, wiki)).toEqual(["search_tickets"]);
     expect(usableTools({ permission: "admin", isPublicReader: false }, wiki)).toEqual(["search_tickets", "close_ticket"]);
     expect(usableTools({ permission: "write", isPublicReader: false }, { ...wiki, hootie_use: undefined })).toEqual([]);
+    // EX-5: hootie_use set but no tool marked a read: nothing below admin
+    expect(usableTools({ permission: "read", isPublicReader: false }, { ...wiki, read_tools: [] })).toEqual([]);
+    expect(usableTools({ permission: "read", isPublicReader: false }, { ...wiki, read_tools: undefined })).toEqual([]);
   });
 
   it("H-D7 (denied): a reader of that nest gets nothing", async () => {
