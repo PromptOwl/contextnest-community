@@ -4621,8 +4621,11 @@ async function runTool(
         );
       }
       if (verb === "unarchive") {
-        const { status } = await unarchiveNode(nestId, node.id, userEmail, { client: ctx.client });
-        return { text: `Unarchived **${node.frontmatter.title}** (${node.id}), back as ${status}.`, data: { id: node.id, status } };
+        const { status, title_clash } = await unarchiveNode(nestId, node.id, userEmail, { client: ctx.client });
+        const clash = title_clash
+          ? `\n\nWarning: ${title_clash.node_id} in the same folder is also called "${title_clash.title}". Rename one of them with context_update { title }.`
+          : "";
+        return { text: `Unarchived **${node.frontmatter.title}** (${node.id}), back as ${status}.${clash}`, data: { id: node.id, status, ...(title_clash ? { title_clash } : {}) } };
       }
       const archived = await archiveNode(nestId, node.id, userEmail, {
         ...(typeof args.reason === "string" ? { reason: args.reason } : {}),

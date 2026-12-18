@@ -177,6 +177,7 @@ import { DocumentPickerModal } from "./DocumentPickerModal";
 import { useAuth } from "../auth/AuthContext";
 import type { BreadcrumbEntry } from "../App";
 import { RequestAccessDialog } from "./RequestAccessDialog";
+import { TitleClashDialog } from "./TitleClashDialog";
 import type { AccessOffer } from "../lib/access-requests";
 import { Fragment } from "react";
 
@@ -461,6 +462,8 @@ export function DocumentEditor({
   const isArchived = isNestArchived(nestMeta.data?.nest);
   // This one document is archived (spec §1.13): frozen, like an archived nest.
   const [archivedDoc, setArchivedDoc] = useState<api.ArchivedDocument | null>(null);
+  // po-1813: the title a restored document now shares with a live one; non-null opens the rename dialog.
+  const [clashTitle, setClashTitle] = useState<string | null>(null);
   const [showArchive, setShowArchive] = useState(false);
   // Every edit/approve affordance below gates on these — see editor-access.ts
   // for the rules and ui/src/lib/editor-access.test.ts for the role matrix.
@@ -2413,6 +2416,16 @@ export function DocumentEditor({
       {accessOffer && (
         <RequestAccessDialog offer={accessOffer} onClose={() => setAccessOffer(null)} />
       )}
+      <TitleClashDialog
+        title={clashTitle}
+        onClose={() => setClashTitle(null)}
+        onRename={async (next) => {
+          await api.updateNode(nestId, nodeId, { title: next });
+          toast.success("Renamed");
+          setClashTitle(null);
+          await loadNode();
+        }}
+      />
       {!isNew && (
         <ReasonDialog
           open={showArchive}
@@ -3135,9 +3148,11 @@ export function DocumentEditor({
                     data-testid="restore-archived-document"
                     onClick={async () => {
                       try {
-                        await api.unarchiveNode(nestId, nodeId);
-                        toast.success("Restored");
+                        const restored = await api.unarchiveNode(nestId, nodeId);
+                        if (restored.title_clash) toast.warning(`Restored. Another document in this folder is also called "${restored.title_clash.title}".`);
+                        else toast.success("Restored");
                         await loadNode();
+                        setClashTitle(restored.title_clash?.title ?? null);
                       } catch (err) {
                         toast.error(err instanceof Error ? err.message : "Failed to restore");
                       }

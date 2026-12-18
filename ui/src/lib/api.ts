@@ -2489,7 +2489,8 @@ export async function archiveNode(nestId: string, nodeId: string, reason?: strin
 
 /** Bring an archived document back in the status it left. */
 export async function unarchiveNode(nestId: string, nodeId: string) {
-  return request<{ ok: boolean; status: string }>(`/nests/${nestId}/nodes/${nodeId}/unarchive`, {
+  // title_clash (po-1813): a live document in the same folder took its title meanwhile.
+  return request<{ ok: boolean; status: string; title_clash?: { node_id: string; title: string } }>(`/nests/${nestId}/nodes/${nodeId}/unarchive`, {
     method: "POST",
   });
 }

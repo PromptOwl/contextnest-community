@@ -3200,6 +3200,20 @@ function channelRetireRefusal(node: { id: string; frontmatter?: { tags?: unknown
   );
 }
 
+/**
+ * The live document in `nodeId`'s folder that already has this title, case
+ * ignored, or null (po-1813). Archived documents do not count.
+ */
+export async function titleTakenInFolder(nestId: string, nodeId: string, title: string): Promise<string | null> {
+  const row = (await getDb().get(
+    `SELECT node_id FROM node_index
+      WHERE nest_id = ? AND folder = ? AND node_id != ? AND LOWER(TRIM(title)) = LOWER(TRIM(?))
+        AND frontmatter_json NOT LIKE '%"archived":%'`,
+    [nestId, folderOfId(nodeId), nodeId, title],
+  )) as { node_id: string } | undefined;
+  return row?.node_id ?? null;
+}
+
 export async function updateNode(
   nestId: string,
   nodeId: string,
@@ -3361,6 +3375,9 @@ export async function updateNode(
           // — it only has to be bounded and readable.
           assertTitleLength(patch.title);
           assertTitleReadable(patch.title);
+          if (await titleTakenInFolder(nestId, nodeId, patch.title)) {
+            throw new ConflictError(`Another document in this folder is already called "${patch.title.trim()}". Pick a different title.`);
+          }
         }
         node = {
           ...node,
@@ -4320,7 +4337,7 @@ export function unarchiveNode(
   nodeId: string,
   userEmail: string,
   opts: { client?: ClientMetadata } = {},
-): Promise<{ status: string }> {
+): Promise<{ status: string; title_clash?: { node_id: string; title: string } }> {
   return withNodeWriteLock(nodeWriteKey(nestId, nodeId), async () => {
     const result = await engineApi.run<{ status: string }>(
       "context_unarchive",
@@ -4328,7 +4345,12 @@ export function unarchiveNode(
       await opContext(nestId, userEmail),
     );
     await trackEvent("node.unarchive", { nestId, nodeId });
-    return result;
+    // po-1813: a live document took its title while it was archived — say so, so it can be renamed.
+    const row = (await getDb().get("SELECT title FROM node_index WHERE nest_id = ? AND node_id = ?", [nestId, nodeId])) as
+      | { title: string }
+      | undefined;
+    const clash = row?.title ? await titleTakenInFolder(nestId, nodeId, row.title) : null;
+    return clash ? { ...result, title_clash: { node_id: clash, title: row!.title } } : result;
   });
 }
 
