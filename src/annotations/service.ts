@@ -275,18 +275,26 @@ export async function setThreadStatus(
 }
 
 /**
- * Read a hosted artifact's HTML body + title for a *frozen snapshot*.
+ * `readArtifact` (below): the one check for serving a page as code (PO-1925).
+ * Every surface where an artifact runs (/hosted, a view's html-block frame,
+ * /p, ?format=raw) reads it through here, keyed on the ARTIFACT, never on
+ * whatever points at it.
  *
- * Resolution order for which snapshot to serve:
- *   1. explicit `version` (the snapshot a viewer/annotation is pinned to),
- *   2. else the node's approved version,
- *   3. else the live on-disk body (un-versioned / ungoverned fallback).
+ * Which snapshot it serves:
+ *   1. explicit `version`, only when it is a release: the approved version or
+ *      an earlier approved/published one (the snapshot an annotation is pinned
+ *      to). A draft or pending version is refused (`html: null`,
+ *      reason "version_not_approved");
+ *   2. else the node's approved version;
+ *   3. never the live draft: a page with no approved version runs nothing
+ *      (`html: null`, reason "not_approved").
  *
- * A specific version is materialized via the engine's `reconstructVersion`
- * (the same path public LLM reads use) so the served HTML never drifts from
- * what annotations were anchored against — this is the frozen-snapshot
- * guarantee, NOT a live link. Returns the resolved `version` so the caller can
- * pin newly created threads to it, plus the node `type` for kind enforcement.
+ * A version is materialized via the engine's `reconstructVersion` (the same
+ * path public LLM reads use) so the served HTML never drifts from what
+ * annotations were anchored against — the frozen-snapshot guarantee, NOT a
+ * live link. Returns the resolved `version` so the caller can pin newly
+ * created threads to it, plus the node `type` for kind enforcement. Reading a
+ * draft as a document (node read, version history) does not come here.
  */
 /**
  * The node id a hosted-artifact URL addresses.
@@ -321,40 +329,65 @@ export async function resolveHostedNodeId(
   }
 }
 
+/** Why `readArtifact` serves nothing runnable. */
+export type ArtifactRefusal = "not_approved" | "version_not_approved";
+
+/** What a page shows instead of code it may not run (PO-1925). Plain HTML,
+ *  no script. */
+export const AWAITING_REVIEW_HTML =
+  '<!doctype html><html><head><meta charset="utf-8"><title>Waiting for review</title></head>' +
+  '<body style="font:15px/1.5 system-ui,sans-serif;color:#444;margin:2rem">' +
+  "<p>This page is waiting for review. It runs once a reviewer approves it.</p></body></html>";
+
 export async function readArtifact(
   nestId: string,
   nodeId: string,
   version?: number | null,
 ): Promise<{
   title: string;
-  html: string;
+  /** The page to serve, or null: nothing here may run (see `refused`). */
+  html: string | null;
   version: number | null;
   type: string | null;
-  /** True when the served bytes ARE the node's approved version (reconstructed
-   *  from its chain) — false for the live-body fallback or a pinned version
-   *  other than the approved one. Additive: /hosted and /p ignore it; a view's
-   *  html-block frame needs it for the trust rule. */
+  /** True when the served bytes ARE the node's approved version — false for
+   *  an earlier release pinned by `version`, or when nothing is served. A
+   *  view's html-block frame needs it for the trust rule. */
   approved: boolean;
+  refused?: ArtifactRefusal;
 }> {
   const { storage, versions: versionManager } = await engineCache.get(nestId);
 
   const approvedVersion = await versions.getApprovedVersion(nestId, nodeId);
-  const target = version ?? approvedVersion ?? null;
 
-  // Title/type + live body from the on-disk doc (cheap, stable label). Missing
-  // doc is only fatal when we also have no snapshot to fall back on.
+  // Title/type from the on-disk doc (cheap, stable label). Missing doc is only
+  // fatal when there is also no snapshot to serve.
   let title = nodeId;
   let type: string | null = null;
   let liveHtml = "";
+  let liveVersion: number | null = null;
   let liveExists = true;
   try {
     const node = await storage.readDocument(nodeId);
     title = node.frontmatter?.title || nodeId;
     type = (node.frontmatter?.type as string) || null;
     liveHtml = node.body || "";
+    liveVersion = typeof node.frontmatter?.version === "number" ? node.frontmatter.version : null;
   } catch {
     liveExists = false;
   }
+  const none = (refused: ArtifactRefusal) => {
+    if (!liveExists) throw new NotFoundError(`Artifact not found: ${nodeId}`);
+    return { title, html: null, version: null, type, approved: false, refused };
+  };
+
+  if (approvedVersion == null) return none("not_approved");
+  // A pinned version runs only if it is a release: the approved one, or an
+  // earlier version that was approved/published when it was cut.
+  if (version != null && version !== approvedVersion) {
+    const row = version < approvedVersion ? await versions.getVersion(nestId, nodeId, version) : null;
+    if (!row || !RELEASE_STATUSES.has(String(row.status))) return none("version_not_approved");
+  }
+  const target = version ?? approvedVersion;
 
   // An artifact stored with its HTML inside a code fence (written before the
   // write guard, or by a path the guard does not cover) is served as the page
@@ -362,30 +395,27 @@ export async function readArtifact(
   // document that is one html block stays a code sample.
   const page = (body: string) =>
     type === ARTIFACT_NODE_TYPE ? (unwrapHtmlFence(body) ?? body) : body;
+  const served = (html: string) => ({
+    title,
+    html: page(html),
+    version: target,
+    type,
+    approved: target === approvedVersion,
+  });
 
-  if (target != null) {
-    try {
-      const raw = await versionManager.reconstructVersion(nodeId, target);
-      return {
-        title,
-        html: page(bodyOnly(nodeId, raw)),
-        version: target,
-        type,
-        approved: approvedVersion != null && target === approvedVersion,
-      };
-    } catch (err) {
-      console.warn(
-        `[annotations] reconstruct v${target} failed for ${nestId}/${nodeId}; falling back to live body:`,
-        err,
-      );
-    }
+  try {
+    return served(bodyOnly(nodeId, await versionManager.reconstructVersion(nodeId, target)));
+  } catch (err) {
+    console.warn(`[annotations] reconstruct v${target} failed for ${nestId}/${nodeId}:`, err);
   }
-
-  if (!liveExists) {
-    throw new NotFoundError(`Artifact not found: ${nodeId}`);
-  }
-  return { title, html: page(liveHtml), version: target, type, approved: false };
+  // The chain could not rebuild it: the on-disk copy stands in only when it
+  // IS that release (the approved version, not edited since).
+  if (liveExists && target === approvedVersion && liveVersion === target) return served(liveHtml);
+  return none("version_not_approved");
 }
+
+/** Version rows that were releases when they were cut. */
+const RELEASE_STATUSES = new Set(["published", "approved"]);
 
 /**
  * Deterministic id for an artifact's derived annotations node, keyed off the

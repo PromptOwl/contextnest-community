@@ -45,6 +45,7 @@ import {
 } from "../nests/push-confirmation-service.js";
 import { resolveNodeGrant } from "../governance/grants-service.js";
 import { applyArtifactSandboxHeaders } from "../shared/artifact-sandbox.js";
+import { AWAITING_REVIEW_HTML, readArtifact } from "../annotations/service.js";
 import {
   nodeToMarkdown,
   isMarkdownFormat,
@@ -881,6 +882,21 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
     nodeId,
   );
   if (isRawFormat(c)) {
+    // Raw artifact bytes run as a page, so they go through the same check as
+    // /hosted (PO-1925): only the approved version runs. When the live copy
+    // is not it, the approved page is served (no stored frontmatter: that
+    // block describes the draft); never approved, nothing runs. The draft's
+    // source stays readable through the JSON / markdown reads.
+    if (response.type === "artifact") {
+      const run = await readArtifact(nestId, nodeId);
+      if (run.html === null) {
+        applyArtifactSandboxHeaders(c);
+        return c.html(AWAITING_REVIEW_HTML, 404);
+      }
+      if (run.version !== node.frontmatter?.version) {
+        return rawNodeBody(c, { ...response, content: run.html }, undefined);
+      }
+    }
     // node.rawContent is the exact stored bytes (readDocument and the
     // drift-path loadLatestApprovedNode both come through parseDocument),
     // so frontmatter=1 prepends the block exactly as stored.
