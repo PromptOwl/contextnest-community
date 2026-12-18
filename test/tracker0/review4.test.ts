@@ -13,7 +13,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import {
   boot, buildNest, loadPage, loadFrame, framePath, asSession, openApp, write, withGrant,
-  T1, T4, D, A, VIA,
+  T1, T3, T4, D, A, VIA,
   type Ctx, type Nest, type User,
 } from "./fixture.js";
 
@@ -78,6 +78,35 @@ describe("R4-1 nest-open without a write bridge", () => {
     expect(run.results.at(-1), JSON.stringify(run.results)).toMatchObject({ type: "nest-open-result", ok: true, node: T1 });
     expect(run.navigations).toHaveLength(1);
     expect(run.navigations[0]).toContain(`/nest/${g.nestId}?doc=nodes%2Ftracker%2Ffix-login`);
+  });
+});
+
+describe("R4-1 folder-grant author (coordinator ruling)", () => {
+  it("R4-1 folder-grant author: A's v1 written by gw (folder write grant on nodes/tracker only), viewer o: T3 nodes/hr/review-salaries (task, #tracker #stage:todo, outside gw's grant) is not a frame row, and a nest-open for it (gesture, token if any) gets no ok result and causes no navigation", async () => {
+    const g = await buildNest(ctx);
+    expect((await g.rest(ctx.u.o, "GET", `/nodes/${T3}`)).status, "o reads T3").toBe(200);
+    const { getDb } = await import("../../src/db/client.js");
+    await getDb().run("UPDATE node_versions SET author = ? WHERE nest_id = ? AND node_id = ? AND version = 1", ["gw@t.test", g.nestId, A]);
+    await withGrant(g, ctx.u.gw, "write", async () => {
+      // withGrant asserted gw gets 404 on T3.
+      const page = await loadPage(g, asSession(ctx.u.o));
+      expect(page.status).toBe(200);
+      const frame = await loadFrame(g, asSession(ctx.u.o), page.frameSrc("h") ?? framePath(g));
+      const t = frame.data?.t;
+      if (t?.ok) {
+        const ids = t.rows.map((r: any) => r.id);
+        expect(ids, "data is resolved for gw and o together").not.toContain(T3);
+      } else {
+        expect(t, `the frame shows no rows: ${JSON.stringify(t)}`).toMatchObject({ ok: false });
+      }
+      const run = runPageScripts(page.body);
+      const msg: Record<string, unknown> = { type: "nest-open", id: "open-1", node: T3 };
+      if (frame.token) msg.token = frame.token;
+      run.post(msg);
+      await settle();
+      expect(run.navigations, `config ${page.config ? "present" : "null"}; navigations ${JSON.stringify(run.navigations)}; results ${JSON.stringify(run.results)}`).toEqual([]);
+      expect(okOpens(run)).toEqual([]);
+    });
   });
 });
 
