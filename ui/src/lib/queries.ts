@@ -15,6 +15,7 @@ import { QueryClient, infiniteQueryOptions, queryOptions, useQuery } from "@tans
 import { FIRST_STREAM_CURSOR, nextStreamCursor } from "./nest-stream-pages";
 import * as api from "./api";
 import { channelPollInterval } from "./channels";
+import { sharedRead } from "./shared-read";
 import { stageLabel, stageStyle } from "./task-details";
 import { channelRedirectTarget } from "./view-history";
 import {
@@ -1329,7 +1330,8 @@ export const reads = {
   chatUnread: () =>
     queryOptions({
       queryKey: keys.chatUnread(),
-      queryFn: () => api.getChatUnread(),
+      // One request per signal across this browser's tabs (PO-1806).
+      queryFn: () => sharedRead("chat-unread", () => api.getChatUnread()),
       staleTime: 10_000,
     }),
   chatSettings: (nestId: string) =>
