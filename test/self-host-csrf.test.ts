@@ -10,7 +10,7 @@
  *
  * The cross-site post is sent as a browser sends it under SameSite=Lax: with
  * the other site's Origin and Sec-Fetch-Site, and without the cookie. The
- * browser half (that the cookie really is left off) is the e2e test TC-007.
+ * browser half (that the cookie really is left off) is the e2e test CN-SELFHOST-002.
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { setupTestEnv, createTestApp, registerUser } from "./helpers.js";

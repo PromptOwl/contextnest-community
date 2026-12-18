@@ -1,5 +1,5 @@
 /**
- * Cross-site form posts (PO-1811) — TC-007
+ * Cross-site form posts (PO-1811) — CN-SELFHOST-002
  *
  * Under test: a signed-in browser's session cookie (cnst_session, set by
  * src/auth/routes.ts) and a write route, POST /nests. PO-1811 upgrades hono
@@ -40,7 +40,7 @@ test.describe('Cross-site form posts', { tag: ['@regression', '@area-first-run-a
     }
   });
 
-  test('TC-007 EX-7 a form on another site that posts to POST /nests while signed in creates nothing', { tag: ['@po-1811'] }, async ({
+  test('CN-SELFHOST-002 EX-7 a form on another site that posts to POST /nests while signed in creates nothing', { tag: ['@po-1811'] }, async ({
     primary_user,
     commonFunction,
   }) => {

@@ -5,8 +5,8 @@
  * it ("/a/%2e%2e/b" becomes "/b"), so a path-traversal probe through them
  * never reaches the server as the attacker writes it. This helper writes the
  * request target byte for byte on a socket. Used by the PO-1811 static-serving
- * spec (tests/features/self-host-security/static_serving.spec.js); the unit-level twin is
- * test/self-host-static-serving.test.ts.
+ * page object (tests/src/page_factory/app/static_serving_page.js); the
+ * unit-level twin is test/self-host-static-serving.test.ts.
  */
 
 import net from 'node:net';
