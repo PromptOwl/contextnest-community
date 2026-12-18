@@ -16,7 +16,9 @@ describe("po-1809: the quick action never covers the title, and shows on one row
 
   it("on desktop shows on the hovered row only, the open row included", () => {
     for (const selected of [false, true]) {
-      expect(row(selected)).toMatch(/class="[^"]*lg:hidden lg:group-focus-within:block lg:group-hover:block[^"]*"><button>Publish/);
+      // Never display:none: e2e and keyboard users must be able to reach it.
+      expect(row(selected)).not.toContain("lg:hidden");
+      expect(row(selected)).toMatch(/class="[^"]*lg:opacity-0 lg:group-focus-within:opacity-100 lg:group-hover:opacity-100[^"]*"><button>Publish/);
     }
   });
 });
