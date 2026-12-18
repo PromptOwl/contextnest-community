@@ -16,7 +16,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { setupTestEnv, createTestApp, registerUser, jsonRequest, authed, resetAuthRateLimit } from "./helpers.js";
 import { createStarterApp, type NodePayload } from "../ui/src/lib/app-starter.js";
 
-type User = { apiKey: string; userId: string; email: string };
+type User = { apiKey: string; userId: string; email: string; cookie: string };
 
 let env: ReturnType<typeof setupTestEnv>;
 let app: any;
@@ -34,7 +34,8 @@ const creator = (nestId: string, who: User) => async (p: NodePayload) => {
 };
 
 const page = (nestId: string, viewId: string, who: User) =>
-  app.request(`/nests/${nestId}/nodes/${viewId}/view/hosted`, { headers: authed(who.apiKey) });
+  // A browser session: an API key never gets the write bridge (Tracker 0 review R1-K).
+  app.request(`/nests/${nestId}/nodes/${viewId}/view/hosted`, { headers: { Cookie: who.cookie } });
 const frameSrc = (body: string) => /<iframe[^>]*src="([^"]+)"/.exec(body)?.[1].replace(/&amp;/g, "&") ?? null;
 const frame = (src: string, who: User) => app.request(src, { headers: { ...authed(who.apiKey), "Sec-Fetch-Dest": "iframe" } });
 const jsonIn = (html: string, id: string) => {

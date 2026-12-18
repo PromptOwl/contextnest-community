@@ -153,8 +153,9 @@ interface Served {
   viewApproved: boolean;
   /** The ?v the caller asked for, echoed onto frame URLs. */
   pinned: number | undefined;
-  /** The request came with a read-only key: it gets no write bridge. */
-  readOnlyKey: boolean;
+  /** The request came with an API key (read-only or not): a key is not a
+   *  browser, so it gets no write bridge. */
+  viaApiKey: boolean;
 }
 
 type Gate = { next: true } | { status: 404; error: string } | { served: Served };
@@ -243,7 +244,7 @@ async function loadServedView(c: any, tail: string): Promise<Gate> {
   // A view written for agents only is not served to people.
   const audience = layout.meta?.audience;
   if (audience && !audience.includes("human")) return { status: 404, error: "Not found" };
-  return { served: { nestId, viewId, viewer, layout, served, viewApproved, pinned, readOnlyKey: c.get("keyCapability") === "read" } };
+  return { served: { nestId, viewId, viewer, layout, served, viewApproved, pinned, viaApiKey: !!c.get("apiKeyId") } };
 }
 
 /**
@@ -262,7 +263,7 @@ async function writeFramesFor(
   blocks: ResolvedBlock[],
 ): Promise<{ frames: WriteFrames; artifactVersions: Record<string, number> }> {
   const none = { frames: {}, artifactVersions: {} };
-  if (!s.layout.meta || !s.viewApproved || s.served == null || s.viewer.approvedOnly || s.readOnlyKey) return none;
+  if (!s.layout.meta || !s.viewApproved || s.served == null || s.viewer.approvedOnly || s.viaApiKey) return none;
   const killSwitch = viewDataKillSwitch() || viewWritesKillSwitch();
   if (killSwitch) return none;
   const meta = s.layout.meta;

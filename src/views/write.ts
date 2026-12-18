@@ -93,37 +93,53 @@ export interface Via {
   data: string;
 }
 
-const VIA_PART = /^([A-Za-z0-9][A-Za-z0-9._\/-]*)@(\d+)$/;
+const pathOf = (id: string) => id.split("/").map(encodeURIComponent).join("/");
+
+/** One `<id>@<version>` part, the id's segments URI-encoded: encodeURIComponent's
+ *  output alphabet plus the `/` between segments. */
+const VIA_PART = /^([A-Za-z0-9%._~!*'()-][A-Za-z0-9%._~!*'()\/-]*)@(\d+)$/;
 const VIA_BLOCK = /^[A-Za-z0-9_-]{1,64}$/;
 
-/** `<view>@<ver>;<artifact>@<ver>;<html block>;<data block>` */
+/** `<view>@<ver>;<artifact>@<ver>;<html block>;<data block>`, each id's
+ *  segments URI-encoded so the value is header-safe (printable ASCII) for any
+ *  id; a plain id reads as itself. */
 export function viaHeader(
   view: { id: string; version: number },
   artifact: { id: string; version: number },
   html: string,
   data: string,
 ): string {
-  return `${view.id}@${view.version};${artifact.id}@${artifact.version};${html};${data}`;
+  return `${pathOf(view.id)}@${view.version};${pathOf(artifact.id)}@${artifact.version};${encodeURIComponent(html)};${encodeURIComponent(data)}`;
 }
+
+const decodeId = (raw: string): string | null => {
+  try {
+    const id = decodeURIComponent(raw);
+    // eslint-disable-next-line no-control-regex
+    return id && !id.includes("..") && !/[\u0000-\u001f\u007f]/.test(id) ? id : null;
+  } catch {
+    return null;
+  }
+};
 
 /** The header back, or null when it is not exactly that shape. */
 export function parseViaHeader(raw: string | undefined | null): Via | null {
-  if (typeof raw !== "string" || raw.length > 512) return null;
+  if (typeof raw !== "string" || raw.length > 2048) return null;
   const parts = raw.split(";");
   if (parts.length !== 4) return null;
   const v = VIA_PART.exec(parts[0]);
   const a = VIA_PART.exec(parts[1]);
   if (!v || !a || !VIA_BLOCK.test(parts[2]) || !VIA_BLOCK.test(parts[3])) return null;
-  if (v[1].includes("..") || a[1].includes("..")) return null;
+  const viewId = decodeId(v[1]);
+  const artifactId = decodeId(a[1]);
+  if (!viewId || !artifactId) return null;
   return {
-    view: { id: v[1], version: Number(v[2]) },
-    artifact: { id: a[1], version: Number(a[2]) },
+    view: { id: viewId, version: Number(v[2]) },
+    artifact: { id: artifactId, version: Number(a[2]) },
     html: parts[2],
     data: parts[3],
   };
 }
-
-const pathOf = (id: string) => id.split("/").map(encodeURIComponent).join("/");
 
 /**
  * The `write_to` ids that name a `data` block resolved (for the viewer) to a
@@ -268,7 +284,8 @@ export function writeConfigJson(frames: WriteFrames): string {
  *  - Replies to the source window only. Its origin is opaque, so the target
  *    origin can only be "*"; a task reply carries the written row as the
  *    frame already sees it (projected to the block's fields), nothing more.
- *  - nest-open sends the top window to the app's page for one of the rows.
+ *  - nest-open sends the top window to the app's page for one of the rows,
+ *    or this page's own window when top is another origin.
  */
 export const WRITE_BRIDGE_JS = [
   "(function(){",
@@ -318,7 +335,9 @@ export const WRITE_BRIDGE_JS = [
   "if(typeof fr.token!==\"string\"||m.token!==fr.token)return done({ok:false,error:\"bad_token\"});",
   "if(!gesture())return done({ok:false,error:\"no_gesture\"});",
   "if(!has(fr.open.ids,node)||typeof fr.open.base!==\"string\")return done({ok:false,error:\"not_openable\"});",
-  "try{top.location.assign(fr.open.base+encodeURIComponent(node));}catch(e){return done({ok:false,error:\"not_openable\"});}",
+  // Top on another origin (the app embedded elsewhere) refuses; the page's
+  // own window opens the row instead (PRD 4.4).
+  "var url=fr.open.base+encodeURIComponent(node);try{top.location.assign(url);}catch(e){try{location.assign(url);}catch(e2){return done({ok:false,error:\"not_openable\"});}}",
   "done({ok:true});}",
   'window.addEventListener("message",function(ev){',
   "var m=ev.data;if(!m||typeof m!==\"object\"||(m.type!==\"nest-write\"&&m.type!==\"nest-open\"))return;",
@@ -374,13 +393,12 @@ export function writeBridgeCspHash(): string {
 }
 
 /** The view page CSP with the bridge allowed: `script-src` names only the
- *  bridge's hash, and `connect-src 'self'` lets it reach the write routes. A
- *  page that writes and navigates for its viewer is never framed by another
- *  origin: `frame-ancestors 'self'`. Everything else in the page policy is kept. */
+ *  bridge's hash, and `connect-src 'self'` lets it reach the write routes.
+ *  Everything else in the page policy is kept; `frame-ancestors` comes from
+ *  the global guard (app.ts): 'self' plus the deployment's FRAME_ANCESTORS. */
 export function withWriteBridge(pageCsp: string): string {
   const parts = pageCsp.split("; ").map((d) => (d.startsWith("script-src ") ? `script-src ${writeBridgeCspHash()}` : d));
   const at = parts.findIndex((d) => d.startsWith("frame-src "));
   parts.splice(at >= 0 ? at + 1 : parts.length, 0, "connect-src 'self'");
-  if (!parts.some((d) => d.startsWith("frame-ancestors "))) parts.push("frame-ancestors 'self'");
   return parts.join("; ");
 }
