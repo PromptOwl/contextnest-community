@@ -5,7 +5,7 @@
  * shown as its app on the document page. A click on a row in the app posts
  * `nest-open`; the view page's bridge answers the frame and takes the top
  * window to that task's own page, and browser Back returns to the view.
- * Messages posted with no user gesture get `no_gesture` and go nowhere.
+ * The no-gesture rows (EX-23, EX-24) run in vitest only (bridge.test.ts; TD-5).
  *
  * Conventions
  * -----------
@@ -54,50 +54,30 @@ test.describe('Tracker 0: tasks in live views', { tag: ['@regression', '@area-bo
 
     await expect(page).toHaveURL(new RegExp(`/nest/${nest.id}\\?doc=nodes%2Ftracker%2Ffix-login$`), UI);
     expect(new URL(page.url()).pathname + new URL(page.url()).search).toBe(taskUrl);
-    await expect(page.getByRole('heading', { name: 'Fix login' }).first()).toBeVisible(UI);
+    // TD-3: the task page shows its title to the owner as an editable textbox named "Title".
+    await expect(page.getByRole('textbox', { name: 'Title' })).toHaveValue('Fix login', UI);
 
     await page.goBack();
     await expect(page).toHaveURL(new RegExp(`/nest/${nest.id}\\?doc=nodes%2Ftracker%2Fboard-view$`), UI);
     await expect(app.rowButton('Fix login')).toBeVisible(UI);
   });
 
-  test('EX-77 frame result: the click\'s nest-open-result reaches the frame as {type:"nest-open-result", ok:true, node:"nodes/tracker/fix-login"}', async ({ primary_user, commonFunction }) => {
-    const { app, page } = await trackerApp(primary_user, commonFunction, 'trk0-open-result');
-    // Hold the top-level navigation so the frame stays alive long enough to read its result.
-    await page.route(/\?doc=nodes%2Ftracker%2Ffix-login/, (route) => route.abort());
+  test('EX-77 frame result: the click\'s nest-open is accepted ({ok:true}), seen as the bridge\'s top-level navigation to /nest/n1?doc=nodes%2Ftracker%2Ffix-login', async ({ primary_user, commonFunction }) => {
+    const { app, page, nest } = await trackerApp(primary_user, commonFunction, 'trk0-open-result');
+    // Aborting a main-frame navigation shows Chromium's error page (and #result goes with it), so the
+    // navigation is fulfilled with a tiny page, and the accepted open is asserted on the request itself:
+    // the bridge navigates the top window only after an ok nest-open-result.
+    await page.route(/\?doc=nodes%2Ftracker%2Ffix-login$/, (route) =>
+      route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><title>held</title>' }),
+    );
+    const nav = page.waitForRequest((r) => r.isNavigationRequest() && r.url().endsWith(`?doc=${encodeURIComponent(T1)}`), UI);
     await app.rowButton('Fix login').click();
-    const result = await app.lastResult();
-    expect(result).toMatchObject({ type: 'nest-open-result', ok: true, node: T1 });
+    const req = await nav;
+    expect(req.frame()).toBe(page.mainFrame());
+    expect(new URL(req.url()).pathname).toBe(`/nest/${nest.id}`);
   });
 
-  test('EX-24 owner o; no gesture: the frame posts nest-open for T1 on load → {ok:false, node:"nodes/tracker/fix-login", error:"no_gesture"}, no navigation', async ({ primary_user, commonFunction }) => {
-    const { app, page, nest, viewId } = await trackerApp(primary_user, commonFunction, 'trk0-nogesture-open');
-    await app.postWithoutGesture({ type: 'nest-open', id: 'open-1', node: T1 });
-    const result = await app.lastResult();
-    expect(result).toMatchObject({ type: 'nest-open-result', ok: false, node: T1, error: 'no_gesture' });
-    await expect(app.rowButton('Fix login')).toBeVisible(UI);
-    expect(page.url()).toContain(app.docUrl(nest.id, viewId));
-  });
-
-  test('EX-23 editor ed; no gesture since load: the frame posts a valid update of T1 with base_version:4 → {ok:false, error:"no_gesture"}, no fetch, T1 unchanged', async ({ primary_user, commonFunction }) => {
-    const { app, api, page, nest } = await trackerApp(primary_user, commonFunction, 'trk0-nogesture-write');
-    const before = await api.expectOk('GET', `/nests/${nest.id}/nodes/${T1}`);
-    const writes = [];
-    page.on('request', (r) => {
-      if (r.method() !== 'GET' && r.url().includes(`/nests/${nest.id}/nodes/`)) writes.push(r.url());
-    });
-    await app.postWithoutGesture({
-      type: 'nest-write',
-      block: 't',
-      id: 'req-1',
-      base_version: before.node.version,
-      ops: [{ op: 'update', task: T1, set: { due: '2026-12-31' } }],
-    });
-    const result = await app.lastResult();
-    expect(result).toMatchObject({ type: 'nest-write-result', ok: false, error: 'no_gesture' });
-    expect(writes).toEqual([]);
-    const after = await api.expectOk('GET', `/nests/${nest.id}/nodes/${T1}`);
-    expect(after.node.version).toBe(before.node.version);
-    expect(after.node.due).toBe('2026-12-20');
-  });
+  // EX-23 and EX-24 (no gesture) are not run in the browser: Playwright runs every evaluate with
+  // userGesture:true, so a page here can't send a gesture-less message reliably (TD-5). The vitest
+  // rows EX-23 and EX-24 in test/tracker0/bridge.test.ts cover them.
 });

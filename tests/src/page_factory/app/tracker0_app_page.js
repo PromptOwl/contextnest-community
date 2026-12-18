@@ -21,7 +21,8 @@ class Tracker0AppPage {
   constructor(page, roleAlias = null) {
     this.page = page;
     this.roleAlias = roleAlias;
-    this.viewFrame = page.frameLocator('iframe[src*="/view/hosted"]').first();
+    // TD-4: the document page also loads a hidden page-mode view frame; the app frame has a stable hook.
+    this.viewFrame = page.frameLocator('iframe[data-testid="view-app-frame"]');
     this.appFrame = this.viewFrame.frameLocator('iframe[data-cn-block="h"]');
     this.result = this.appFrame.locator('#result');
   }
@@ -39,23 +40,6 @@ class Tracker0AppPage {
   /** The app's button for the row titled `title`. */
   rowButton(title) {
     return this.appFrame.getByRole('button', { name: title, exact: true });
-  }
-
-  /** The app frame as a Frame (for posting without a user gesture). */
-  async appFrameHandle() {
-    await expect(this.rowButton('Fix login')).toBeVisible(UI);
-    const frame = this.page.frames().find((f) => f.url().includes('/view/blocks/h/hosted'));
-    if (!frame) throw new Error('app frame not found');
-    return frame;
-  }
-
-  /** Post a message from the app frame with no user gesture (script, not a click). */
-  async postWithoutGesture(message) {
-    const frame = await this.appFrameHandle();
-    await frame.evaluate((msg) => {
-      const tok = JSON.parse(document.getElementById('nest-write-token').textContent);
-      parent.postMessage({ ...msg, token: tok }, '*');
-    }, message);
   }
 
   /** The last result message the app received, parsed. */
