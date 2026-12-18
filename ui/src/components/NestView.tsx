@@ -8,6 +8,7 @@ import { NestHeaderVisibility } from "./NestHeaderVisibility";
 import { lazyChunk } from "../lib/lazy-chunk";
 import { OrgContributorPanel } from "./OrgContribution";
 import * as api from "../lib/api";
+import type { DocListPlace } from "../lib/doc-back";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { isGrantOnly, reads } from "../lib/queries";
 import { nestNameProblem } from "../lib/nest-name";
@@ -139,6 +140,8 @@ interface NestViewProps {
       folder?: string;
       /** Open the document with this comment thread focused (feed deep-link). */
       thread?: string;
+      /** Where the Documents list stood, for Back (PO-1696). */
+      list?: DocListPlace;
     },
   ) => void;
   /** Open this nest's activity trace (owner/nest-admin only). */

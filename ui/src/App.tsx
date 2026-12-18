@@ -70,6 +70,7 @@ const ActivityTracePage = lazyNamed(() => import("./components/ActivityTracePage
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { mayCreateDocuments } from "@/lib/new-document";
+import { nestViewAt } from "@/lib/doc-back";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import { BetaBadge } from "@/components/ui/beta-badge";
@@ -2243,6 +2244,10 @@ export default function App() {
                 isAnonOwned: view.isAnonOwned,
                 initialFolder: opts?.folder,
                 initialThreadId: opts?.thread,
+                // Back returns to the list's folder, search and tags (PO-1696).
+                ...(opts?.list
+                  ? { returnTo: { page: "nest" as const, nestId: view.nestId, nestName: view.nestName, isOwner: view.isOwner, isAnonOwned: view.isAnonOwned, ...nestViewAt(opts.list) } }
+                  : {}),
               })
             }
             onOpenTrace={() =>
