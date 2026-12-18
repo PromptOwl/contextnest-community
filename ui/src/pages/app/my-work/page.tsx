@@ -1269,9 +1269,10 @@ export default function MyWorkPage() {
                         <button
                           type="button"
                           onClick={() => openNotification(n)}
-                          className="flex-1 flex items-center gap-2 text-left"
+                          // Phone: the date goes under the message, so the ✓ keeps its room.
+                          className="flex min-w-0 flex-1 flex-col items-start gap-0.5 text-left sm:flex-row sm:items-center sm:gap-2"
                         >
-                          <span className="flex-1">{n.message}</span>
+                          <span className="min-w-0 flex-1 break-words">{n.message}</span>
                           <span className="text-muted-foreground shrink-0">
                             {formatServerDate(n.created_at)}
                           </span>

@@ -54,9 +54,10 @@ export function QueueRow({
       {action && (
         <span
           className={cn(
-            "absolute right-2.5 top-2",
+            // In the row's flow, so the title truncates before it, not under it.
+            "shrink-0 self-start",
             // Hover-only on desktop; touch screens below lg have no hover.
-            !selected && "lg:opacity-0 lg:focus-within:opacity-100 lg:group-hover:opacity-100",
+            !selected && "lg:hidden lg:group-focus-within:block lg:group-hover:block",
           )}
         >
           {action}
