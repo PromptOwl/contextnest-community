@@ -1,6 +1,6 @@
 import { cleanTaskRules } from "../nodes/task-rules.js";
 import { applyRecipe, assertRecipe, parseRecipeRef } from "./recipe-service.js";
-import { DOCUMENTS_ONLY_SQL } from "../governance/stream-service.js";
+import { DOCUMENTS_ONLY_SQL, NOT_ARCHIVED_SQL } from "../governance/stream-service.js";
 import { nestSetup, setupAccessOf } from "./setup-service.js";
 import { backfillTicketNumbers } from "../nodes/ticket-backfill.js";
 import { syncTicketCounters } from "../nodes/ticket-numbers.js";
@@ -92,7 +92,7 @@ import { attributeRequest } from "../shared/client-metadata.js";
 import { parseStoredBranding } from "../shared/branding.js";
 import { credentialMayContribute } from "../governance/org-contribution.js";
 import { nestChatEnabled } from "../chat/settings.js";
-import { channelOfNests } from "../chat/chat-nests.js";
+import { channelOfNests, oneOnOneOf } from "../chat/chat-nests.js";
 
 /**
  * Effective permission for a nest, honoring open-mode + anon-owned nests.
@@ -318,6 +318,7 @@ nestRoutes.get("/", async (c) => {
             COUNT(DISTINCT CASE
               WHEN ${suffixOf(db, "v.node_id", DERIVED_ANNOTATIONS_SUFFIX.length)} <> ?
                AND ${DOCUMENTS_ONLY_SQL}
+               AND ${NOT_ARCHIVED_SQL}
               THEN v.node_id END) AS c,
             MAX(v.created_at) AS last_activity
        FROM node_versions v GROUP BY v.nest_id`,
@@ -371,8 +372,8 @@ nestRoutes.get("/", async (c) => {
       ),
     );
     const rows = (await db.all(
-      `SELECT DISTINCT nest_id, node_id FROM node_versions
-        WHERE nest_id IN (${grantOnlyIds.map(() => "?").join(",")})`,
+      `SELECT DISTINCT v.nest_id, v.node_id FROM node_versions v
+        WHERE v.nest_id IN (${grantOnlyIds.map(() => "?").join(",")}) AND ${NOT_ARCHIVED_SQL}`,
       grantOnlyIds,
     )) as Array<{ nest_id: string; node_id: string }>;
     for (const r of rows) {
@@ -682,9 +683,12 @@ nestRoutes.get("/:nestId", async (c) => {
   // Hootie's system nest (rollup 6 W-6/W-7/W-9): no sharing, no chat, and the
   // way back is Settings → Hootie; the app hides the controls that don't apply.
   const system = await (await import("./system-nest-guard.js")).isSystemNest(nestId);
+  // A one-on-one's shared nest: its readers are the conversation's two people (po-1774).
+  const oneOnOne = await oneOnOneOf(nestId);
   return c.json({
     nest: shown,
     ...(system ? { system: true } : {}),
+    ...(oneOnOne ? { one_on_one: oneOnOne } : {}),
     permission,
     roles: grant_only ? ["viewer"] : roles,
     myStewards,

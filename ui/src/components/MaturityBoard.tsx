@@ -85,6 +85,7 @@ import {
   type ColumnLayout,
   type DimensionKind,
   namespaceKey,
+  occupiedFolders,
 } from "../lib/board-dimensions";
 import {
   UNASSIGNED,
@@ -95,7 +96,8 @@ import {
   matchesTitleFilter,
   sharedBoardTitle,
   moveNeedsReview,
-  inDoneFolder,
+  isTaskDone,
+  hiddenAsDone,
   openBlockers,
   subItemsByParent,
   timestampsTooltip,
@@ -737,6 +739,14 @@ function MaturityBoardInner({
   );
   const subItems = useMemo(() => subItemsByParent(nodes), [nodes]);
 
+  const doneTags = useMemo(
+    () =>
+      (((nestSettings.data as any)?.done_tags ?? ["done"]) as string[]).map((t) =>
+        t.replace(/^#/, "").toLowerCase(),
+      ),
+    [nestSettings.data],
+  );
+
   const visibleNodes = useMemo(
     () =>
       [...nodes, ...creating].filter(
@@ -748,11 +758,7 @@ function MaturityBoardInner({
           matchesBlockedFilter(n, hideBlocked) &&
           matchesTitleFilter(n, filterDraft) &&
           // Linear's "completed issues: past week/month" display option.
-          !(
-            config.hideDoneAfterDays !== undefined &&
-            n.completed_at &&
-            Date.now() - Date.parse(n.completed_at) > config.hideDoneAfterDays * 86_400_000
-          ) &&
+          !hiddenAsDone(n, config.hideDoneAfterDays, doneTags) &&
           (config.filterTags ?? []).every((f) =>
             n.tags.some(
               (t) => t.replace(/^#/, "").toLowerCase() === f.toLowerCase(),
@@ -760,7 +766,7 @@ function MaturityBoardInner({
           ) &&
           matchesFieldFilters(n, config.filterFields, fieldDefs),
       ),
-    [nodes, creating, config.tasksOnly, typeTaskEnabled, config.filterTags, config.filterFields, fieldDefs, config.hideDoneAfterDays, assigneeFilter, hideBlocked, filterDraft],
+    [nodes, creating, config.tasksOnly, typeTaskEnabled, config.filterTags, config.filterFields, fieldDefs, config.hideDoneAfterDays, doneTags, assigneeFilter, hideBlocked, filterDraft],
   );
 
   const [addingIn, setAddingIn] = useState<{
@@ -783,6 +789,7 @@ function MaturityBoardInner({
     () => (census.data?.census?.folders ?? []).filter((f) => !f.total).map((f) => f.path),
     [census.data],
   );
+  const occupied = useMemo(() => occupiedFolders(nodes, census.data?.census?.folders ?? []), [nodes, census.data]);
   const { columns, byColumn } = useMemo(
     () => groupByColumn(visibleNodes, effectiveConfig, emptyFolders, [...nodes, ...creating]),
     [visibleNodes, effectiveConfig, emptyFolders, nodes, creating],
@@ -1431,14 +1438,7 @@ function MaturityBoardInner({
     [effectiveConfig.dimension, effectiveConfig.columnOrder],
   );
 
-  // ── Done columns, lanes, render helpers ──
-  const doneTags = useMemo(
-    () =>
-      (((nestSettings.data as any)?.done_tags ?? ["done"]) as string[]).map((t) =>
-        t.replace(/^#/, "").toLowerCase(),
-      ),
-    [nestSettings.data],
-  );
+  // ── Done columns, lanes, render helpers ── (doneTags is above visibleNodes)
   const canManageNest = isOwner || isAdmin;
   const toggleDoneColumn = useCallback(
     async (key: string) => {
@@ -1640,7 +1640,7 @@ function MaturityBoardInner({
               removable while it is still empty — one added by mistake. */}
           {col.key !== UNCATEGORIZED &&
             (effectiveConfig.dimension === "tag" ||
-              (effectiveConfig.dimension === "folder" && count === 0)) && (
+              (effectiveConfig.dimension === "folder" && count === 0 && !occupied.has(col.key))) && (
               <button
                 type="button"
                 onClick={() => hideColumn(col.key)}
@@ -1685,7 +1685,7 @@ function MaturityBoardInner({
       <div className={`relative flex-1 overflow-y-auto p-2 space-y-2 ${laneKey !== undefined ? "min-h-12" : ""}`}>
         {cards.map((n, i) => {
           const kids = subItems.get(n.id) ?? [];
-          const completed = !!n.completed_at || inDoneFolder(n.id, doneTags);
+          const completed = !!n.completed_at || isTaskDone(n.id, n.tags, doneTags);
           const shownTags = cardTags(n.tags);
           return (
             <div key={n.id}>

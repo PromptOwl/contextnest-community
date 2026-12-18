@@ -154,6 +154,20 @@ describe("document counts", () => {
     expect(c.tile).toBe(before.tile + 1);
     expect(c.mcp).toBe(before.mcp! + 1);
   });
+
+  it("po-1796: an archived document leaves the card count, as it leaves the list", async () => {
+    const before = await counts();
+    const res = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/nodes/doc-one/archive`, {});
+    expect(res.status, JSON.stringify(res.data)).toBe(200);
+    const c = await counts();
+    expect(c.list).toBe(before.list - 1);
+    expect(c.tile).toBe(c.list);
+    expect(c.mcp).toBe(c.list);
+    // Restore drops the archived key, so every count comes back.
+    expect((await jsonRequest(app, "POST", `/nests/${nestId}/nodes/nodes/doc-one/unarchive`, {})).status).toBe(200);
+    const back = await counts();
+    expect([back.list, back.tile, back.mcp]).toEqual([before.list, before.list, before.list]);
+  });
 });
 
 // ═══════════════════════════════════════════════════════════════════════════

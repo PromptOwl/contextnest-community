@@ -4587,10 +4587,13 @@ async function runTool(
       // takes the same per-node check context_update does.
       const deleteCheck = await stewardship.canUserEdit(nestId, node.id, userEmail);
       if (!deleteCheck.allowed) {
-        // Dead end otherwise — point at the request path the UI offers here.
+        // Point at the request path only for someone who may take it: a
+        // viewer is refused there too (po-1761).
+        const canRequest = await canRequestDeletion({ nestId, userId, userEmail, nodeId: node.id });
         return writeRefusal(
           ctx,
-          `You don't have permission to delete "${node.frontmatter.title}": ${deleteCheck.reason}\n\nUse context_request_deletion to ask a nest owner/admin to delete it, with a reason.`,
+          `You don't have permission to delete "${node.frontmatter.title}": ${deleteCheck.reason}` +
+            (canRequest ? "\n\nUse context_request_deletion to ask a nest owner/admin to delete it, with a reason." : ""),
           { type: "node", id: node.id },
         );
       }
@@ -4618,8 +4621,11 @@ async function runTool(
         );
       }
       if (verb === "unarchive") {
-        const { status } = await unarchiveNode(nestId, node.id, userEmail, { client: ctx.client });
-        return { text: `Unarchived **${node.frontmatter.title}** (${node.id}), back as ${status}.`, data: { id: node.id, status } };
+        const { status, title_clash } = await unarchiveNode(nestId, node.id, userEmail, { client: ctx.client });
+        const clash = title_clash
+          ? `\n\nWarning: another document in the same folder is also called "${title_clash.title}". Rename this one with context_update { title }.`
+          : "";
+        return { text: `Unarchived **${node.frontmatter.title}** (${node.id}), back as ${status}.${clash}`, data: { id: node.id, status, ...(title_clash ? { title_clash } : {}) } };
       }
       const archived = await archiveNode(nestId, node.id, userEmail, {
         ...(typeof args.reason === "string" ? { reason: args.reason } : {}),

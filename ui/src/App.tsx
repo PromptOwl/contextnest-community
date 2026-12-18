@@ -1837,7 +1837,9 @@ export default function App() {
                   className="h-7 w-7 object-contain"
                 />
                 <span className="font-semibold">ContextNest</span>
-                <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
+                {/* po-1758: a narrow bar has no room for the badge beside the
+                    search box, so it goes rather than sit under it. */}
+                <Badge variant="secondary" className={`text-[10px] px-1.5 py-0${withSidebar ? " bar-max-md:hidden" : ""}`}>
                   Community
                 </Badge>
               </>

@@ -230,6 +230,11 @@ export async function warmDueProfiles(now: number = Date.now()): Promise<void> {
 
 const warming = new Set<string>();
 
+/** Is a member-profile fill running for this install now? Starts nothing (po-1810). */
+export function profilesWarming(installId: string): boolean {
+  return warming.has(installId);
+}
+
 /** Start the fill if due (also a cold member read, not only the guard round). True while a fill runs. */
 export function warmNow(installId: string, now: number = Date.now()): boolean {
   if (warming.has(installId)) return true;

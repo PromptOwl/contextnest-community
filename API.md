@@ -498,7 +498,7 @@ Response (201 one-shot, 200 finalize):
 ```json
 { "nest": { ... }, "permission": "owner" | "admin" | "write" | "read", "org_contributor": false }
 ```
-404 if caller has no permission. `setup` is who gets the nest's Setup page and which sections, by `GET /nests/:nestId/setup`'s own rule: `{ "role": "owner" | "editor", "sections": [...] }`, or `null` for someone that route refuses (a read-only member, whatever steward role they hold; a share-grant-only reader). The app shows its Setup entry by this field alone. `org_contributor: true` means this caller may suggest documents and edits here as drafts for review (see *Org contributors* below); their `permission` stays `read`. `nest.org_domains` is returned to owners and admins only.
+404 if caller has no permission. `setup` is who gets the nest's Setup page and which sections, by `GET /nests/:nestId/setup`'s own rule: `{ "role": "owner" | "editor", "sections": [...] }`, or `null` for someone that route refuses (a read-only member, whatever steward role they hold; a share-grant-only reader). The app shows its Setup entry by this field alone. `org_contributor: true` means this caller may suggest documents and edits here as drafts for review (see *Org contributors* below); their `permission` stays `read`. `nest.org_domains` is returned to owners and admins only. For the shared nest of a one-on-one conversation, the response also has `one_on_one: { "stopped": boolean, "people": [{ "email", "name" }] }`. `stopped` is `true` after either person stops the shared nest. `people` are the two people in the conversation, who read the nest. They are not collaborators, so `GET /nests/:nestId/collaborators` does not list them. Other nests have no `one_on_one` field.
 
 ### PATCH `/nests/:nestId` (owner/admin)
 Rename a nest and/or change its description.
@@ -1224,6 +1224,8 @@ Scope is deliberately narrow by default, because a single server may hold severa
 
 `q` filters on name or address (substring, case-insensitive); `limit` caps the list (default and max 20). Suggestions are a convenience for the add-a-person pickers — an address that appears nowhere here is still valid to submit (that is how you invite someone with no account yet), and the add itself re-checks permission and the escalation cap.
 
+`for=mention` is what the chat `@` picker sends. It returns only `directory` people, and only while `PEOPLE_SUGGEST_ALL_USERS` is on. A server admin gets the same answer. These are the people outside the nest that a sent `@name` reaches, so the picker never offers someone the message would not reach. While the setting is off, the answer is `{ "people": [] }`.
+
 ---
 
 ## 3c. Named systems (machine identities) — `cnst_sys_…`
@@ -1517,6 +1519,8 @@ Body `{ "reason": "…" }` (optional). Takes the document out of lists, counts, 
 ### POST `/nests/:nestId/nodes/:nodeId/unarchive`
 
 Brings an archived document back in the status it left, same version and content. Same permission as archive. List what can be restored with `GET /nests/:nestId/nodes?archived=1`.
+
+Returns `{ ok, status }`. While a document is archived, its title is free, so a live document in the same folder can take it. When a live document has the same title, the response also has `title_clash: { title }`. It does not name the other document, because the caller may not be allowed to read it. The restore still happens. Rename one of the two with `PATCH /nests/:nestId/nodes/:nodeId { title }`. A rename to a title that another live document in the same folder uses, with case ignored, answers `409`.
 
 ### POST `/nests/:nestId/nodes/:nodeId/discard`
 

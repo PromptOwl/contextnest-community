@@ -41,6 +41,7 @@ import {
   LockedError,
   ValidationError,
   ConflictError,
+  CodedError,
   ForbiddenError,
   ReviewRequiredError,
   VaultBusyError,
@@ -129,6 +130,7 @@ import {
   readIndexedNodes,
   indexedFolderCounts,
   nodesWithSuggestions,
+  ARCHIVED_LIKE,
 } from "./node-index.js";
 import { config } from "../config.js";
 import { listNestPeople } from "../nests/people-service.js";
@@ -2461,8 +2463,17 @@ async function createNodeOnce(
     // moveNode already refuses an occupied destination; create now agrees.
     let occupied = false;
     try {
-      await storage.readDocument(id);
+      const existing = await storage.readDocument(id);
       occupied = true;
+      // po-1814: an archived document is out of every list, so name it and offer the way back.
+      if (isArchived(existing)) {
+        throw new CodedError(
+          409,
+          `An archived document already uses the title "${existing.frontmatter.title ?? input.title}". Restore it, or pick another title.`,
+          "archived_title",
+          { node_id: id },
+        );
+      }
     } catch (err) {
       // Fail closed: only a missing document means the id is free. Any other
       // failure could be hiding a real one, so rethrow rather than overwrite.
@@ -3200,6 +3211,20 @@ function channelRetireRefusal(node: { id: string; frontmatter?: { tags?: unknown
   );
 }
 
+/**
+ * The live document in `nodeId`'s folder that already has this title, case
+ * ignored, or null (po-1813). Archived documents do not count.
+ */
+export async function titleTakenInFolder(nestId: string, nodeId: string, title: string): Promise<string | null> {
+  const row = (await getDb().get(
+    `SELECT node_id FROM node_index
+      WHERE nest_id = ? AND folder = ? AND node_id != ? AND LOWER(TRIM(title)) = LOWER(TRIM(?))
+        AND frontmatter_json NOT LIKE '${ARCHIVED_LIKE}'`,
+    [nestId, folderOfId(nodeId), nodeId, title],
+  )) as { node_id: string } | undefined;
+  return row?.node_id ?? null;
+}
+
 export async function updateNode(
   nestId: string,
   nodeId: string,
@@ -3361,6 +3386,9 @@ export async function updateNode(
           // — it only has to be bounded and readable.
           assertTitleLength(patch.title);
           assertTitleReadable(patch.title);
+          if (await titleTakenInFolder(nestId, nodeId, patch.title)) {
+            throw new ConflictError(`Another document in this folder is already called "${patch.title.trim()}". Pick a different title.`);
+          }
         }
         node = {
           ...node,
@@ -4320,7 +4348,7 @@ export function unarchiveNode(
   nodeId: string,
   userEmail: string,
   opts: { client?: ClientMetadata } = {},
-): Promise<{ status: string }> {
+): Promise<{ status: string; title_clash?: { title: string } }> {
   return withNodeWriteLock(nodeWriteKey(nestId, nodeId), async () => {
     const result = await engineApi.run<{ status: string }>(
       "context_unarchive",
@@ -4328,7 +4356,13 @@ export function unarchiveNode(
       await opContext(nestId, userEmail),
     );
     await trackEvent("node.unarchive", { nestId, nodeId });
-    return result;
+    // po-1813: a live document took its title while it was archived. Say so, by title only:
+    // the caller may not be able to read the other document, so its id stays out.
+    const row = (await getDb().get("SELECT title FROM node_index WHERE nest_id = ? AND node_id = ?", [nestId, nodeId])) as
+      | { title: string }
+      | undefined;
+    const clash = row?.title ? await titleTakenInFolder(nestId, nodeId, row.title) : null;
+    return clash ? { ...result, title_clash: { title: row!.title } } : result;
   });
 }
 
