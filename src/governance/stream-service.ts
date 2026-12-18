@@ -220,6 +220,12 @@ export function summarize(body: string, title?: string): string {
  * unindexed scan over the filtered rows, bounded by the since-window and the
  * nest scope; revisit with a stored flag if node_versions grows large.
  */
+/** Not archived (the engine's `frontmatter.archived`): every list hides an
+ *  archived document, so a document count does too (po-1796). A text match on
+ *  the indexed frontmatter, as other node_index reads do; `v` is node_versions. */
+export const NOT_ARCHIVED_SQL = `NOT EXISTS (SELECT 1 FROM node_index arc
+  WHERE arc.nest_id = v.nest_id AND arc.node_id = v.node_id AND arc.frontmatter_json LIKE '%"archived":%')`;
+
 /** Not a chat container: a conversation, or a #channel-tagged direct child of
  *  nodes/channels/ (a plain document filed under channels/ stays). */
 export const DOCUMENTS_ONLY_SQL = `(v.node_id NOT LIKE 'nodes/conversations/%'
