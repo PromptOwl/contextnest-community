@@ -220,7 +220,8 @@ export function ChatHome({ home = false, rail, railCount }: { home?: boolean; ra
             <SelectContent className="max-w-[var(--radix-select-trigger-width)]">
               <SelectItem value="all">All nests</SelectItem>
               {nests.map((n) => (
-                <SelectItem key={n.nest_id} value={n.nest_id}>
+                // po-1759: a long name ends in "…" (full name on hover), one line per nest.
+                <SelectItem key={n.nest_id} value={n.nest_id} title={n.nest_name} className="[&>span:last-child]:min-w-0 [&>span:last-child]:truncate">
                   {n.nest_name}
                 </SelectItem>
               ))}
