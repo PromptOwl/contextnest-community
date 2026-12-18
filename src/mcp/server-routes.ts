@@ -119,6 +119,7 @@ const SERVER_WRITE_TOOLS = new Set([
   "context_request_access",
   "context_task_log",
   "context_bulk_update",
+  "context_board_rank",
 ]);
 
 // Server-level reads REST licenses even on GET (the nestsApp gate's
@@ -386,6 +387,7 @@ const SERVER_NEST_TOOLS = [
   "context_boards",
   "context_board_items",
   "context_bulk_update",
+  "context_board_rank",
   // po-1214 — `nest` optional: omitted, it is the caller's whole stream (one
   // merged, newest-first feed, not a per-nest fan-out).
   STREAM_TOOL,
@@ -1099,7 +1101,7 @@ Streamable HTTP, stateless. Two endpoints:
     \`context_delete\`, \`context_archive\`, \`context_unarchive\`, \`context_move\`, \`context_submit_review\`,
     \`context_request_access\` (ask for write access when a write is refused),
     \`context_task_log\` (log what you did on a task: working / done / blocked),
-    \`context_bulk_update\` (one change over up to 100 nodes)
+    \`context_bulk_update\` (one change over up to 100 nodes), \`context_board_rank\` (reorder one board column)
   - Yours: \`nest_pin\` (pin or unpin a nest for yourself; \`nest_index\` shows \`pinned\`)
   - Apps (pins switch on): \`context_app_pins\` (your Home apps, or a nest's app tiles), \`context_app_pin\` (pin a view that is an app to your Home or a nest's front)
   - Feed: \`context_stream\` (every document version across your nests, people and agents)

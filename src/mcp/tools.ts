@@ -864,7 +864,7 @@ export const TOOL_DEFINITIONS = [
           items: { type: "object" },
           maxItems: 100,
         },
-        base_version: { type: "number", description: "The head version you read; a different head is refused as a conflict." },
+        base_version: { type: "integer", description: "The head version you read; a different head is refused as a conflict." },
         submit_review: { type: "boolean", description: "On a governed nest, submit the draft for review." },
         change_note: { type: "string", description: "Version note (max 500 chars)." },
       },
@@ -4333,6 +4333,9 @@ async function runTool(
           { type: "node", id: node.id },
         );
       }
+      if (args.base_version !== undefined && !(Number.isInteger(args.base_version) && args.base_version >= 0)) {
+        return toolError("base_version must be the whole-number version you read (e.g. 4).", "VALIDATION_FAILED");
+      }
       let taskFields: TaskFieldsPatch;
       try {
         taskFields = taskFieldsFromInput(args);
@@ -4370,7 +4373,7 @@ async function runTool(
             ...(args.view !== undefined ? { view: args.view } : {}),
           },
           userEmail,
-          Number.isInteger(args.base_version) ? { expectHead: args.base_version } : {},
+          args.base_version !== undefined ? { expectHead: args.base_version } : {},
         );
       } catch (err) {
         if (err instanceof VersionConflictError) {
