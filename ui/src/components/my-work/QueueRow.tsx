@@ -56,8 +56,8 @@ export function QueueRow({
           className={cn(
             // In the row's flow, so the title truncates before it, not under it.
             "shrink-0 self-start",
-            // Hover-only on desktop; touch screens below lg have no hover.
-            !selected && "lg:hidden lg:group-focus-within:block lg:group-hover:block",
+            // Desktop: only the hovered row, never the open one too (po-1809). Touch below lg has no hover.
+            "lg:hidden lg:group-focus-within:block lg:group-hover:block",
           )}
         >
           {action}
