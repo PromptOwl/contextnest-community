@@ -329,14 +329,34 @@ export function createViewDeps(): ViewDeps {
   return deps;
 }
 
+/** A sealed version's content as the trust rule sees it: the body and, for a
+ *  view, its layout. Versions never change, so the key is kept (bounded). */
+const contentKeys = new Map<string, string>();
+async function contentKeyOf(nestId: string, nodeId: string, version: number): Promise<string> {
+  const k = `${nestId}\u0000${nodeId}\u0000${version}`;
+  const hit = contentKeys.get(k);
+  if (hit !== undefined) return hit;
+  const { versions: versionManager } = await engineCache.get(nestId);
+  const doc = parseDocument(`${nodeId}.md`, await versionManager.reconstructVersion(nodeId, version), nodeId);
+  const key = JSON.stringify([String(doc.body ?? "").trim(), (doc.frontmatter as { view?: unknown }).view ?? null]);
+  if (contentKeys.size >= 10_000) contentKeys.clear();
+  contentKeys.set(k, key);
+  return key;
+}
+
 /**
- * Distinct `node_versions.author` of versions 1..upto — the server-stamped
- * record of who wrote each version (never the frontmatter `author`) — or
- * `null` when that record is incomplete and the chain's authors therefore
- * cannot all be named. Complete means: every version sealed in the engine's
- * history up to `upto`, and `upto` itself, has a row with an author. A draft
- * number that was never sealed (its row superseded) carries no content of
- * its own and is not required. An unreadable history is incomplete.
+ * The authors of versions 1..upto for the trust rule — the server-stamped
+ * `node_versions.author` (never the frontmatter `author`) of each version that
+ * changed the content (body, and a view's layout). Approving or publishing
+ * without changing it (the version an approval seals) authors nothing. One
+ * computation for decideWriteTrust and decideDataTrust.
+ *
+ * `null` when the record is incomplete and the authors therefore cannot all
+ * be named: every version sealed in the engine's history up to `upto`, and
+ * `upto` itself, must have a row with an author, and every sealed version
+ * must be readable. A draft number that was never sealed (its row superseded)
+ * carries no content of its own and is not required; a draft row that is
+ * there still counts as written.
  */
 export async function listVersionAuthors(
   nestId: string,
@@ -352,7 +372,7 @@ export async function listVersionAuthors(
   try {
     const { versions: versionManager } = await engineCache.get(nestId);
     const history = await versionManager.getHistory(nodeId);
-    sealed = (history?.versions ?? []).map((v) => v.version).filter((v) => v <= uptoVersion);
+    sealed = (history?.versions ?? []).map((v) => v.version).filter((v) => v <= uptoVersion).sort((a, b) => a - b);
   } catch {
     return null;
   }
@@ -360,7 +380,21 @@ export async function listVersionAuthors(
     const author = byVersion.get(v);
     if (author === undefined || author === null) return null;
   }
-  return [...new Set(rows.map((r) => r.author ?? ""))];
+  const authors = new Set<string>();
+  // Unsealed rows (a draft at `upto`): written, so counted.
+  for (const r of rows) if (!sealed.includes(Number(r.version))) authors.add(r.author ?? "");
+  let prev: string | null = null;
+  for (const v of sealed) {
+    let key: string;
+    try {
+      key = await contentKeyOf(nestId, nodeId, v);
+    } catch {
+      return null;
+    }
+    if (key !== prev) authors.add(byVersion.get(v) ?? "");
+    prev = key;
+  }
+  return [...authors];
 }
 
 /** Look authors up WITHOUT the anonymous-user fallback: an email that names
