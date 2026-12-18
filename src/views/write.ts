@@ -249,7 +249,22 @@ export function writeConfigJson(frames: WriteFrames): string {
     },
     frames,
   };
-  return JSON.stringify(cfg)
+  return inertJson(cfg);
+}
+
+/** html block id → the rows its frame may open, for frames the trust rule
+ *  kept from writing (no token: opening a row is reading, and the row's page
+ *  checks access itself). */
+export type ReadOnlyFrames = Record<string, { open?: { base: string; ids: string[] } }>;
+
+/** The read-only answerer's config: which frames it answers, and what each
+ *  may open. Same escaping as the write config. */
+export function readOnlyConfigJson(frames: ReadOnlyFrames): string {
+  return inertJson({ v: 1, frames });
+}
+
+function inertJson(value: unknown): string {
+  return JSON.stringify(value)
     .replace(/</g, "\\u003c")
     .replace(LS, "\\u2028")
     .replace(PS, "\\u2029");
@@ -289,16 +304,18 @@ export function writeConfigJson(frames: WriteFrames): string {
  */
 /** What an app is told when its page carries no write config. No names. */
 export const READ_ONLY_MESSAGE =
-  "This app can't save changes right now. Its view or its page needs to be reviewed again by someone who can edit this nest. You can still read what it shows.";
+  "This app can't save changes right now: someone who wrote its view or its page no longer has write access to this nest. " +
+  "A nest owner or admin can restore their access, or an editor can save and approve a new version. You can still read what it shows.";
 
 export const WRITE_BRIDGE_JS = [
   "(function(){",
   '"use strict";',
-  // No config: the trust rule refused this page's frames, and every write or
-  // open gets read_only at once (below) instead of no answer at all.
-  'var el=document.getElementById("cn-write-config");var cfg=null;',
-  "if(el){try{cfg=JSON.parse(el.textContent||\"\");}catch(e){return;}",
-  "if(!cfg||typeof cfg!==\"object\"||!cfg.frames||!cfg.caps)return;}",
+  // cfg: the frames that may write. ro: the frames the trust rule kept from
+  // writing; their writes get read_only at once, and their opens (reading)
+  // still work, without a token. Neither: no script at all is served.
+  "function conf(n){var e=document.getElementById(n);if(!e)return null;try{var c=JSON.parse(e.textContent||\"\");}catch(x){return false;}return(c&&typeof c===\"object\"&&c.frames&&typeof c.frames===\"object\")?c:false;}",
+  'var cfg=conf("cn-write-config");var ro=conf("cn-read-only");',
+  "if(cfg===false||ro===false||(cfg&&!cfg.caps)||(!cfg&&!ro))return;",
   `var RO=${JSON.stringify(READ_ONLY_MESSAGE)};`,
   "var own=Object.prototype.hasOwnProperty;var state={};var times=[];",
   "function frameOf(src){var l=document.querySelectorAll(\"iframe[data-cn-block]\");for(var i=0;i<l.length;i++){if(l[i].contentWindow===src)return l[i];}return null;}",
@@ -340,7 +357,7 @@ export const WRITE_BRIDGE_JS = [
   "function openNode(m,src,fr){var id=(typeof m.id===\"string\"&&m.id.length<=64)?m.id:undefined;var node=typeof m.node===\"string\"?m.node:null;",
   "function done(out){out.type=\"nest-open-result\";if(id!==undefined)out.id=id;out.node=node;send(src,out);}",
   "if(!fr||!isObj(fr.open))return done({ok:false,error:\"not_openable\"});",
-  "if(typeof fr.token!==\"string\"||m.token!==fr.token)return done({ok:false,error:\"bad_token\"});",
+  "if(!fr.readOnly&&(typeof fr.token!==\"string\"||m.token!==fr.token))return done({ok:false,error:\"bad_token\"});",
   "if(!gesture())return done({ok:false,error:\"no_gesture\"});",
   "if(!has(fr.open.ids,node)||typeof fr.open.base!==\"string\")return done({ok:false,error:\"not_openable\"});",
   // Top on another origin (the app embedded elsewhere) refuses; the page's
@@ -352,8 +369,11 @@ export const WRITE_BRIDGE_JS = [
   "if(!ev.source||ev.origin!==\"null\")return;",
   "var f=frameOf(ev.source);if(!f)return;",
   "var src=ev.source;var hid=f.getAttribute(\"data-cn-block\");",
-  "if(!cfg){var ro={ok:false,error:\"read_only\",message:RO};if(typeof m.id===\"string\"&&m.id.length<=64)ro.id=m.id;ro.type=m.type===\"nest-open\"?\"nest-open-result\":\"nest-write-result\";return send(src,ro);}",
-  "var fr=(hid!==null&&own.call(cfg.frames,hid))?cfg.frames[hid]:null;",
+  "var fr=(cfg&&hid!==null&&own.call(cfg.frames,hid))?cfg.frames[hid]:null;",
+  "var rf=(!fr&&ro&&hid!==null&&own.call(ro.frames,hid))?ro.frames[hid]:null;",
+  "if(rf){if(m.type===\"nest-open\")return openNode(m,src,{readOnly:true,open:rf.open});",
+  "return reply(src,(typeof m.id===\"string\"&&m.id.length<=64)?m.id:undefined,{ok:false,error:\"read_only\",message:RO});}",
+  "if(!cfg)return;",
   "if(m.type===\"nest-open\")return openNode(m,src,fr);",
   "var id=(typeof m.id===\"string\"&&m.id.length<=64)?m.id:undefined;",
   "var blk=typeof m.block===\"string\"?m.block:null;var targets=fr&&fr.targets;",

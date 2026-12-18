@@ -293,13 +293,15 @@ const APP_CSS = `
 /** The write bridge a page carries: with its config, it writes; without one
  *  (the trust rule refused every frame), the same script answers each write
  *  with read_only, so an app never waits on a reply that cannot come. */
-export type Bridge = { configJson?: string };
+/** The bridge's two configs: the frames that may write, and the frames the
+ *  trust rule kept to reading (write.ts). */
+export type Bridge = { configJson?: string; readOnlyJson?: string };
 
 function bridgeTail(bridge: Bridge | undefined): string {
   if (!bridge) return "";
-  const config =
-    bridge.configJson !== undefined ? `<script type="application/json" id="cn-write-config">${bridge.configJson}</script>` : "";
-  return `${config}<script>${WRITE_BRIDGE_JS}</script>`;
+  const tag = (id: string, json: string | undefined) =>
+    json !== undefined ? `<script type="application/json" id="${id}">${json}</script>` : "";
+  return `${tag("cn-write-config", bridge.configJson)}${tag("cn-read-only", bridge.readOnlyJson)}<script>${WRITE_BRIDGE_JS}</script>`;
 }
 
 export function renderViewAppPage(r: {

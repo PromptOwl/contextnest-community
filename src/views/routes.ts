@@ -58,11 +58,13 @@ import {
   frameTokenTag,
   mintFrameToken,
   openIds,
+  readOnlyConfigJson,
   viaHeader,
   viewWritesKillSwitch,
   withWriteBridge,
   writeConfigJson,
   writeTargets,
+  type ReadOnlyFrames,
   type WriteFrames,
 } from "./write.js";
 import { renderViewAppPage, renderViewPage, type LinkResolver } from "./render.js";
@@ -261,8 +263,8 @@ async function loadServedView(c: any, tail: string): Promise<Gate> {
 async function writeFramesFor(
   s: Served,
   blocks: ResolvedBlock[],
-): Promise<{ frames: WriteFrames; artifactVersions: Record<string, number>; readOnly?: boolean }> {
-  const none = { frames: {}, artifactVersions: {} };
+): Promise<{ frames: WriteFrames; artifactVersions: Record<string, number>; readOnly: ReadOnlyFrames }> {
+  const none = { frames: {}, artifactVersions: {}, readOnly: {} };
   if (!s.layout.meta || !s.viewApproved || s.served == null || s.viewer.approvedOnly || s.viaApiKey) return none;
   const killSwitch = viewDataKillSwitch() || viewWritesKillSwitch();
   if (killSwitch) return none;
@@ -278,8 +280,14 @@ async function writeFramesFor(
   const deps = { ...createViewDeps(), summarize: undefined };
   let viewAuthors: string[] | null | undefined;
   // A frame the trust rule (not a kill switch) refused: its page answers
-  // that frame's writes with read_only instead of leaving them unanswered.
-  let refused = false;
+  // that frame's writes with read_only instead of leaving them unanswered,
+  // and still opens the rows the viewer was shown (opening is reading).
+  const readOnly: ReadOnlyFrames = {};
+  const openBase = `/nest/${encodeURIComponent(s.nestId)}?doc=`;
+  const refuse = (b: { id: string; dataFrom: string[] }) => {
+    const open = openIds(b.dataFrom, blocks);
+    readOnly[b.id] = open.length ? { open: { base: openBase, ids: open } } : {};
+  };
   for (const b of wanted) {
     if (!b.ok || b.kind !== "html") continue;
     const writeTo = declared.get(b.id) ?? [];
@@ -298,7 +306,7 @@ async function writeFramesFor(
       authorsIncomplete,
     });
     if (!trust.ok || artVersion == null) {
-      refused = true;
+      refuse(b);
       continue;
     }
     const data = decideDataTrust({
@@ -310,7 +318,7 @@ async function writeFramesFor(
       killSwitch: false,
     });
     if (!data.ok) {
-      refused = true;
+      refuse(b);
       continue;
     }
     const scoped = await resolveBlocks(meta, s.nestId, data.principals, deps, [...new Set([...writeTo, ...b.dataFrom])]);
@@ -324,11 +332,11 @@ async function writeFramesFor(
     frames[b.id] = {
       token: mintFrameToken(),
       targets,
-      ...(open.length ? { open: { base: `/nest/${encodeURIComponent(s.nestId)}?doc=`, ids: open } } : {}),
+      ...(open.length ? { open: { base: openBase, ids: open } } : {}),
     };
     artifactVersions[b.id] = artVersion;
   }
-  return { frames, artifactVersions, readOnly: refused && Object.keys(frames).length === 0 };
+  return { frames, artifactVersions, readOnly };
 }
 
 function viewerHeaders(c: any, served: number | null) {
@@ -347,7 +355,14 @@ viewRoutes.get("/:nodeId{.+}/view/hosted", async (c, next) => {
   const q = s.pinned !== undefined ? `?v=${s.pinned}` : "";
   const { frames: writeFrames, artifactVersions, readOnly } = await writeFramesFor(s, blocks);
   const writes = Object.keys(writeFrames).length > 0;
-  const bridge = writes ? { configJson: writeConfigJson(writeFrames) } : readOnly ? {} : undefined;
+  const refused = Object.keys(readOnly).length > 0;
+  const bridge =
+    writes || refused
+      ? {
+          ...(writes ? { configJson: writeConfigJson(writeFrames) } : {}),
+          ...(refused ? { readOnlyJson: readOnlyConfigJson(readOnly) } : {}),
+        }
+      : undefined;
   // A write frame's URL carries its token and the artifact version the trust
   // check passed for; the frame echoes the token only when it serves exactly
   // that approved version.
