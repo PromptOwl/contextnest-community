@@ -85,6 +85,7 @@ import {
   type ColumnLayout,
   type DimensionKind,
   namespaceKey,
+  occupiedFolders,
 } from "../lib/board-dimensions";
 import {
   UNASSIGNED,
@@ -783,6 +784,7 @@ function MaturityBoardInner({
     () => (census.data?.census?.folders ?? []).filter((f) => !f.total).map((f) => f.path),
     [census.data],
   );
+  const occupied = useMemo(() => occupiedFolders(nodes, census.data?.census?.folders ?? []), [nodes, census.data]);
   const { columns, byColumn } = useMemo(
     () => groupByColumn(visibleNodes, effectiveConfig, emptyFolders, [...nodes, ...creating]),
     [visibleNodes, effectiveConfig, emptyFolders, nodes, creating],
@@ -1640,7 +1642,7 @@ function MaturityBoardInner({
               removable while it is still empty — one added by mistake. */}
           {col.key !== UNCATEGORIZED &&
             (effectiveConfig.dimension === "tag" ||
-              (effectiveConfig.dimension === "folder" && count === 0)) && (
+              (effectiveConfig.dimension === "folder" && count === 0 && !occupied.has(col.key))) && (
               <button
                 type="button"
                 onClick={() => hideColumn(col.key)}
