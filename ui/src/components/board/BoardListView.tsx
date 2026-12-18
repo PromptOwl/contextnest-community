@@ -57,7 +57,7 @@ import {
 } from "../../lib/board-tasks";
 import {
   BULK_REASON_LABELS,
-  LIST_COLUMNS,
+  listColumns,
   ROW_HEIGHT,
   SECTION_HEIGHT,
   bulkResultLine,
@@ -192,13 +192,7 @@ export function BoardListView({
   );
   // The list's own width, not the window's: the nest sidebar takes a share.
   const [width, setWidth] = useState(1080);
-  const columns = useMemo(
-    () =>
-      [...LIST_COLUMNS, ...extraColumns].filter(
-        (c) => !(c.hideBelow === "lg" && width < 1080) && !(c.hideBelow === "md" && width < 760),
-      ),
-    [extraColumns, width],
-  );
+  const columns = useMemo(() => listColumns(extraColumns, width, dimension), [extraColumns, width, dimension]);
   const grid = `36px ${columns.map((c) => c.width).join(" ")}`;
 
   // ── Sort, sections, selection ──
