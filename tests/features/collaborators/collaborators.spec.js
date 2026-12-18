@@ -1,5 +1,5 @@
 /**
- * Collaborators Test Suite — CN-COLLAB-001 … CN-COLLAB-041
+ * Collaborators Test Suite — CN-COLLAB-001 … CN-COLLAB-042
  *
  * Page under test: the nest page's Collaborators tab
  * (ui/src/components/nest/CollaboratorsTab.tsx) — what each role sees and can
@@ -919,5 +919,78 @@ test.describe('Collaborators', { tag: ['@regression', '@area-sharing-visibility-
     await expect(owner.page.openVisibilityItems).toHaveText([/^Private/, /^Organization/, /^Public/]);
     await page.keyboard.press('Escape');
     await expect(header).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  test('CN-COLLAB-042: Verify that the visibility menu on a document page does not open while a change is saving, and one click after it saved opens it (PO-1856 EX-3)', { tag: ['@po-1856'] }, async ({ primary_user, commonFunction }) => {
+    const owner = await ownerNest(primary_user, commonFunction, 'collab-compact-saving', { withDoc: true });
+    await skipOnSharedDeployment(primary_user);
+    const page = primary_user.page;
+    const compact = owner.page.compactVisibility;
+
+    // Hold the visibility save at the network until the test releases it, so
+    // the control stays in its saving state as long as the test needs. Every
+    // save is recorded with the tier it asks for, held or not.
+    let release = () => {};
+    const released = new Promise((resolve) => {
+      release = resolve;
+    });
+    const saves = [];
+    const onVisibility = `**/nests/${owner.nest.id}/visibility`;
+    const hold = async (route) => {
+      if (route.request().method() !== 'PATCH') return route.fallback();
+      saves.push(route.request().postDataJSON()?.visibility);
+      await released;
+      await route.continue().catch(() => {});
+    };
+    await page.route(onVisibility, hold);
+    cleanups.push(() => page.unroute(onVisibility, hold));
+    // Runs first (newest first): a held save is let go before the route goes.
+    cleanups.push(async () => release());
+
+    // Given: on a document page, the owner of a Private nest chose
+    // Organization from the compact visibility control, and the change is
+    // still saving (spinner on the control, control disabled).
+    await owner.page.gotoDocument(owner.nest.id, owner.doc.id);
+    await expect(compact).toHaveAttribute('aria-label', 'Nest visibility: Private', WRITE);
+    await compact.click();
+    await owner.page.openVisibilityOption('org').click();
+    await expect(compact).toBeDisabled();
+    await expect(owner.page.compactVisibilitySpinner).toBeVisible();
+    // The save is the one held at the network, so the control is saving now.
+    await expect.poll(() => saves, { message: 'the visibility save is held' }).toEqual(['org']);
+    // The menu the choice closed has faded out, so the next click lands on the
+    // saving control alone.
+    await expect(owner.page.anyMenu).toHaveCount(0);
+
+    // When: they click the control while it saves, with the mouse at its
+    // centre, as a person does.
+    await owner.page.clickAtCentre(compact);
+
+    // Then: nothing opens, and no second save is sent.
+    await expect(compact).toHaveAttribute('aria-expanded', 'false');
+    await expect(owner.page.openVisibilityMenu).toHaveCount(0);
+    await expect(owner.page.compactVisibilitySpinner).toBeVisible();
+    expect(saves, 'only the held save was sent').toEqual(['org']);
+
+    // The save goes through: the control is enabled again, the server and the
+    // label hold Organization, the owner's choice, and the click made while
+    // saving did not open the menu late.
+    release();
+    await expect(compact).toBeEnabled(WRITE);
+    await expect.poll(() => owner.api.visibility(owner.nest.id), WRITE).toBe('org');
+    await expect(compact).toHaveAttribute('aria-label', 'Nest visibility: Organization');
+    await expect(compact).toHaveAttribute('aria-expanded', 'false');
+    await expect(owner.page.openVisibilityMenu).toHaveCount(0);
+    expect(saves, 'one save in all').toEqual(['org']);
+
+    // Then: one click after it saved, the same kind of click, opens the menu
+    // with the three tiers.
+    await owner.page.clickAtCentre(compact);
+    await expect(compact).toHaveAttribute('aria-expanded', 'true');
+    await expect(owner.page.openVisibilityMenu).toBeVisible();
+    await expect(owner.page.openVisibilityItems).toHaveText([/^Private/, /^Organization/, /^Public/]);
+    await page.keyboard.press('Escape');
+    await expect(compact).toHaveAttribute('aria-expanded', 'false');
+    expect(saves, 'opening and closing the menu saves nothing').toEqual(['org']);
   });
 });

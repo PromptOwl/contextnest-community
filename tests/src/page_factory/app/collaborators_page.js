@@ -54,6 +54,10 @@ class CollaboratorsPage {
     // text label is hidden below the `sm` width; its aria-label always names
     // the tier ("Nest visibility: Private").
     this.compactVisibility = page.getByTestId('nest-visibility-compact');
+    // The spinner the compact control shows while a change saves (PO-1856 EX-3).
+    this.compactVisibilitySpinner = this.compactVisibility.locator('.animate-spin');
+    // Every menu in the page, open or still fading out after it closed.
+    this.anyMenu = page.locator('[role="menu"]');
     // The visibility menu that is open now. A menu that is closing stays in the
     // page while it fades out, with data-state="closed" and its options still
     // counted as visible, so look for options inside this one (PO-1856).
@@ -262,6 +266,20 @@ class CollaboratorsPage {
     await this.page.addStyleTag({
       content: `[data-radix-menu-content][data-state="closed"]{animation-duration:${ms}ms !important}`,
     });
+  }
+
+  /**
+   * Click a control with the mouse at its centre, the way a person's click
+   * lands: no wait for it to be enabled, so a disabled control gets the same
+   * pointer events a person's click gives it (PO-1856 EX-3).
+   * `locator.click({ force: true })` is not the same click.
+   */
+  async clickAtCentre(locator) {
+    await locator.scrollIntoViewIfNeeded();
+    const box = await locator.boundingBox();
+    if (!box) throw new Error('The control to click is not on the page');
+    this._log(`Clicking at (${Math.round(box.x + box.width / 2)}, ${Math.round(box.y + box.height / 2)})`);
+    await this.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   }
 
   // ── API-only access ────────────────────────────────────────────────────────
