@@ -6,7 +6,7 @@ import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 const track = vi.fn();
 vi.mock("./analytics", async (orig) => ({ ...(await orig<typeof import("./analytics")>()), track: (...a: unknown[]) => track(...a) }));
 
-import { startDistillSource, addCollaborator } from "./api";
+import { startDistillSource, startDistill, guessSourceKind, addCollaborator } from "./api";
 
 describe("funnel events from the API client", () => {
   beforeEach(() => track.mockClear());
@@ -16,6 +16,18 @@ describe("funnel events from the API client", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ mode: "server", job: { id: "j1" } }), { status: 200 })));
     await startDistillSource("n1", { kind: "site", url: "https://example.com" });
     expect(track).toHaveBeenCalledWith("distill_started", { source_kind: "site", from: "distill_form", mode: "server" });
+  });
+
+  it("labels an onboarding start by the server's adapter, or by the URL when the person's agent runs it", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ mode: "server", job: { id: "j1", source_kind: "github" } }), { status: 200 })));
+    await startDistill("n1", "https://github.com/acme/repo");
+    expect(track).toHaveBeenCalledWith("distill_started", { source_kind: "github", from: "onboarding", mode: "server" });
+    track.mockClear();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ mode: "agent", reason: "r", prompt: "p", ontology_id: "o" }), { status: 200 })));
+    await startDistill("n1", "https://drive.google.com/drive/folders/abc");
+    expect(track).toHaveBeenCalledWith("distill_started", { source_kind: "gdrive", from: "onboarding", mode: "agent" });
+    expect(guessSourceKind("https://www.example.com/docs")).toBe("site");
+    expect(guessSourceKind("not a url")).toBe("url");
   });
 
   it("does not track distill_started when the start is refused", async () => {

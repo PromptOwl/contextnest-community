@@ -175,6 +175,16 @@ describe("attribution from contextnest.ai", () => {
     expect(landingAttribution().utm).toEqual({ utm_source: "contextnest.ai", utm_content: "hero" });
   });
 
+  it("checks a stored arrival again before using it", async () => {
+    visit("");
+    sessionStorage.setItem(
+      "cn_attribution",
+      JSON.stringify({ utm: { utm_source: "a@b.com", utm_medium: "site" }, ref: "x y", siteDistinctId: "someone.else_42", test: "yes" }),
+    );
+    const { landingAttribution } = await import("./analytics");
+    expect(landingAttribution()).toEqual({ utm: { utm_medium: "site" } });
+  });
+
   it("sends no landing event for a plain visit", async () => {
     visit("");
     initAnalytics("phc_test");

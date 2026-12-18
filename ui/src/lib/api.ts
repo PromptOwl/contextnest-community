@@ -6823,9 +6823,25 @@ export type DistillStart =
  *  started-to-finished step only measures runs that actually began. */
 function distillTracked(call: Promise<DistillStart>, props: Record<string, unknown>): Promise<DistillStart> {
   return call.then((out) => {
-    track("distill_started", { ...props, mode: out.mode });
+    // A server run names the adapter that read the source; trust it over the guess.
+    const source_kind = out.mode === "server" && out.job.source_kind ? out.job.source_kind : props.source_kind;
+    track("distill_started", { ...props, source_kind, mode: out.mode });
     return out;
   });
+}
+
+/** The Distill adapter a pasted URL will most likely go to, for analytics
+ *  only: the server decides, and a server run reports its own kind. */
+export function guessSourceKind(url: string): string {
+  let host: string;
+  try {
+    host = new URL(url.trim()).hostname.toLowerCase();
+  } catch {
+    return "url";
+  }
+  if (host === "github.com" || host.endsWith(".github.com")) return "github";
+  if (host === "drive.google.com" || host === "docs.google.com") return "gdrive";
+  return "site";
 }
 
 export const getOnboarding = () => request<OnboardingState>("/onboarding");
@@ -6842,7 +6858,7 @@ export const getConnectionEvidence = (nestId: string, since: string) =>
 export const startDistill = (nestId: string, url: string) =>
   distillTracked(
     request<DistillStart>("/onboarding/distill", { method: "POST", body: JSON.stringify({ nest_id: nestId, url }) }),
-    { source_kind: "site", from: "onboarding" },
+    { source_kind: guessSourceKind(url), from: "onboarding" },
   );
 export const getDistillJob = (jobId: string) => request<{ job: DistillJobView }>(`/onboarding/distill/${encodeURIComponent(jobId)}`);
 /** The Distill page: a typed source, and the last runs of the caller. */

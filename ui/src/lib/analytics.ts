@@ -133,6 +133,25 @@ function landingSent(): boolean {
 
 const isEmpty = (a: Attribution) => !Object.keys(a.utm).length && !a.ref && !a.siteDistinctId && !a.test;
 
+/** A stored arrival, checked again on the way out: anything that would not
+ *  have passed parseAttribution is dropped. */
+function checkedAttribution(raw: unknown): Attribution {
+  const a = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const tag = (v: unknown) => (typeof v === "string" && TAG_VALUE.test(v) ? v : undefined);
+  const utmIn = (a.utm && typeof a.utm === "object" ? a.utm : {}) as Record<string, unknown>;
+  const utm: Attribution["utm"] = {};
+  for (const k of ATTRIBUTION_KEYS) {
+    const v = tag(utmIn[k]);
+    if (v) utm[k] = v;
+  }
+  const out: Attribution = { utm };
+  const ref = tag(a.ref);
+  if (ref) out.ref = ref;
+  if (typeof a.siteDistinctId === "string" && DISTINCT_ID.test(a.siteDistinctId)) out.siteDistinctId = a.siteDistinctId;
+  if (a.test === true) out.test = true;
+  return out;
+}
+
 /** The arrival parameters of this browser tab. The app rewrites its address
  *  bar as people move around, and a sign-in reloads the page, so the first
  *  values seen are kept in sessionStorage for the rest of the tab. */
@@ -145,10 +164,7 @@ export function landingAttribution(): Attribution {
       return fresh;
     }
     const kept = sessionStorage.getItem(ATTRIBUTION_STORE);
-    if (kept) {
-      const a = JSON.parse(kept) as Partial<Attribution>;
-      return { ...a, utm: a.utm ?? {} };
-    }
+    if (kept) return checkedAttribution(JSON.parse(kept));
   } catch {
     // Storage blocked (private mode): use what the address bar has.
   }
@@ -207,6 +223,8 @@ export function initAnalytics(key: string | null | undefined, host?: string) {
       // PromptOwl's project is shared with its marketing sites: tag ours. Same
       // property as the contextnest.ai attribution work (PO-1898). Internal
       // test traffic (`ph_test=1`) is marked so the funnel can leave it out.
+      // The mark lasts for the tab (see landingAttribution): open a new tab
+      // for a clean session after a test link.
       posthog.register({ site: "contextnest_app", ...(arrival.test ? { is_test: true } : {}) });
       for (const [event, props] of pending.splice(0)) posthog.capture(event, props);
       // Once per tab: where this visitor came from, as the first funnel step.
