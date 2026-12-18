@@ -130,6 +130,7 @@ import {
   readIndexedNodes,
   indexedFolderCounts,
   nodesWithSuggestions,
+  ARCHIVED_LIKE,
 } from "./node-index.js";
 import { config } from "../config.js";
 import { listNestPeople } from "../nests/people-service.js";
@@ -3218,7 +3219,7 @@ export async function titleTakenInFolder(nestId: string, nodeId: string, title: 
   const row = (await getDb().get(
     `SELECT node_id FROM node_index
       WHERE nest_id = ? AND folder = ? AND node_id != ? AND LOWER(TRIM(title)) = LOWER(TRIM(?))
-        AND frontmatter_json NOT LIKE '%"archived":%'`,
+        AND frontmatter_json NOT LIKE '${ARCHIVED_LIKE}'`,
     [nestId, folderOfId(nodeId), nodeId, title],
   )) as { node_id: string } | undefined;
   return row?.node_id ?? null;
@@ -4347,7 +4348,7 @@ export function unarchiveNode(
   nodeId: string,
   userEmail: string,
   opts: { client?: ClientMetadata } = {},
-): Promise<{ status: string; title_clash?: { node_id: string; title: string } }> {
+): Promise<{ status: string; title_clash?: { title: string } }> {
   return withNodeWriteLock(nodeWriteKey(nestId, nodeId), async () => {
     const result = await engineApi.run<{ status: string }>(
       "context_unarchive",
@@ -4355,12 +4356,13 @@ export function unarchiveNode(
       await opContext(nestId, userEmail),
     );
     await trackEvent("node.unarchive", { nestId, nodeId });
-    // po-1813: a live document took its title while it was archived — say so, so it can be renamed.
+    // po-1813: a live document took its title while it was archived. Say so, by title only:
+    // the caller may not be able to read the other document, so its id stays out.
     const row = (await getDb().get("SELECT title FROM node_index WHERE nest_id = ? AND node_id = ?", [nestId, nodeId])) as
       | { title: string }
       | undefined;
     const clash = row?.title ? await titleTakenInFolder(nestId, nodeId, row.title) : null;
-    return clash ? { ...result, title_clash: { node_id: clash, title: row!.title } } : result;
+    return clash ? { ...result, title_clash: { title: row!.title } } : result;
   });
 }
 

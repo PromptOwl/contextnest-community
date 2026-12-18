@@ -1520,7 +1520,7 @@ Body `{ "reason": "…" }` (optional). Takes the document out of lists, counts, 
 
 Brings an archived document back in the status it left, same version and content. Same permission as archive. List what can be restored with `GET /nests/:nestId/nodes?archived=1`.
 
-Returns `{ ok, status }`. While a document is archived, its title is free, so a live document in the same folder can take it. When a live document has the same title, the response also has `title_clash: { node_id, title }`, which names that document. The restore still happens. Rename one of the two with `PATCH /nests/:nestId/nodes/:nodeId { title }`. A rename to a title that another live document in the same folder uses, with case ignored, answers `409`.
+Returns `{ ok, status }`. While a document is archived, its title is free, so a live document in the same folder can take it. When a live document has the same title, the response also has `title_clash: { title }`. It does not name the other document, because the caller may not be allowed to read it. The restore still happens. Rename one of the two with `PATCH /nests/:nestId/nodes/:nodeId { title }`. A rename to a title that another live document in the same folder uses, with case ignored, answers `409`.
 
 ### POST `/nests/:nestId/nodes/:nodeId/discard`
 

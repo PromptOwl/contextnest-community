@@ -51,7 +51,9 @@ describe("po-1813: rename to a title already in the folder", () => {
 
     const r = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${old}/unarchive`, {}, owner.apiKey);
     expect(r.status).toBe(200);
-    expect(r.data.title_clash).toEqual({ node_id: fresh, title: "Gamma" });
+    // Title only: the other document's id is never sent, since the caller may not be able to read it.
+    expect(r.data.title_clash).toEqual({ title: "Gamma" });
+    expect(JSON.stringify(r.data)).not.toContain(fresh);
   });
 
   it("a restore with no clash reports none", async () => {
