@@ -52,6 +52,7 @@ import { dispatchEvent } from "../notify/dispatch.js";
 import { personaHomeNests } from "../metacognition/store.js";
 import { notifyNestEvent } from "../notify/notify.js";
 import { sendEmailToRecipient } from "../notify/email.js";
+import { isConversationId } from "../chat/containers.js";
 
 export type AccessTargetType = "node" | "folder" | "nest";
 export type AccessLevel = "read" | "write";
@@ -868,6 +869,8 @@ async function targetContext(
 ): Promise<{ docTitle: string; path: string; link: string; noun: string }> {
   if (request.target_type === "node") {
     const ctx = await buildDocContext(request.nest_id, request.target_id, baseUrl);
+    // A conversation's title is its people's names: name the kind, or it reads as access to a person (po-1883).
+    if (isConversationId(request.target_id)) return { docTitle: "a conversation", path: ctx.path, link: ctx.link, noun: "conversation" };
     return { docTitle: ctx.docTitle, path: ctx.path, link: ctx.link, noun: "document" };
   }
   const name = await nestName(request.nest_id);
@@ -887,7 +890,7 @@ async function notifyAccessRequested(request: AccessRequest, baseUrl?: string): 
   if (request.invited_by) return notifyInviteRequested(request, baseUrl);
   try {
     const ctx = await targetContext(request, baseUrl);
-    const label = `${ctx.noun === "document" ? "" : `${ctx.noun} `}"${ctx.docTitle}"`;
+    const label = ctx.noun === "conversation" ? ctx.docTitle : `${ctx.noun === "document" ? "" : `${ctx.noun} `}"${ctx.docTitle}"`;
     const noteText = request.note ? ` — "${request.note}"` : "";
     const admins = (await nestAdminEmails(request.nest_id)).filter(
       (e) => e !== request.requested_by.toLowerCase(),
@@ -903,7 +906,8 @@ async function notifyAccessRequested(request: AccessRequest, baseUrl?: string): 
     // and a short line keeps one person's text from taking over a channel.
     // (Slack text is escaped downstream — escapeMrkdwn — so `<!channel>` in a
     // note posts as literal text.)
-    const line = `${request.requested_by} asked for ${levelWord(request.level)} access to ${ctx.noun} *${ctx.docTitle}*${excerpt(request.note)}`;
+    const what = ctx.noun === "conversation" ? ctx.docTitle : `${ctx.noun} *${ctx.docTitle}*`;
+    const line = `${request.requested_by} asked for ${levelWord(request.level)} access to ${what}${excerpt(request.note)}`;
     void dispatchEvent({
       kind: "access_requested",
       nestId: request.nest_id,
@@ -1016,7 +1020,7 @@ async function notifyAccessDecided(request: AccessRequest, baseUrl?: string): Pr
   try {
     const approved = request.status === "approved";
     const ctx = await targetContext(request, baseUrl);
-    const label = `${ctx.noun === "document" ? "" : `${ctx.noun} `}"${ctx.docTitle}"`;
+    const label = ctx.noun === "conversation" ? ctx.docTitle : `${ctx.noun === "document" ? "" : `${ctx.noun} `}"${ctx.docTitle}"`;
     const by = request.resolved_by ?? "an admin";
     const noteText = request.resolution_note ? ` — "${request.resolution_note}"` : "";
     // The ask is no longer actionable for any admin who got it.
@@ -1046,7 +1050,7 @@ async function notifyAccessDecided(request: AccessRequest, baseUrl?: string): Pr
       nestId: request.nest_id,
       subjectId: request.target_id,
       actor: by,
-      message: `${by} ${approved ? "approved" : "denied"} ${request.requested_by}'s request to ${levelWord(request.level)} ${ctx.noun} *${ctx.docTitle}*${excerpt(request.resolution_note)}`,
+      message: `${by} ${approved ? "approved" : "denied"} ${request.requested_by}'s request to ${levelWord(request.level)} ${ctx.noun === "conversation" ? ctx.docTitle : `${ctx.noun} *${ctx.docTitle}*`}${excerpt(request.resolution_note)}`,
     });
   } catch (err) {
     console.error("[notify] access decision fan-out failed", request.nest_id, request.id, err);

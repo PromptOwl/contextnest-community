@@ -128,3 +128,20 @@ describe("a share grant never makes someone a member of a private channel or a c
     expect(g.text, g.text).not.toMatch(/chat routes/);
   });
 });
+
+describe("po-1883: an access request on a conversation names the kind, not its people", () => {
+  it("the owner's notification says 'a conversation', never the participants' names", async () => {
+    await resetAuthRateLimit();
+    const val = await registerUser(app, "val@fernhill.test", "Val Reyes");
+    await resetAuthRateLimit();
+    expect((await post(priya, `/nests/${fern}/collaborators`, { email: val.email, permission: "read" })).status).toBeLessThan(300);
+    const c = await post(dana, `/nests/${fern}/conversations`, { members: [val.email] });
+    expect(c.status, JSON.stringify(c.data)).toBeLessThan(300);
+    const ask = await post(val, `/nests/${fern}/access-requests`, { target_type: "node", target_id: c.data.conversation.id, level: "write" });
+    expect(ask.status, JSON.stringify(ask.data)).toBeLessThan(300);
+    const work = await get(priya, "/me/work");
+    const row = work.data.notifications.find((n: any) => n.kind === "access_requested" && n.subject_id === ask.data.request.id);
+    expect(JSON.stringify(row)).toContain("asked for edit access to a conversation");
+    expect(JSON.stringify(row)).not.toContain("Val Reyes");
+  });
+});
