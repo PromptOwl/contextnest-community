@@ -39,7 +39,8 @@ describe("PO-1825: My Work puts the open change in the URL", () => {
     expect(page).toContain("initialReview ?? null");
   });
 
-  it("the change the page opens by itself adds no Back stop", () => {
+  it("the change the page opens by itself stays out of the URL (CN-WORK-005)", () => {
     expect(page).toMatch(/autoOpenedRef\.current = true;[\s\S]*openRow\(firstRow/);
+    expect(page).toMatch(/if \(autoOpenedRef\.current\) \{\s*autoOpenedRef\.current = false;\s*return;/);
   });
 });

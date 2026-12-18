@@ -168,13 +168,16 @@ export default function MyWorkPage() {
   useEffect(() => {
     setOpenRev((cur) => (sameMyWorkReview(cur, initialReview) ? cur : initialReview ?? null));
   }, [initialReview]);
-  // The open change rides in the URL; one the page opened by itself adds no Back stop.
+  // The change a person opens rides in the URL; one the page opened by itself
+  // stays out of it (a bare /my-work opens the first row again anyway).
   const autoOpenedRef = useRef(false);
   useEffect(() => {
     if (!selectReview || sameMyWorkReview(openRev, initialReview)) return;
-    const replace = autoOpenedRef.current;
-    autoOpenedRef.current = false;
-    selectReview(openRev ? { nestId: openRev.nestId, nodeId: openRev.nodeId } : null, { replace });
+    if (autoOpenedRef.current) {
+      autoOpenedRef.current = false;
+      return;
+    }
+    selectReview(openRev ? { nestId: openRev.nestId, nodeId: openRev.nodeId } : null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openRev]);
   // Clicking My Work in the nav while a change is open goes back to the list.
