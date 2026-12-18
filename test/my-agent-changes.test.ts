@@ -86,4 +86,15 @@ describe("PO-1699: My agents — documents agents changed in my name", () => {
     expect((await jsonRequest(app, "DELETE", `/nests/${nestB}/collaborators/${row.id}`, undefined, owner.apiKey)).status).toBeLessThan(300);
     expect((await changes(ed)).map((i) => i.title)).not.toContain("Grok in B");
   });
+
+  it("a bad limit or offset falls back to the default page", async () => {
+    expect((await changes(ed, "?offset=-5&limit=abc")).length).toBeGreaterThan(0);
+  });
+
+  it("the changes of an agent I hired in a nest I have left are hidden", async () => {
+    const list = await jsonRequest(app, "GET", `/nests/${nestA}/collaborators`, undefined, owner.apiKey);
+    const row = (list.data.collaborators ?? list.data).find((c: any) => c.email === ed.email);
+    expect((await jsonRequest(app, "DELETE", `/nests/${nestA}/collaborators/${row.id}`, undefined, owner.apiKey)).status).toBeLessThan(300);
+    expect((await changes(ed)).map((i) => i.title)).not.toContain("Scout found");
+  });
 });

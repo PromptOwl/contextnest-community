@@ -39,9 +39,13 @@ export function parseStewardsYaml(content: string): StewardsConfig {
     currentEntries = [];
   };
 
+  // The two-line form's "role:" belongs only to the entry right above it.
+  let afterEntry = false;
   for (const rawLine of lines) {
     const line = rawLine.trimEnd();
     if (!line || line.startsWith("#")) continue;
+    const underEntry = afterEntry;
+    afterEntry = false;
 
     // Top-level sections (no indent)
     if (!line.startsWith(" ") && !line.startsWith("\t") && line.endsWith(":")) {
@@ -77,13 +81,14 @@ export function parseStewardsYaml(content: string): StewardsConfig {
       const entryStr = entryMatch[1].trim();
       const entry = parseEntry(entryStr);
       if (entry) currentEntries.push(entry);
+      afterEntry = !!entry && !entry.role;
       continue;
     }
 
     // The two-line form STEWARDSHIP.md shows: "role:" on the line under "- email:" (po-1888).
     const roleLine = line.match(/^\s+role:\s*["']?([^\s"',]+)["']?\s*$/);
     const last = currentEntries[currentEntries.length - 1];
-    if (roleLine && last) last.role = roleLine[1] as any;
+    if (roleLine && last && underEntry) last.role = roleLine[1] as any;
   }
 
   flushTarget();

@@ -89,6 +89,24 @@ describe("PO-1464: a task needs its Examples to leave backlog", () => {
     expect(r.status).toBe(403);
   });
 
+  it("access: an agent key can't set the rule", async () => {
+    process.env.TEAM_CHAT_ENABLED = "true"; // hiring needs team chat
+    const h = await jsonRequest(app, "POST", `/nests/${nestId}/hire`, { kind: "key", handle: "rulebot" }, writer.apiKey);
+    expect(h.status, JSON.stringify(h.data)).toBe(201);
+    delete process.env.TEAM_CHAT_ENABLED;
+    const r = await jsonRequest(app, "PATCH", `/nests/${nestId}/settings`, { task_rules: { leave_stage_sections: {} } }, h.data.api_key);
+    expect(r.status).toBe(403);
+  });
+
+  it("a bulk move (board, context_bulk_update) gets the same refusal", async () => {
+    const id = await task("Bulk no examples", "No section.");
+    const r = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/bulk-update`, { ids: [id], patch: { add_tags: ["#stage:in-progress"], remove_tags: ["#stage:backlog"] } }, writer.apiKey);
+    expect(r.status, JSON.stringify(r.data)).toBe(200);
+    expect(r.data.results[0].outcome, JSON.stringify(r.data)).not.toBe("updated");
+    expect(JSON.stringify(r.data.results[0])).toContain("Examples");
+    expect((await tagsOf(id)).map((t) => t.replace(/^#/, ""))).toContain("stage:backlog");
+  });
+
   it("a settings save that leaves the field out (the settings card) keeps the rule", async () => {
     await jsonRequest(app, "PATCH", `/nests/${nestId}/settings`, { task_rules: { exclusive_namespaces: ["stage"], default_stage_tag: "stage:backlog", ticket_numbering: false } }, owner.apiKey);
     const id = await task("Still ruled", "No section.");

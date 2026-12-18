@@ -235,6 +235,14 @@ describe("po-1888: the stewards.yaml parser reads the two-line form", () => {
     expect(parseStewardsYaml("tags:\n  gtm:\n    - email: e@co.com\n      role: editor\n").tags).toEqual({ gtm: [{ email: "e@co.com", role: "editor" }] });
   });
 
+  it("a role: line belongs only to the entry right above it", async () => {
+    const { parseStewardsYaml } = await import("../src/governance/stewards-parser.js");
+    // An entry that already has a role keeps it; a second role: line is not read.
+    expect(parseStewardsYaml("nest:\n  - email: a@co.com, role: viewer\n    role: reviewer\n").nest).toEqual([{ email: "a@co.com", role: "viewer" }]);
+    // A role: line after a sub-target heading is not read into the entry before it.
+    expect(parseStewardsYaml("tags:\n  gtm:\n    - email: e@co.com\n  ops:\n    role: viewer\n").tags?.gtm).toEqual([{ email: "e@co.com" }]);
+  });
+
   it("a two-line viewer syncs as a viewer and takes no seat on a full server", async () => {
     const before = await seats();
     writeTwoLine([[BASE, "reviewer"], ["two-line@co.com", "viewer"]]);
