@@ -228,6 +228,10 @@ describe("PO-1556: a one-on-one keeps a nest only when both say yes", () => {
     expect(meta.data.one_on_one.stopped).toBe(true);
     expect(meta.data.one_on_one.people.map((p: { email: string }) => p.email).sort()).toEqual([alex.email, dana.email].sort());
     expect((await get(alex, `/nests/${fern}`)).data.one_on_one).toBeUndefined();
+    // po-1774 access (deny): someone not in the DM is refused, and the two people's addresses don't leak.
+    const outsider = await get(vic, `/nests/${shared}`);
+    expect([403, 404]).toContain(outsider.status);
+    expect(JSON.stringify(outsider.data)).not.toContain(dana.email);
     const t = await say(alex, dm, "After the stop");
     expect((await post(alex, `/nests/${fern}/threads/${t}/promote`, { kind: "task", title: "Nope" })).status).toBe(409);
     expect((await inbox(alex)).some((m) => /stopped your shared nest/.test(m))).toBe(true);
