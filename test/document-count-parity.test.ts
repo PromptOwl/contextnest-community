@@ -163,6 +163,10 @@ describe("document counts", () => {
     expect(c.list).toBe(before.list - 1);
     expect(c.tile).toBe(c.list);
     expect(c.mcp).toBe(c.list);
+    // Restore drops the archived key, so every count comes back.
+    expect((await jsonRequest(app, "POST", `/nests/${nestId}/nodes/nodes/doc-one/unarchive`, {})).status).toBe(200);
+    const back = await counts();
+    expect([back.list, back.tile, back.mcp]).toEqual([before.list, before.list, before.list]);
   });
 });
 
