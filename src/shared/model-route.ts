@@ -27,7 +27,7 @@
 import { config } from "../config.js";
 import { getModelGateway } from "../auth/license.js";
 import { bareModelName, credentialLabel, resolveGatewayModel, resolveModelCredential, type ModelCredential } from "./model-credential.js";
-import { isOutOfCredits, OutOfCreditsError } from "./out-of-credits.js";
+import { isOutOfCredits, OutOfCreditsError, recheckCredits } from "./out-of-credits.js";
 
 /**
  * An out-of-credit / billing refusal. Anthropic answers 400 "Your credit
@@ -165,12 +165,12 @@ export class ModelRoute {
     this.model = model;
   }
 
-  /** One call; on a fallback reason, the same call once more on PromptOwl's gateway. */
+  /** One call; on a fallback reason or a used-up key part, the same call once more (retryFor). */
   async call<T>(run: (credential: ModelCredential, model: string) => Promise<T>, signal?: AbortSignal): Promise<T> {
     try {
       return await run(this.credential, this.model);
     } catch (err) {
-      if (!(await this.switchFor(err, signal))) throw this.credits(err);
+      if (!(await this.retryFor(err, signal))) throw this.credits(err);
     }
     try {
       return await run(this.credential, this.model);
@@ -198,7 +198,7 @@ export class ModelRoute {
         yield next.value;
       }
     } catch (err) {
-      if (yielded || !(await this.switchFor(err, signal))) throw this.credits(err);
+      if (yielded || !(await this.retryFor(err, signal))) throw this.credits(err);
     }
     try {
       return yield* open(this.credential, this.model);
@@ -220,6 +220,18 @@ export class ModelRoute {
   /** "own_key" | "promptowl_credits", for the credential that answered. */
   billing(): "own_key" | "promptowl_credits" {
     return this.credential.source === "own" ? "own_key" : "promptowl_credits";
+  }
+
+  /**
+   * The one retry: on PromptOwl's gateway after an own-key failure, or on the
+   * same gateway after a fresh licence check when the key used up its part of
+   * the balance. A nested route's OutOfCreditsError has had its check already.
+   */
+  private async retryFor(err: unknown, signal?: AbortSignal): Promise<boolean> {
+    if (await this.switchFor(err, signal)) return true;
+    if (signal?.aborted || err instanceof OutOfCreditsError || !isOutOfCredits(err, this.credential.source)) return false;
+    await recheckCredits();
+    return true;
   }
 
   private async switchFor(err: unknown, signal?: AbortSignal): Promise<boolean> {

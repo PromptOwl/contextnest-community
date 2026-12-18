@@ -3,14 +3,16 @@
  * owner's balance: LiteLLM answers 429 `budget_exceeded`. That is not a rate
  * limit and not a fault, so it is never retried on another route and never
  * latched: the next model call tries the gateway again, and the first one
- * after a top-up answers. Reads, search and writes never look at credits.
+ * after a top-up answers. The refused call itself gets one fresh licence
+ * check and one retry (recheckCredits). Reads, search and writes never look
+ * at credits.
  *
  * The key's owner gets the admin text with the Top up and auto top-up links.
  * A server admin who is not the owner gets the admin text and the owner's
  * email, with no link. Everyone else gets one neutral line with no link.
  */
 import { config } from "../config.js";
-import { getCreditState, getLicenseOwnerEmail } from "../auth/license.js";
+import { getCreditState, getLicenseOwnerEmail, validateLicense } from "../auth/license.js";
 import { canSeeLicenseDetail, isLicenseOwnerUser } from "../auth/license-copy.js";
 
 export const OUT_OF_CREDITS_ADMIN =
@@ -39,6 +41,28 @@ export function isOutOfCredits(err: unknown, source: "own" | "promptowl"): boole
   const type = e?.error?.error?.type ?? e?.error?.type ?? e?.type;
   const text = [e?.message, e?.error?.message, e?.error?.error?.message].filter((m) => typeof m === "string").join(" ");
   return type === "budget_exceeded" || /budget has been exceeded/i.test(text);
+}
+
+/**
+ * PromptOwl gives the licence key only a part of the owner's balance at each
+ * licence check, so LiteLLM can refuse the key while the owner still has
+ * credits. A fresh check gives the key its next part. At most one check runs
+ * at a time, and at most one starts in 10 s: refused calls in the same burst
+ * wait on the same check.
+ */
+const RECHECK_MS = 10_000;
+let recheckAt = 0;
+let recheckRunning: Promise<void> | null = null;
+export function recheckCredits(): Promise<void> {
+  if (recheckRunning) return recheckRunning;
+  if (Date.now() - recheckAt < RECHECK_MS) return Promise.resolve();
+  recheckAt = Date.now();
+  recheckRunning = validateLicense({ forceFresh: true })
+    .then(() => undefined, (err) => console.warn(`[credits] licence re-check failed: ${(err as Error)?.message}`))
+    .finally(() => {
+      recheckRunning = null;
+    });
+  return recheckRunning;
 }
 
 /** What the person who asked is told: the same body on SSE, REST (402) and MCP. */
