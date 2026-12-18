@@ -142,6 +142,20 @@ describe("S5 Free server, 10 people", () => {
     expect(third.status, JSON.stringify(third.data)).toBe(402);
     expect(third.data).toMatchObject({ code: "plan_limit", limit: "users", max: 10 });
   });
+
+  it("S5 a valid Free key over its plan (12 users) keeps writes open; only new raises are refused", async () => {
+    // As after a paid plan ends and a Free key is installed: the people stay.
+    entitlement.maxUsers = null;
+    const kept = [mail("free-over-1"), mail("free-over-2")];
+    for (const email of kept) expect((await share(email)).status).toBe(201);
+    entitlement.maxUsers = 10;
+    expect(await billed()).toBe(12);
+    const doc = await jsonRequest(app, "POST", `/nests/${nestId}/nodes`, { title: "Over plan", content: "Writes stay open." }, owner.apiKey);
+    expect(doc.status, JSON.stringify(doc.data)).toBeLessThan(300);
+    const r = await share(mail("free-over-3"));
+    expect(r.status, JSON.stringify(r.data)).toBe(402);
+    expect(r.data).toMatchObject({ code: "plan_limit", limit: "users", max: 10 });
+  });
 });
 
 describe("S5 grants, teams, MCP, over plan, visibility (unlimited unless set)", () => {

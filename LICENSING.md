@@ -58,7 +58,8 @@ A **trial** key behaves like Self-Hosted until it ends, but nobody is billed dur
 
 - **Trial ends:** the key carries on as a **Free** key. The server keeps working within the Free limits.
 - **Paid plan ends:** the server gets a **14-day grace period**, and Settings → License shows the date it ends. If the plan isn't renewed by then, the server becomes **read-only** (see [When the license stops being valid](#when-the-license-stops-being-valid)).
-- **Small servers fall back to Free.** If the license ends, is revoked, or can't be validated, a server with **10 or fewer users** keeps writing as Free. Read-only applies past 10 users. Only a suspension by PromptOwl blocks writes at any size.
+- **Small servers fall back to Free.** If the license ends or is revoked, a server keeps writing as Free while it has **10 or fewer** nest owners, admins, reviewers and server admins. People who only read or edit a private nest are not counted for this fallback (PO-1868 EX-7). Past 10, the server is read-only. A suspension by PromptOwl, or 24 hours with no successful check, blocks writes at any size.
+- **A valid key over its plan keeps writing.** This includes a Free key installed after a paid plan ends. The server keeps every person and role it has, and only new raises are refused (see [Reaching a limit](#reaching-a-limit)). PromptOwl sees the counts on each license check.
 
 ---
 
@@ -201,7 +202,7 @@ It **never** sends document content or names of people. This happens whether or 
 | PromptOwl can't be reached | **24 hours** after the last successful check. Every server goes read-only, whatever its size. |
 | PromptOwl answers "valid" again | On the next check. Nothing to reinstall. |
 
-When the license stops being valid, a server with more than 10 users goes **read-only** (10 or fewer keep writing as Free). A suspension or the 24-hour offline limit makes any server read-only:
+When the license stops being valid, a server with more than 10 nest owners, admins, reviewers and server admins goes **read-only**. With 10 or fewer, it keeps writing as Free. A suspension or the 24-hour offline limit makes any server read-only:
 
 - **Reading keeps working:** browsing nests, search, documents and MCP reads.
 - **Writing is refused** (`503`): documents, and nest create, rename and delete.
