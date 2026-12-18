@@ -141,6 +141,11 @@ async function request<T = any>(
     // A role grant past the pricing plan: the dialog shows the message; the
     // license banner offers admins the way to change plans (one listener).
     if (res.status === 402 && data.code === "plan_limit" && typeof window !== "undefined") {
+      // The paywall step of the funnel: the free plan's limit was reached.
+      track("plan_limit_hit", {
+        limit: typeof data.limit === "string" ? data.limit : null,
+        max: typeof data.max === "number" ? data.max : null,
+      });
       window.dispatchEvent(new CustomEvent("license:plan-limit", { detail: data }));
     }
     // A write refused for someone who could ask for the access instead
@@ -6810,6 +6815,35 @@ export type DistillStart =
   | { mode: "server"; job: DistillJobView }
   | { mode: "agent"; reason: string; prompt: string; ontology_id: string };
 
+/** `distill_started` once the server accepted the start, with the mode it
+ *  chose: "server" runs here and later sends distill_completed or
+ *  distill_failed; "agent" hands a prompt to the person's own agent, which this
+ *  page never hears back from. A refused start (plan limit, bad source) is not
+ *  counted here: it shows up as plan_limit_hit or as the form's error, so the
+ *  started-to-finished step only measures runs that actually began. */
+function distillTracked(call: Promise<DistillStart>, props: Record<string, unknown>): Promise<DistillStart> {
+  return call.then((out) => {
+    // A server run names the adapter that read the source; trust it over the guess.
+    const source_kind = out.mode === "server" && out.job.source_kind ? out.job.source_kind : props.source_kind;
+    track("distill_started", { ...props, source_kind, mode: out.mode });
+    return out;
+  });
+}
+
+/** The Distill adapter a pasted URL will most likely go to, for analytics
+ *  only: the server decides, and a server run reports its own kind. */
+export function guessSourceKind(url: string): string {
+  let host: string;
+  try {
+    host = new URL(url.trim()).hostname.toLowerCase();
+  } catch {
+    return "url";
+  }
+  if (host === "github.com" || host.endsWith(".github.com")) return "github";
+  if (host === "drive.google.com" || host === "docs.google.com") return "gdrive";
+  return "site";
+}
+
 export const getOnboarding = () => request<OnboardingState>("/onboarding");
 export const dismissOnboarding = () => request<OnboardingState>("/onboarding/dismiss", { method: "POST", body: "{}" });
 export const reopenOnboarding = () => request<OnboardingState>("/onboarding/reopen", { method: "POST", body: "{}" });
@@ -6822,11 +6856,17 @@ export const getConnectionEvidence = (nestId: string, since: string) =>
   request<ConnectionEvidence>(`/onboarding/connection?nest_id=${encodeURIComponent(nestId)}&since=${encodeURIComponent(since)}`);
 /** A distill of one URL (a site, a GitHub repository or a Google Drive link) into a nest: POST /onboarding/distill. */
 export const startDistill = (nestId: string, url: string) =>
-  request<DistillStart>("/onboarding/distill", { method: "POST", body: JSON.stringify({ nest_id: nestId, url }) });
+  distillTracked(
+    request<DistillStart>("/onboarding/distill", { method: "POST", body: JSON.stringify({ nest_id: nestId, url }) }),
+    { source_kind: guessSourceKind(url), from: "onboarding" },
+  );
 export const getDistillJob = (jobId: string) => request<{ job: DistillJobView }>(`/onboarding/distill/${encodeURIComponent(jobId)}`);
 /** The Distill page: a typed source, and the last runs of the caller. */
 export const startDistillSource = (nestId: string, source: { kind: string } & Record<string, unknown>) =>
-  request<DistillStart>("/distill/jobs", { method: "POST", body: JSON.stringify({ nest_id: nestId, source }) });
+  distillTracked(
+    request<DistillStart>("/distill/jobs", { method: "POST", body: JSON.stringify({ nest_id: nestId, source }) }),
+    { source_kind: source.kind, from: "distill_form" },
+  );
 export const listDistillJobs = () => request<{ jobs: DistillJobView[] }>("/distill/jobs");
 /** A saved distill with a schedule (src/distill/schedules.ts). */
 export interface DistillScheduleView {

@@ -3,11 +3,12 @@
  * prompt. The Distill page and the welcome screen both show it, so a distill
  * works the same in both places.
  */
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Plug } from "lucide-react";
 import * as api from "../../lib/api";
+import { track } from "../../lib/analytics";
 import { distillSources, type DistillSourceInput } from "../../lib/distill-sources";
 import { repeatTiming, type RepeatForm } from "../../lib/distill";
 import { DistillAgentPrompt, DistillProgress, useDistillJob } from "./DistillProgress";
@@ -73,6 +74,8 @@ export function DistillForm({
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
   const jobQuery = useDistillJob(jobId);
+  /** Jobs this form started, so completion is counted only for runs started here. */
+  const startedHere = useRef(new Set<string>());
   const job = jobQuery.data?.job;
   const busy = starting || (job ? job.status === "running" : !!jobId && !jobQuery.isError);
 
@@ -89,6 +92,16 @@ export function DistillForm({
     // The drafts are new documents: a nest list read before them is out of date.
     if (job.status === "done") void qc.invalidateQueries({ queryKey: ["nests"] });
   }, [job?.id, job?.status, qc]);
+
+  // The first-value step of the funnel: a distill that this form watched finish.
+  // Counted once per job; a run opened from the recent list is not counted again.
+  const reported = useRef<string | null>(null);
+  useEffect(() => {
+    const ev = distillOutcomeEvent(job, startedHere.current, reported.current);
+    if (!ev || !job) return;
+    reported.current = job.id;
+    track(ev.name, ev.props);
+  }, [job?.id, job?.status]);
 
   const start = async (source: DistillSourceInput) => {
     if (!nestId) return;
@@ -112,6 +125,7 @@ export function DistillForm({
       }
       const out = await api.startDistillSource(into.id, source);
       if (out.mode === "server") {
+        startedHere.current.add(out.job.id);
         onJobId(out.job.id);
         void qc.invalidateQueries({ queryKey: DISTILL_JOBS_KEY });
       } else setAgentPrompt({ reason: out.reason, prompt: out.prompt, nestId: into.id, nestName: into.name });
@@ -228,4 +242,22 @@ export function DistillForm({
       )}
     </div>
   );
+}
+
+/** The funnel event for a finished job, or null: only for a job this form
+ *  started (not one opened from the recent runs), and once per job. */
+export function distillOutcomeEvent(
+  job: Pick<api.DistillJobView, "id" | "status" | "source_kind" | "nodes" | "error_code"> | undefined,
+  startedHere: ReadonlySet<string>,
+  lastReported: string | null,
+): { name: "distill_completed" | "distill_failed"; props: Record<string, unknown> } | null {
+  if (!job || job.status === "running" || lastReported === job.id || !startedHere.has(job.id)) return null;
+  return {
+    name: job.status === "done" ? "distill_completed" : "distill_failed",
+    props: {
+      source_kind: job.source_kind,
+      documents: job.nodes?.length ?? 0,
+      ...(job.status === "failed" && job.error_code ? { error_code: job.error_code } : {}),
+    },
+  };
 }

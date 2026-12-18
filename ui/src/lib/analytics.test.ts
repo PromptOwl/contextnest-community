@@ -17,6 +17,8 @@ import {
   routeShape,
   pageviewFor,
   resetAnalyticsForTests,
+  parseAttribution,
+  attributionProps,
 } from "./analytics";
 
 beforeEach(() => {
@@ -26,6 +28,7 @@ beforeEach(() => {
   reset.mockClear();
   get_property.mockReset();
   register.mockClear();
+  vi.unstubAllGlobals();
   resetAnalyticsForTests();
 });
 
@@ -116,6 +119,78 @@ describe("analytics", () => {
     initAnalytics(null);
     await Promise.resolve();
     expect(identify).not.toHaveBeenCalled();
+  });
+});
+
+// The unit tests run in node: give the module the two browser globals it reads.
+function visit(search: string) {
+  const store = new Map<string, string>();
+  vi.stubGlobal("window", { location: { search, origin: "https://nest.example.com" } });
+  vi.stubGlobal("sessionStorage", {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, v),
+    removeItem: (k: string) => void store.delete(k),
+  });
+}
+
+describe("attribution from contextnest.ai", () => {
+  it("reads UTMs, the site's PostHog id and the test flag", () => {
+    const a = parseAttribution("?signup=1&utm_source=contextnest.ai&utm_medium=site&utm_content=hero&ph_did=0193abcd-ef01-7000-8000-123456789abc&ph_test=1&ref=x");
+    expect(a.utm).toEqual({ utm_source: "contextnest.ai", utm_medium: "site", utm_content: "hero" });
+    expect(a.siteDistinctId).toBe("0193abcd-ef01-7000-8000-123456789abc");
+    expect(a.test).toBe(true);
+    expect(attributionProps(a)).toEqual({ utm_source: "contextnest.ai", utm_medium: "site", utm_content: "hero", ref: "x", from_site: true });
+  });
+
+  it("ignores a malformed id, so a crafted link can't pick someone's identity", () => {
+    expect(parseAttribution("?ph_did=bad id<script>").siteDistinctId).toBeUndefined();
+    expect(parseAttribution("?ph_did=short").siteDistinctId).toBeUndefined();
+    // Long enough and harmless-looking, but not the random UUID posthog-js gives a visitor.
+    expect(parseAttribution("?ph_did=someone.else_42").siteDistinctId).toBeUndefined();
+  });
+
+  it("drops a UTM or ref value that isn't a plain campaign tag", () => {
+    const a = parseAttribution(
+      "?utm_source=jane%40example.com&utm_medium=Jane%20Doe&utm_campaign=%3Cb%3Ex%3C%2Fb%3E&utm_content=hero_v2&ref=a%40b.co",
+    );
+    expect(a.utm).toEqual({ utm_content: "hero_v2" });
+    expect(a.ref).toBeUndefined();
+    expect(parseAttribution(`?utm_term=${"a".repeat(201)}`).utm).toEqual({});
+  });
+
+  it("joins the site's visitor, tags the app and sends one landing event", async () => {
+    visit("?signup=1&utm_source=contextnest.ai&ph_did=0193abcd-ef01-7000-8000-123456789abc&ph_test=1");
+    initAnalytics("phc_test");
+    await vi.waitFor(() => expect(capture).toHaveBeenCalledWith("app_landing", expect.objectContaining({ utm_source: "contextnest.ai", from_site: true })));
+    expect(init.mock.calls[0][1]).toMatchObject({ bootstrap: { distinctID: "0193abcd-ef01-7000-8000-123456789abc" } });
+    expect(register).toHaveBeenCalledWith({ site: "contextnest_app", is_test: true });
+  });
+
+  it("keeps the arrival for the tab after the address bar changes", async () => {
+    visit("?utm_source=contextnest.ai&utm_content=hero");
+    initAnalytics("phc_test");
+    await vi.waitFor(() => expect(capture).toHaveBeenCalledWith("app_landing", expect.anything()));
+    (window as any).location.search = "";
+    const { landingAttribution } = await import("./analytics");
+    expect(landingAttribution().utm).toEqual({ utm_source: "contextnest.ai", utm_content: "hero" });
+  });
+
+  it("checks a stored arrival again before using it", async () => {
+    visit("");
+    sessionStorage.setItem(
+      "cn_attribution",
+      JSON.stringify({ utm: { utm_source: "a@b.com", utm_medium: "site" }, ref: "x y", siteDistinctId: "someone.else_42", test: "yes" }),
+    );
+    const { landingAttribution } = await import("./analytics");
+    expect(landingAttribution()).toEqual({ utm: { utm_medium: "site" } });
+  });
+
+  it("sends no landing event for a plain visit", async () => {
+    visit("");
+    initAnalytics("phc_test");
+    await vi.waitFor(() => expect(register).toHaveBeenCalledWith({ site: "contextnest_app" }));
+    expect(capture).not.toHaveBeenCalledWith("app_landing", expect.anything());
+    expect(init.mock.calls[0][1].bootstrap).toBeUndefined();
   });
 });
 
