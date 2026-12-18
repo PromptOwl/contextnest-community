@@ -15,6 +15,7 @@ import {
   hashEmail,
   scrubEvent,
   routeShape,
+  pageviewFor,
   resetAnalyticsForTests,
   parseAttribution,
   attributionProps,
@@ -47,6 +48,12 @@ describe("analytics", () => {
     expect(capture).toHaveBeenCalledWith("$pageview", { page: "dashboard" });
   });
 
+  it("tags every event as this app's", async () => {
+    // Installs share PromptOwl's project with its website.
+    initAnalytics("phc_test");
+    await vi.waitFor(() => expect(register).toHaveBeenCalledWith({ site: "contextnest_app" }));
+  });
+
   it("captures events fired after init", async () => {
     initAnalytics("phc_test");
     track("$pageview", { page: "nest" });
@@ -75,6 +82,8 @@ describe("analytics", () => {
       capture_performance: false,
       capture_exceptions: false,
       capture_pageview: false,
+      // PromptOwl's project runs a chat widget on its website.
+      disable_conversations: true,
       mask_all_text: true,
       mask_all_element_attributes: true,
       person_profiles: "identified_only",
@@ -136,6 +145,17 @@ describe("attribution from contextnest.ai", () => {
   it("ignores a malformed id, so a crafted link can't pick someone's identity", () => {
     expect(parseAttribution("?ph_did=bad id<script>").siteDistinctId).toBeUndefined();
     expect(parseAttribution("?ph_did=short").siteDistinctId).toBeUndefined();
+    // Long enough and harmless-looking, but not the random UUID posthog-js gives a visitor.
+    expect(parseAttribution("?ph_did=someone.else_42").siteDistinctId).toBeUndefined();
+  });
+
+  it("drops a UTM or ref value that isn't a plain campaign tag", () => {
+    const a = parseAttribution(
+      "?utm_source=jane%40example.com&utm_medium=Jane%20Doe&utm_campaign=%3Cb%3Ex%3C%2Fb%3E&utm_content=hero_v2&ref=a%40b.co",
+    );
+    expect(a.utm).toEqual({ utm_content: "hero_v2" });
+    expect(a.ref).toBeUndefined();
+    expect(parseAttribution(`?utm_term=${"a".repeat(201)}`).utm).toEqual({});
   });
 
   it("joins the site's visitor, tags the app and sends one landing event", async () => {
@@ -204,5 +224,30 @@ describe("scrubEvent", () => {
   it("keeps plain routes and passes a dropped event through", () => {
     expect(routeShape(`${origin}/auth/reset`, origin)).toBe(`${origin}/auth/reset`);
     expect(scrubEvent(null, origin)).toBeNull();
+  });
+});
+
+describe("pageviewFor", () => {
+  it("counts every app page, nest tab, nest and document as its own view", () => {
+    // Keyed on view.page alone, the 18 app pages (all "dashboard") and every
+    // document switch went uncounted.
+    const keys = [
+      { page: "dashboard", tab: "home" },
+      { page: "dashboard", tab: "settings" },
+      { page: "nest", nestId: "n1" },
+      { page: "nest", nestId: "n1", tab: "browse" },
+      { page: "nest", nestId: "n2" },
+      { page: "document", nestId: "n1", nodeId: "a" },
+      { page: "document", nestId: "n1", nodeId: "b" },
+    ].map((v) => pageviewFor(v).key);
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(pageviewFor({ page: "dashboard", tab: "settings" }).props).toEqual({ page: "dashboard", tab: "settings" });
+  });
+
+  it("names a gate instead of the view behind it, and sends no ids", () => {
+    // The sign-in screen on a nest link used to report as that nest's view.
+    const login = pageviewFor({ page: "nest", nestId: "n1" }, "login");
+    expect(login).toEqual({ key: "login", props: { page: "login" } });
+    expect(pageviewFor({ page: "document", nestId: "n1", nodeId: "a" }).props).toEqual({ page: "document" });
   });
 });

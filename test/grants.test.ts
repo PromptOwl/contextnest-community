@@ -325,6 +325,16 @@ describe("discovery — the grantee finds the nest by logging in", () => {
     expect(outsiderCard.document_count).toBe(2);
   });
 
+  it("po-1796 access (hidden): an archived document leaves the grantee's card count, and comes back on restore", async () => {
+    const card = async () =>
+      (await jsonRequest(app, "GET", "/nests", undefined, outsider.apiKey)).data.nests.find((n: any) => n.id === nestId).document_count;
+    const deal = `/nests/${nestId}/nodes/nodes/gtm/deals/deal-a`;
+    expect((await jsonRequest(app, "POST", `${deal}/archive`, {}, owner.apiKey)).status).toBe(200);
+    expect(await card()).toBe(1);
+    expect((await jsonRequest(app, "POST", `${deal}/unarchive`, {}, owner.apiKey)).status).toBe(200);
+    expect(await card()).toBe(2);
+  });
+
   it("the card does not leak the nest's people", async () => {
     const res = await jsonRequest(app, "GET", "/nests", undefined, guest.apiKey);
     const card = res.data.nests.find((n: any) => n.id === nestId);

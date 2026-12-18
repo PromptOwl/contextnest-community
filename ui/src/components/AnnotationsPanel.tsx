@@ -21,6 +21,8 @@ import {
   ChevronRight,
   Lightbulb,
   ListChecks,
+  Pencil,
+  Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "./ui/button";
@@ -287,23 +289,26 @@ export function AnnotationsPanel({
         <CommentBody body={c.body} members={members} />
         <ArtifactCards cards={cardsByComment.get(c.id)} />
         {!readOnly && !!me && c.author.toLowerCase() === me && (
-          <div className="mt-0.5 flex gap-2 text-xs text-muted-foreground">
+          // po-1575: icon buttons with a hover surface, so they read as actions, not comment text.
+          <div className="mt-1 flex gap-1 text-xs font-medium">
             <button
               type="button"
-              className="hover:text-foreground hover:underline"
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-foreground/70 hover:bg-muted hover:text-foreground disabled:opacity-50"
               disabled={busy}
               onClick={() => setEditing({ id: c.id, text: c.body })}
               data-testid="annotations-edit-comment"
             >
+              <Pencil className="h-3 w-3" aria-hidden />
               Edit
             </button>
             <button
               type="button"
-              className="hover:text-destructive hover:underline"
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-destructive/80 hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
               disabled={busy}
               onClick={() => setDeleting({ threadId: t.id, id: c.id })}
               data-testid="annotations-delete-comment"
             >
+              <Trash2 className="h-3 w-3" aria-hidden />
               Delete
             </button>
           </div>

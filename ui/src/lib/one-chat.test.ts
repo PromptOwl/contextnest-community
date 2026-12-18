@@ -46,3 +46,19 @@ describe("PO-1639 a private channel is marked so it draws a lock, not a #", () =
     expect(chatRows(summary, convs, "all", "").nests[0].channels.every((c) => c.private === false)).toBe(true);
   });
 });
+
+describe("po-1588 a nest with no channel", () => {
+  const s = {
+    total: 0, mentions: 0,
+    nests: [
+      { nest_id: "f", nest_name: "Fernhill", unread: 0, mentions: 0, conversations: [], channels: [{ id: "x", name: "general", unread: 0 }] },
+      { nest_id: "e", nest_name: "Empty", unread: 0, mentions: 0, conversations: [], channels: [] },
+    ],
+  } as any;
+  it("is left out of All nests", () => {
+    expect(chatRows(s, new Map(), "all", "").nests.map((n) => n.nestName)).toEqual(["Fernhill"]);
+  });
+  it("still shows (empty) when it is the nest picked", () => {
+    expect(chatRows(s, new Map(), "e", "").nests).toEqual([{ nestId: "e", nestName: "Empty", channels: [] }]);
+  });
+});

@@ -1,6 +1,7 @@
 /**
- * PostHog product analytics, off unless the server hands out a project key
- * (POSTHOG_KEY, cleared whenever usage telemetry is switched off).
+ * PostHog product analytics, on whenever the server hands out a project key:
+ * PromptOwl's project by default, or the operator's own POSTHOG_KEY. The
+ * server sends none while usage telemetry is switched off.
  *
  * posthog-js is imported dynamically so an instance with analytics off never
  * downloads it. The key arrives with /health, one round-trip after the app
@@ -78,8 +79,13 @@ export function scrubEvent<T extends { properties?: Props } | null>(event: T, or
 export const ATTRIBUTION_KEYS = ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term"] as const;
 const ATTRIBUTION_STORE = "cn_attribution";
 /** A PostHog distinct id the marketing site hands over (`ph_did`) — only sent
- *  there when the visitor accepted analytics cookies. Anything else is ignored. */
-const DISTINCT_ID = /^[A-Za-z0-9_.:-]{8,128}$/;
+ *  there when the visitor accepted analytics cookies. posthog-js gives an
+ *  anonymous visitor a random UUID, so anything else is ignored. */
+const DISTINCT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** UTM and `ref` values are campaign tags, not free text: one that holds any
+ *  other character (an email's `@`, a space, markup) is dropped whole rather
+ *  than sent to PostHog. */
+const TAG_VALUE = /^[A-Za-z0-9._~:/+-]{1,200}$/;
 
 export interface Attribution {
   utm: Partial<Record<(typeof ATTRIBUTION_KEYS)[number], string>>;
@@ -91,10 +97,14 @@ export interface Attribution {
   test?: boolean;
 }
 
-/** Read the arrival parameters from a query string. Values are trimmed and capped. */
+/** Read the arrival parameters from a query string. Values are trimmed; a
+ *  value that is not a plain campaign tag (see TAG_VALUE) is left out. */
 export function parseAttribution(search: string): Attribution {
   const q = new URLSearchParams(search);
-  const cap = (v: string | null) => (v ? v.trim().slice(0, 200) : "");
+  const cap = (v: string | null) => {
+    const t = v ? v.trim() : "";
+    return TAG_VALUE.test(t) ? t : "";
+  };
   const utm: Attribution["utm"] = {};
   for (const k of ATTRIBUTION_KEYS) {
     const v = cap(q.get(k));
@@ -185,15 +195,19 @@ export function initAnalytics(key: string | null | undefined, host?: string) {
         enable_heatmaps: false,
         capture_dead_clicks: false,
         disable_surveys: true,
+        // PromptOwl's project runs the Conversations chat widget on its website;
+        // it must not pop up inside the app.
+        disable_conversations: true,
         capture_performance: false,
         capture_exceptions: false,
         mask_all_text: true,
         mask_all_element_attributes: true,
         before_send: (event) => scrubEvent(event, origin),
       });
-      // The PostHog project is shared with the marketing sites: tag every event
-      // from the nest app, and mark internal test traffic for filtering.
-      posthog.register?.({ site: "contextnest_app", ...(arrival.test ? { is_test: true } : {}) });
+      // PromptOwl's project is shared with its marketing sites: tag ours. Same
+      // property as the contextnest.ai attribution work (PO-1898). Internal
+      // test traffic (`ph_test=1`) is marked so the funnel can leave it out.
+      posthog.register({ site: "contextnest_app", ...(arrival.test ? { is_test: true } : {}) });
       for (const [event, props] of pending.splice(0)) posthog.capture(event, props);
       // Once per tab: where this visitor came from, as the first funnel step.
       if (!isEmpty(arrival) && !landingSent()) posthog.capture("app_landing", attributionProps(arrival));
@@ -204,6 +218,21 @@ export function initAnalytics(key: string | null | undefined, host?: string) {
       pending.length = 0;
       return null;
     });
+}
+
+/** The $pageview for what is on screen, and the key that decides when the
+ *  next one fires: every app page, nest tab, nest and document is a view of
+ *  its own. `gate` names a screen drawn in place of the view (sign-in, license
+ *  setup). Ids stay out of the props; the route-shaped URL carries them. */
+export function pageviewFor(
+  view: { page: string; tab?: string; nestId?: string; nodeId?: string },
+  gate?: string | null,
+): { key: string; props: Props } {
+  if (gate) return { key: gate, props: { page: gate } };
+  return {
+    key: [view.page, view.tab, view.nestId, view.nodeId].join("|"),
+    props: view.tab ? { page: view.page, tab: view.tab } : { page: view.page },
+  };
 }
 
 /** Fire an event; buffered until init, and dropped when analytics is off. */
