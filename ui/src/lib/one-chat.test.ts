@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chatRows } from "./one-chat";
+import { chatRows, nestsMatching } from "./one-chat";
 
 const U = "11111111-1111-4111-8111-111111111111";
 const summary = {
@@ -60,5 +60,22 @@ describe("po-1588 a nest with no channel", () => {
   });
   it("still shows (empty) when it is the nest picked", () => {
     expect(chatRows(s, new Map(), "e", "").nests).toEqual([{ nestId: "e", nestName: "Empty", channels: [] }]);
+  });
+});
+
+describe("po-1590: search in the Chat nest selector", () => {
+  const list = [{ nest_id: "a", nest_name: "PO - Engineering Ops" }, { nest_id: "b", nest_name: "Legal Sample" }, { nest_id: "c", nest_name: "PO - Operations Nest" }];
+  it("no query lists every nest", () => {
+    expect(nestsMatching(list, "")).toHaveLength(3);
+  });
+  it("part of a name, any case, filters the list", () => {
+    expect(nestsMatching(list, " po - ").map((n) => n.nest_id)).toEqual(["a", "c"]);
+    expect(nestsMatching(list, "LEGAL").map((n) => n.nest_id)).toEqual(["b"]);
+  });
+  it("the chosen nest stays listed, so the selector keeps its name", () => {
+    expect(nestsMatching(list, "legal", "a").map((n) => n.nest_id)).toEqual(["a", "b"]);
+  });
+  it("no match lists nothing", () => {
+    expect(nestsMatching(list, "zzz")).toEqual([]);
   });
 });
