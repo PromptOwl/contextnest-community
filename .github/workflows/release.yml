@@ -91,6 +91,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -170,3 +172,52 @@ jobs:
             org.opencontainers.image.title=contextnest-community
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  # Deploys the release just published to production, Cloud Run `community-nest`.
+  # Cloud Run can't pull the private GHCR package, so the image is copied as is
+  # (same digest, no rebuild) into Artifact Registry, then the service is pointed
+  # at it. Only the image changes: env vars, volumes, Cloud SQL, VPC and scaling
+  # stay as set on the service. Stable versions only, and not on a recovery
+  # dispatch (re-run this job instead). Keyless auth via Workload Identity
+  # Federation as the github-deployer service account (run.developer on the service,
+  # artifactregistry.writer on cloud-run-source-deploy).
+  deploy-prod:
+    name: Deploy prod (Cloud Run)
+    needs: [release, image]
+    if: github.event_name == 'push' && needs.release.outputs.published == 'true' && !contains(needs.image.outputs.version, '-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: Prod
+    permissions:
+      contents: read
+      packages: read
+      id-token: write   # GitHub OIDC token for Workload Identity Federation
+    env:
+      VERSION: ${{ needs.image.outputs.version }}
+      SOURCE: ghcr.io/promptowl/contextnest-community
+      TARGET: us-central1-docker.pkg.dev/theowl-462315/cloud-run-source-deploy/community-nest
+    steps:
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: github-deployer@theowl-462315.iam.gserviceaccount.com
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Copy the release image to Artifact Registry
+        run: |
+          gcloud auth configure-docker us-central1-docker.pkg.dev --quiet
+          docker buildx imagetools create --tag "$TARGET:$VERSION" "$SOURCE:$VERSION"
+
+      - name: Deploy to Cloud Run
+        # Telemetry is off by default (self-hosted); PromptOwl's own deploys turn it on.
+        run: gcloud run deploy community-nest --image="$TARGET:$VERSION" --project=theowl-462315 --region=us-central1 --update-env-vars=TELEMETRY_ENABLED=true

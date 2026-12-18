@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { surfaceEditsHiddenFor, isHidden, seesSurfaceDrafts, hiddenSurfaceEdits } from "../surfaces/draft-visibility.js";
+import { isHidden, seesSurfaceDrafts, hiddenSurfaceEdits } from "../surfaces/draft-visibility.js";
 import { approvedReadableBody, runnableVersion, swapSurfaceEditBodies } from "./readable-body.js";
 import type { ContextNode } from "@promptowl/contextnest-engine";
 import type { AuthEnv } from "../auth/middleware.js";
@@ -17,6 +17,7 @@ import {
   resolveCallerEmail,
   filterAccessible,
   wholeNestRead,
+  approvedOnlyIdsFor,
 } from "../governance/access-guard.js";
 import {
   resolveContext,
@@ -32,7 +33,7 @@ import {
 import { resolveExportBody, resolveReadableBody } from "./readable-body.js";
 import { isStewardshipEnabled } from "../nests/service.js";
 import { countThreadsByNode } from "../annotations/service.js";
-import { permissionLevel, isPublicReader } from "../shared/access.js";
+import { permissionLevel, isPublicReader, readsApprovedOnly } from "../shared/access.js";
 import { exportNestBundle } from "../nests/bundle-service.js";
 import { buildNestGraph } from "./graph-service.js";
 import {
@@ -439,7 +440,8 @@ queryRoutes.get("/search", async (c) => {
   // matched draft text doesn't reveal that it did (CU-wdqcq0538g).
   // The same for a pending Surfaces edit seen by a caller below write
   // (security round 2, M1d): its working copy is a chat-derived draft.
-  const surfaceEdits = await surfaceEditsHiddenFor(nestId, userId);
+  // So is a draft withheld from a view-only member (po-1568).
+  const surfaceEdits = await approvedOnlyIdsFor(nestId, userId);
   if ((await isPublicReader(nestId, userId)) || accessible.some((n) => isHidden(surfaceEdits, n.id))) {
     const approved = await Promise.all(
       accessible.map(async (n) => ({
@@ -668,9 +670,10 @@ queryRoutes.get("/export", async (c) => {
     // Drafts are for collaborators. A caller who reaches the nest only through
     // org/public visibility gets the approved bundle whatever they ask for
     // (CU-wdqcq0538j).
+    // A view-only member does not get them either (po-1568).
     const includeDrafts =
       (draftsParam === "1" || draftsParam === "true") &&
-      !(await isPublicReader(nestId, bundleUser));
+      !(await readsApprovedOnly(nestId, bundleUser));
     // Below write, pending Surfaces drafts (chat-derived) never leave in a
     // bundle: new ones are dropped by filterAccessible, and a pending edit
     // ships its approved body (security round 2, M1a).
@@ -684,7 +687,7 @@ queryRoutes.get("/export", async (c) => {
         : async (docs: ContextNode[]) => {
             const ok = await filterAccessible(nestId, bundleUser, bundleEmail, docs);
             if (seesDrafts) return ok;
-            const edits = await surfaceEditsHiddenFor(nestId, bundleUser);
+            const edits = await approvedOnlyIdsFor(nestId, bundleUser);
             return Promise.all(ok.map(async (d) => (isHidden(edits, d.id) ? { ...d, body: await approvedReadableBody(nestId, d.id) } : d)));
           };
     const zip = await exportNestBundle(nestId, includeDrafts, narrow, whole?.hiddenChat);

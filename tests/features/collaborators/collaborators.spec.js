@@ -1,5 +1,5 @@
 /**
- * Collaborators Test Suite — CN-COLLAB-001 … CN-COLLAB-040
+ * Collaborators Test Suite — CN-COLLAB-001 … CN-COLLAB-041
  *
  * Page under test: the nest page's Collaborators tab
  * (ui/src/components/nest/CollaboratorsTab.tsx) — what each role sees and can
@@ -752,6 +752,23 @@ test.describe('Collaborators', { tag: ['@regression', '@area-sharing-visibility-
     expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)).toBe(false);
   });
 
+  test('CN-COLLAB-038 EX-1 making a viewer an editor shows "Viewer → Seat" in the billing confirm, and once confirmed they are an Editor', { tag: ['@po-1807'] }, async ({ primary_user, secondary_user, commonFunction }) => {
+    // Given: a nest with secondary_user as a Viewer.
+    const owner = await ownerNest(primary_user, commonFunction, 'collab-viewer-seat');
+    const person = await share(owner, secondary_user, 'read');
+
+    // When: the owner makes them an Editor.
+    await owner.page.goto(owner.nest.id);
+    await owner.page.changeRole(person.email, 'Editor');
+
+    // Then: the billing confirm asks "Viewer → Seat"; after Confirm the role is saved.
+    await expect(owner.page.billingDialog).toBeVisible(WRITE);
+    await expect(owner.page.billingDialog).toContainText('Viewer → Seat');
+    await owner.page.billingConfirm.click();
+    await expect.poll(async () => (await owner.api.collaborator(owner.nest.id, person.email))?.permission, WRITE).toBe('write');
+    await expect(owner.page.rowRole(person.email)).toHaveText('Editor', WRITE);
+  });
+
   // ── Reopening the visibility menu right after a change (PO-1856) ───────────
 
   /** How long a closing menu fades out in these tests (`slowMenuClose`). */
@@ -768,7 +785,7 @@ test.describe('Collaborators', { tag: ['@regression', '@area-sharing-visibility-
     test.skip(!!health.shared_deployment, 'A shared deployment offers team sharing in place of Organization.');
   }
 
-  test('CN-COLLAB-038: Verify that the menu beside the name opens and stays open when clicked again right after a change, and lists Private, Organization and Public (PO-1856 EX-1, EX-4)', { tag: ['@po-1856'] }, async ({ primary_user, commonFunction }) => {
+  test('CN-COLLAB-039: Verify that the menu beside the name opens and stays open when clicked again right after a change, and lists Private, Organization and Public (PO-1856 EX-1, EX-4)', { tag: ['@po-1856'] }, async ({ primary_user, commonFunction }) => {
     const owner = await ownerNest(primary_user, commonFunction, 'collab-header-reopen');
     await skipOnSharedDeployment(primary_user);
     const header = owner.page.headerVisibility;
@@ -807,7 +824,7 @@ test.describe('Collaborators', { tag: ['@regression', '@area-sharing-visibility-
     await expect.poll(() => owner.api.visibility(owner.nest.id), WRITE).toBe('org');
   });
 
-  test('CN-COLLAB-039: Verify that the visibility menu on a document page opens and stays open when clicked again right after a change (PO-1856 EX-2)', { tag: ['@po-1856'] }, async ({ primary_user, commonFunction }) => {
+  test('CN-COLLAB-040: Verify that the visibility menu on a document page opens and stays open when clicked again right after a change (PO-1856 EX-2)', { tag: ['@po-1856'] }, async ({ primary_user, commonFunction }) => {
     const owner = await ownerNest(primary_user, commonFunction, 'collab-compact-reopen', { withDoc: true });
     await skipOnSharedDeployment(primary_user);
     const compact = owner.page.compactVisibility;
@@ -843,7 +860,7 @@ test.describe('Collaborators', { tag: ['@regression', '@area-sharing-visibility-
     await expect.poll(() => owner.api.visibility(owner.nest.id), WRITE).toBe('org');
   });
 
-  test('CN-COLLAB-040: Verify that the visibility menu does not open while a change is saving, and one click after it saved opens it (PO-1856 EX-3)', { tag: ['@po-1856'] }, async ({ primary_user, commonFunction }) => {
+  test('CN-COLLAB-041: Verify that the visibility menu does not open while a change is saving, and one click after it saved opens it (PO-1856 EX-3)', { tag: ['@po-1856'] }, async ({ primary_user, commonFunction }) => {
     const owner = await ownerNest(primary_user, commonFunction, 'collab-header-saving');
     await skipOnSharedDeployment(primary_user);
     const page = primary_user.page;

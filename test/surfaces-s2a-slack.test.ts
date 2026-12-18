@@ -995,13 +995,18 @@ describe("binding and listener", () => {
 
       setChannel("C_COLD", ["U_ALICE", "UBOT", ...cold]);
       expect(await readMembers("C_COLD")).toMatchObject({ known: false, reason: "warming" });
-      // A server admin is told to wait; anyone else gets the usual not-found, since members are unknown (privacy).
-      const bindCold = (nestId: string, key: string) => jsonRequest(app, "POST", "/surfaces/bindings", { install_id: installId, conversation_id: "C_COLD", nest_id: nestId }, key);
+      // A server admin is told to wait, and so is a nest owner who is not one (po-1810).
+      const bindCold = (nestId: string, key: string, conv = "C_COLD") => jsonRequest(app, "POST", "/surfaces/bindings", { install_id: installId, conversation_id: conv, nest_id: nestId }, key);
       const rootNest = (await jsonRequest(app, "POST", "/nests", { name: "Cold nest" }, root.apiKey)).data.nest.id;
       const r = await bindCold(rootNest, root.apiKey);
       expect(r.status).toBe(409);
       expect(r.data.error).toMatch(/reading this workspace's member profiles/);
-      expect((await bindCold(N, alice.apiKey)).status).toBe(404);
+      const owner = await bindCold(N, alice.apiKey);
+      expect(owner.status).toBe(409);
+      expect(owner.data.error).toMatch(/reading this workspace's member profiles/);
+      // The same answer for a channel that does not exist: the wait reveals nothing about a conversation (M5).
+      const none = await bindCold(N, alice.apiKey, "C_NO_SUCH");
+      expect([none.status, none.data.error]).toEqual([owner.status, owner.data.error]);
 
       // A channel that grew meets the same fill on its periodic re-check: it stays active and stays due.
       setChannel("C_SP3", ["U_ALICE", "UBOT", ...cold]);

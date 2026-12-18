@@ -27,7 +27,7 @@ import { useAuth } from "../../auth/AuthContext";
 import * as api from "../../lib/api";
 import { keys, reads } from "../../lib/queries";
 import { movePin, pinStateFor } from "../../lib/doc-pins";
-import { appsEmptyActions, boardIdOfPin, hootieAvailable, isTilePin, appsEmptyText, HOOTIE_APP_QUESTION, pinHref, pinKind, pinMenuLabels, PIN_WORDS, splitAppPins, TILE_KIND_LABEL } from "../../lib/app-pins";
+import { appsEmptyActions, appsInCensus, boardIdOfPin, hootieAvailable, isTilePin, appsEmptyText, HOOTIE_APP_QUESTION, pinHref, pinKind, pinMenuLabels, PIN_WORDS, splitAppPins, TILE_KIND_LABEL } from "../../lib/app-pins";
 import { hootieOpenEvent } from "../../lib/hootie-panel";
 import { Button } from "@/components/ui/button";
 import {
@@ -57,6 +57,7 @@ export function PinnedStrip({
 }) {
   const { docPinsEnabled, hootieEnabled, runnerKeyConfigured, isAdmin } = useAuth();
   const { data } = useQuery({ ...reads.docPins(nestId), enabled: docPinsEnabled });
+  const census = useQuery({ ...reads.census(nestId), enabled: docPinsEnabled });
   const qc = useQueryClient();
   const [dragging, setDragging] = useState<string | null>(null);
   // Optimistic order while a reorder is in flight, so the chip doesn't jump
@@ -73,7 +74,7 @@ export function PinnedStrip({
         .filter((p): p is api.DocPin => !!p)
     : rest.editorial;
   // No apps yet: the Apps row says how to build one (PO-1615).
-  const empty = appsEmptyActions({ docPinsEnabled, appCount: apps.length, canWrite: !!onNewApp, hootieEnabled: hootieAvailable({ hootieEnabled, runnerKeyConfigured, isAdmin }) });
+  const empty = appsEmptyActions({ docPinsEnabled, appCount: apps.length, canWrite: !!onNewApp, hootieEnabled: hootieAvailable({ hootieEnabled, runnerKeyConfigured, isAdmin }), appsInNest: appsInCensus(census.data?.census?.types) });
   if (editorial.length === 0 && personal.length === 0 && apps.length === 0 && !empty) return null;
 
   const unpin = async (nodeId: string, scope: api.DocPinScope) => {
@@ -162,6 +163,7 @@ export function PinnedStrip({
         <AppsEmptyLine
           onAskHootie={empty.askHootie ? () => window.dispatchEvent(hootieOpenEvent(HOOTIE_APP_QUESTION)) : undefined}
           onNewApp={empty.newApp ? onNewApp : undefined}
+          pinHint={empty.pinHint}
         />
       </div>
     )}
@@ -264,9 +266,10 @@ export function PinnedDocList({ rows }: { rows: PinnedDocRow[] }) {
  * The empty Apps row (PO-1615): one quiet line with its two actions as
  * text links. A missing callback leaves that action out of the sentence.
  */
-export function AppsEmptyLine({ onAskHootie, onNewApp }: { onAskHootie?: () => void; onNewApp?: () => void }) {
+export function AppsEmptyLine({ onAskHootie, onNewApp, pinHint }: { onAskHootie?: () => void; onNewApp?: () => void; pinHint?: boolean }) {
   const { hootieBrand } = useAuth();
   const words = appsEmptyText(hootieBrand.name);
+  if (pinHint) return <p className="text-sm text-muted-foreground" data-testid="apps-empty-pin-hint">{words.pinHint}</p>;
   const link = "font-medium text-foreground underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm";
   return (
     <p className="text-sm text-muted-foreground" data-testid="apps-empty-line">

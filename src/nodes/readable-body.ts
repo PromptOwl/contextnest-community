@@ -17,7 +17,8 @@ import { getApprovedVersion, getApprovedVersions, SYSTEM_AUTHOR_LIKE } from "../
 import { getDb } from "../db/client.js";
 import { reconstructApproved } from "../governance/approved-body.js";
 import { liveVersions } from "../governance/access-log.js";
-import { approvedOnlyForSurfaceEdit, surfaceEditsHiddenFor, hiddenSurfaceEdits, isHidden as isSurfaceHidden, anyHidden as anySurfaceHidden } from "../surfaces/draft-visibility.js";
+import { hiddenSurfaceEdits, isHidden as isSurfaceHidden, anyHidden as anySurfaceHidden } from "../surfaces/draft-visibility.js";
+import { approvedOnlyFor, approvedOnlyIdsFor, withheldDrafts } from "../governance/access-guard.js";
 
 /** The version resolveReadableBody serves each node at, for the activity log. */
 export async function readableVersions(
@@ -25,7 +26,15 @@ export async function readableVersions(
   userId: string,
   nodes: Array<{ id: string; frontmatter: { version?: unknown } }>,
 ): Promise<Record<string, number | null>> {
-  if (!(await isPublicReader(nestId, userId))) return liveVersions(nodes);
+  if (!(await isPublicReader(nestId, userId))) {
+    // po-1568: a view-only member is served the approved version of a withheld draft.
+    const withheld = await withheldDrafts(nestId, userId);
+    if (withheld.size === 0) return liveVersions(nodes);
+    const live: Record<string, number | null> = liveVersions(nodes);
+    const approved = await getApprovedVersions(nestId);
+    for (const n of nodes) if (withheld.has(n.id)) live[n.id] = approved.get(n.id) ?? null;
+    return live;
+  }
   const approved = await getApprovedVersions(nestId);
   return Object.fromEntries(nodes.map((n) => [n.id, approved.get(n.id) ?? null]));
 }
@@ -38,7 +47,7 @@ export async function resolveReadableBody(
 ): Promise<string> {
   // A pending Surfaces edit (chat-derived draft) is served approved-only to
   // callers below write, like a public reader (security round 2, M1d).
-  if (!(await isPublicReader(nestId, userId)) && !(await approvedOnlyForSurfaceEdit(nestId, nodeId, userId))) return workingBody;
+  if (!(await isPublicReader(nestId, userId)) && !(await approvedOnlyFor(nestId, nodeId, userId))) return workingBody;
   return approvedReadableBody(nestId, nodeId);
 }
 
@@ -133,7 +142,7 @@ const UNPUBLISHED = new Set(["draft", "pending_review", "rejected"]);
  * one helper graph, views and tables use, the same rule as get/search.
  */
 export async function swapSurfaceEditBodies<T extends { id: string; body?: string }>(nestId: string, userId: string, docs: T[]): Promise<T[]> {
-  const edits = await surfaceEditsHiddenFor(nestId, userId);
+  const edits = await approvedOnlyIdsFor(nestId, userId);
   if (!anySurfaceHidden(edits)) return docs;
   return Promise.all(docs.map(async (d) => (isSurfaceHidden(edits, d.id) ? { ...d, body: await approvedReadableBody(nestId, d.id) } : d)));
 }

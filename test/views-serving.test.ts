@@ -388,10 +388,11 @@ describe("AC-5: caps", () => {
 });
 
 describe("AC-7: approval gates the data, not the page", () => {
-  it("a draft-only view renders, and every frame entry is withheld", async () => {
-    const res = await get(page(draftViewId));
+  it("PO-1568 a draft-only view renders for its owner with every frame entry withheld; a viewer gets 404", async () => {
+    expect((await get(page(draftViewId))).status).toBe(404);
+    const res = await get(page(draftViewId), owner);
     expect(res.status).toBe(200);
-    const f = await get(frame(draftViewId, "h"));
+    const f = await get(frame(draftViewId, "h"), owner);
     expect(f.status).toBe(200);
     const { json } = nestData(await f.text());
     expect(json).toEqual({
@@ -421,8 +422,9 @@ describe("AC-7: approval gates the data, not the page", () => {
     }
   });
 
-  it("an approved view over an unapproved artifact withholds every entry", async () => {
-    const f = await get(frame(draftArtViewId, "h"));
+  it("PO-1568 an approved view over an unapproved artifact withholds every entry (owner; a viewer cannot open the artifact)", async () => {
+    expect((await get(frame(draftArtViewId, "h"))).status).toBe(404);
+    const f = await get(frame(draftArtViewId, "h"), owner);
     expect(f.status).toBe(200);
     const { json } = nestData(await f.text());
     expect(json).toEqual({ d: { ok: false, kind: "data", error: "withheld" } });

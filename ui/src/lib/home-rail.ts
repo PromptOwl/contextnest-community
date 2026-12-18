@@ -9,6 +9,7 @@
  * the length of a list the viewer was given, never a total from elsewhere.
  */
 import { statusWord } from "./lifecycle-status";
+import { displayNameFor } from "./person-name";
 import type { AssignedItem, HomeDecision } from "./api";
 
 /** One line each when a section has nothing (EX-22): no empty boxes. */
@@ -96,11 +97,11 @@ export function decisionRows(decisions: HomeDecision[] | undefined): DecisionRow
     nest_name: d.nest_name,
     node_id: d.document_id,
     title: d.title,
-    // By display name, the email only when they set none (follow-up 2026-12-05).
+    // By display name, the part before "@" when they set none (po-1882).
     sub:
       d.kind === "external_edit"
         ? `Made outside the app · ${d.nest_name}`
-        : `${KIND_WORD[d.kind]} · from ${d.by_name?.trim() || d.by || "someone"} · ${d.nest_name}`,
+        : `${KIND_WORD[d.kind]} · from ${d.by_name?.trim() || (d.by ? displayNameFor(d.by) : "someone")} · ${d.nest_name}`,
     at: d.at,
   }));
 }

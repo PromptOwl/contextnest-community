@@ -173,6 +173,31 @@ class ServerSettingsPage {
     return this.siteRow(name).getByRole('button', { name: 'Remove this community site' });
   }
 
+  // ── License tab (ui/src/pages/app/settings/LicensePanel.tsx) ────────────
+
+  /** The label cell of a License row ("Plan", "Seats", …), by its exact text. */
+  licenseTerm(label) {
+    return this.page.getByRole('term').filter({ hasText: new RegExp(`^\\s*${label}\\s*$`) });
+  }
+
+  /** The value cell beside a License row's label. */
+  licenseValue(label) {
+    return this.licenseTerm(label).locator('xpath=following-sibling::dd[1]');
+  }
+
+  /** The (i) beside a counted License row ("How seats are counted"). */
+  licenseHelp(label) {
+    return this.page.getByRole('button', { name: `How ${label.toLowerCase()} are counted`, exact: true });
+  }
+
+  /** Hover a counted row's (i) and return its tooltip. */
+  async openLicenseHelp(label) {
+    await this.licenseHelp(label).hover();
+    const tip = this.page.getByRole('tooltip');
+    await tip.waitFor({ state: 'visible' });
+    return tip;
+  }
+
   // ── Toasts ──────────────────────────────────────────────────────────────
 
   toast(text) {
