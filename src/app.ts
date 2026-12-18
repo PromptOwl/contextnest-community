@@ -396,6 +396,9 @@ const SYSTEM_DENIED_RESOURCES = new Set([
   "pins",
 ]);
 
+/** A live view's page or one of its block frames; group 1 is the nest id. */
+const VIEW_PAGE_PATH = /^\/nests\/([^/]+)\/nodes\/.+\/view\/(?:hosted|blocks\/[^/]+\/hosted)$/;
+
 // Unauth GETs in key mode: allow read-only access to a specific nest
 // (/nests/:id and its sub-routes) so public nests work without login.
 // The bare /nests list is excluded — anon callers must not discover the
@@ -411,10 +414,6 @@ function isPublicReadEligiblePath(method: string, path: string): boolean {
   // node-level resolve (/nests/:id/nodes/:nid/stewards) stays public so the
   // editor UI can still resolve a caller's per-node role.
   if (/^\/nests\/[^/]+\/stewards/.test(path)) return false;
-  // A live view's page and frames are for signed-in people only (Tracker 0
-  // EX-70): their frames read nest data as the viewer and may carry a write
-  // bridge, so an anonymous caller is asked to sign in, on any nest.
-  if (/\/view\/(hosted|blocks\/[^/]+\/hosted)$/.test(path)) return false;
   return !/\/(collaborators|visibility|settings|mcp)/.test(path);
 }
 
@@ -525,6 +524,16 @@ const flexAuthMiddleware = createMiddleware<AuthEnv>(async (c, next) => {
 
   if (isPublicReadEligiblePath(c.req.method, c.req.path)) {
     const anonId = await ensureAnonymousUser();
+    // A live view's page and frames, on a nest that isn't public, ask an
+    // anonymous caller to sign in (Tracker 0 EX-70) instead of the not-found
+    // the nest gate would give. A public nest's views stay open to everyone.
+    const viewNest = VIEW_PAGE_PATH.exec(c.req.path)?.[1];
+    if (viewNest && (await resolveNestAccess(viewNest, anonId)).visibility !== "public") {
+      return c.json(
+        { error: "Authentication required — sign in or provide an API key.", code: "missing_credentials" },
+        401,
+      );
+    }
     c.set("userId", anonId);
     c.set("nestScope", null);
     c.set("keyCapability", "write");
