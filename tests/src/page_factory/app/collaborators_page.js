@@ -48,6 +48,22 @@ class CollaboratorsPage {
     // The menu beside the nest's name in the page header (PO-1559).
     this.headerVisibility = page.getByTestId('nest-visibility-header');
     this.headerVisibilityOption = (tier) => page.getByTestId(`nest-visibility-option-${tier}`);
+    // The spinner the header control shows in place of its icon while a change saves.
+    this.headerVisibilitySpinner = this.headerVisibility.locator('.animate-spin');
+    // The same control in its compact form, in a document page's top bar. Its
+    // text label is hidden below the `sm` width; its aria-label always names
+    // the tier ("Nest visibility: Private").
+    this.compactVisibility = page.getByTestId('nest-visibility-compact');
+    // The spinner the compact control shows while a change saves (PO-1856 EX-3).
+    this.compactVisibilitySpinner = this.compactVisibility.locator('.animate-spin');
+    // Every menu in the page, open or still fading out after it closed.
+    this.anyMenu = page.locator('[role="menu"]');
+    // The visibility menu that is open now. A menu that is closing stays in the
+    // page while it fades out, with data-state="closed" and its options still
+    // counted as visible, so look for options inside this one (PO-1856).
+    this.openVisibilityMenu = page.locator('[role="menu"][data-state="open"]');
+    this.openVisibilityItems = this.openVisibilityMenu.getByRole('menuitem');
+    this.openVisibilityOption = (tier) => this.openVisibilityMenu.getByTestId(`nest-visibility-option-${tier}`);
 
     // ── API-only access ────────────────────────────────────────────────────
     this.headlessPanel = page.getByTestId('headless-access-panel');
@@ -237,6 +253,33 @@ class CollaboratorsPage {
     const options = (await this.page.getByRole('option').allInnerTexts()).map((o) => o.trim());
     await this.page.keyboard.press('Escape');
     return options;
+  }
+
+  /**
+   * Make a closing menu fade out for `ms` instead of about 150 ms. Test-only:
+   * it widens the window after a change in which the next click on the
+   * trigger lands, so a test clicks inside it on any machine. The style is
+   * lost on navigation; call it after each goto.
+   */
+  async slowMenuClose(ms) {
+    this._log(`Making a closing menu fade out for ${ms} ms`);
+    await this.page.addStyleTag({
+      content: `[data-radix-menu-content][data-state="closed"]{animation-duration:${ms}ms !important}`,
+    });
+  }
+
+  /**
+   * Click a control with the mouse at its centre, the way a person's click
+   * lands: no wait for it to be enabled, so a disabled control gets the same
+   * pointer events a person's click gives it (PO-1856 EX-3).
+   * `locator.click({ force: true })` is not the same click.
+   */
+  async clickAtCentre(locator) {
+    await locator.scrollIntoViewIfNeeded();
+    const box = await locator.boundingBox();
+    if (!box) throw new Error('The control to click is not on the page');
+    this._log(`Clicking at (${Math.round(box.x + box.width / 2)}, ${Math.round(box.y + box.height / 2)})`);
+    await this.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   }
 
   // ── API-only access ────────────────────────────────────────────────────────

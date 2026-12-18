@@ -7,6 +7,7 @@ import {
   visibilityMenuOptions,
   settleVisibilityChange,
   visibilityPickerOptions,
+  pressIsOnTrigger,
 } from "./visibility-confirm";
 
 // Who a tier reaches depends on what the server is. 'org' = every account on
@@ -192,5 +193,43 @@ describe("visibilityPickerOptions — tiers plus team sharing", () => {
   it("single-organization server: Organization stays and no team option is added", () => {
     const opts = visibilityPickerOptions("private", { sharedDeployment: false }, owners, { canShareWithTeam: true });
     expect(values(opts)).toEqual(["private", "org", "public"]);
+  });
+});
+
+// While a closed menu fades out, its layer is still in the page. A press on
+// the menu's own trigger reopens the menu, and that layer must not count the
+// same press as a press outside it and close the menu again (PO-1856).
+// Vitest runs here without a DOM, so the trigger is a stub with the one method
+// the check uses, and press targets are plain objects.
+describe("pressIsOnTrigger — a press on the menu's own trigger is not a press outside it (PO-1856)", () => {
+  const triggerNode = { name: "trigger" } as unknown as EventTarget;
+  const iconInside = { name: "chevron icon" } as unknown as EventTarget;
+  const labelInside = { name: "label text" } as unknown as EventTarget;
+  const elsewhere = { name: "page body" } as unknown as EventTarget;
+  const inside = new Set<unknown>([triggerNode, iconInside, labelInside]);
+  const trigger = { contains: (n: Node | null) => inside.has(n) };
+
+  it("the trigger itself", () => {
+    expect(pressIsOnTrigger(trigger, triggerNode)).toBe(true);
+  });
+
+  it("an icon or label inside it", () => {
+    expect(pressIsOnTrigger(trigger, iconInside)).toBe(true);
+    expect(pressIsOnTrigger(trigger, labelInside)).toBe(true);
+  });
+
+  it("anywhere else is outside", () => {
+    expect(pressIsOnTrigger(trigger, elsewhere)).toBe(false);
+  });
+
+  it("no trigger mounted yet", () => {
+    expect(pressIsOnTrigger(null, triggerNode)).toBe(false);
+  });
+
+  it("no target", () => {
+    // A trigger that claims to contain anything: the answer must still be
+    // false, because there is no target to be on it.
+    const greedy = { contains: () => true };
+    expect(pressIsOnTrigger(greedy, null)).toBe(false);
   });
 });
