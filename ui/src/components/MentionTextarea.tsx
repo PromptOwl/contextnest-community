@@ -23,7 +23,7 @@ import {
   type MentionMember,
 } from "./MarkdownEditor/picker-match";
 import { applyMentionPick, mentionHandle, mentionSegments, type MentionRef } from "../lib/comment-mentions";
-import { applyFormat, compactLists, mentionsToLinks, type CommentFormat } from "../lib/comment-format";
+import { applyFormat, continueList, compactLists, mentionsToLinks, type CommentFormat } from "../lib/comment-format";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Bold, Bot, Heading, List, ListOrdered } from "lucide-react";
@@ -304,6 +304,16 @@ export const MentionTextarea = forwardRef<
               // Dismiss the list without closing the dialog/panel around it.
               e.stopPropagation();
               setOpen(false);
+              return;
+            }
+          }
+          // Comment box only: Enter on a list line continues the list (po-1582).
+          if (formatting && !onEnterSend && e.key === "Enter" && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && !e.nativeEvent.isComposing) {
+            const el = e.currentTarget;
+            const next = continueList(value, el.selectionStart, el.selectionEnd);
+            if (next) {
+              e.preventDefault();
+              commit(next);
               return;
             }
           }
