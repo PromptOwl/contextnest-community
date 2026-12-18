@@ -37,6 +37,26 @@ export function clampAnchor(
   return { quote, before, after, ...(line !== undefined ? { line } : {}) };
 }
 
+/**
+ * The anchor for a quote an agent names (PO-1899): built like the web app's
+ * selection anchor, but the quote must occur exactly once in the text, so a
+ * pin never lands on the wrong copy. Returns an error string otherwise.
+ */
+export function anchorForQuote(text: string, rawQuote: string): AnnotationAnchor | string {
+  const quote = rawQuote.trim();
+  if (!quote) return "quote is empty — pass the exact text to pin the comment to.";
+  if (quote.length > MAX_QUOTE_CHARS) return `quote is too long — at most ${MAX_QUOTE_CHARS} characters.`;
+  const at = text.indexOf(quote);
+  if (at === -1) return "quote not found in the document — pass text copied exactly from it (within one paragraph, without markdown marks).";
+  if (text.indexOf(quote, at + 1) !== -1) return "quote occurs more than once in the document — pass a longer quote that occurs only once.";
+  return clampAnchor({
+    quote,
+    before: text.slice(Math.max(0, at - MAX_CONTEXT_CHARS), at),
+    after: text.slice(at + quote.length, at + quote.length + MAX_CONTEXT_CHARS),
+    line: text.slice(0, at).split("\n").length,
+  })!;
+}
+
 /** Collapse internal whitespace so a context window renders on one md line.
  *  Also neutralise `-->` so user text can't prematurely close the surrounding
  *  HTML comment in the derived node (which would corrupt the markdown / leak

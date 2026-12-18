@@ -93,6 +93,7 @@ import {
   setThreadStatus,
   syncAnnotationsNode,
 } from "../annotations/service.js";
+import { anchorForQuote } from "../annotations/projection.js";
 import {
   listUnsyncedFolders,
   syncUnsyncedFolder,
@@ -961,7 +962,7 @@ export const TOOL_DEFINITIONS = [
   {
     name: "context_comment",
     description:
-      "Leave a comment on a document, or post in a channel — the same threads the web UI shows. Omit `thread` to open a new one; pass a thread id to reply (the document or channel is then found from the thread, so `thread` and `body` are enough). Anyone who can read a document may comment on it. In a channel (when the server has channels on) pass `channel`: its name, `#name` or node id; people added to the nest may post there. `@name` in the body notifies that person, or wakes that agent. The result carries `thread_id`, `comment_id` and `mentions`: for each @name, whether it reached a person, is a known agent (and whether a wake-up was sent), or matched nobody. To show as an agent rather than as the person behind the key, pass `client: { agent: \"<your name>\" }`.",
+      "Leave a comment on a document, or post in a channel — the same threads the web UI shows. Omit `thread` to open a new one; pass a thread id to reply (the document or channel is then found from the thread, so `thread` and `body` are enough). Anyone who can read a document may comment on it. In a channel (when the server has channels on) pass `channel`: its name, `#name` or node id; people added to the nest may post there. `@name` in the body notifies that person, or wakes that agent. The result carries `thread_id`, `comment_id` and `mentions`: for each @name, whether it reached a person, is a known agent (and whether a wake-up was sent), or matched nobody. To pin a new thread on a passage of a document, pass `quote`: text copied exactly from the document that occurs in it only once (refused when it is missing or repeats). To show as an agent rather than as the person behind the key, pass `client: { agent: \"<your name>\" }`.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -973,6 +974,11 @@ export const TOOL_DEFINITIONS = [
           type: "string",
           description:
             "Thread id to reply to (from context_comments or context_channel_read). Omit to open a new thread.",
+        },
+        quote: {
+          type: "string",
+          description:
+            "A new thread on a document only: pin it to this exact text, which must occur once in the document. Plain text within one paragraph, without markdown marks.",
         },
       },
       required: ["body"],
@@ -1672,7 +1678,7 @@ export const TOOL_DEFINITIONS = [
     // Only advertised while EXPERIMENTAL_DOC_STREAM is on (streamToolEnabled).
     name: "context_stream",
     description:
-      "Read the document stream: recent versions, newest first — who changed what (the person, and the agent they wrote through), the change note, an excerpt, open comment count, and whether you may review it. Reply to a post with context_comment (its id), approve or reject one in review with context_approve / context_reject. Pass `since` (the newest `at` you have seen) to get only what is new.",
+      "Read the document stream: recent versions, newest first — who changed what (the person, and the agent they wrote through), the change note, an excerpt, open comment count, and whether you may review it. Reply to a post with context_comment (pass the post's id as `id`), approve or reject one in review with context_approve / context_reject. Pass `since` (the newest `at` you have seen) to get only what is new.",
     // Generated from the shared zod schema: no inline literal (lint:mcp-schemas).
     inputSchema: mcpInputSchema(StreamToolInput),
   },
@@ -4088,10 +4094,19 @@ async function runTool(
       // for the reason below: it would report the thread's state.
       // The stored attribution names an agent only when the caller declared
       // one; a bare key label is kept beside it (channels/message-meta.ts).
+      // A quote pins a NEW thread on a document passage (PO-1899).
+      let anchor = null;
+      if (args.quote !== undefined && args.quote !== null && args.quote !== "") {
+        if (threadId) return toolError("quote pins a new thread — leave out `thread`, or leave out `quote` to reply.", "VALIDATION_FAILED");
+        if (isChannelDoc(node) || isConversationDoc(node)) return toolError("quote works on a document, not in a channel or conversation.", "VALIDATION_FAILED");
+        const built = anchorForQuote(String(node.body ?? ""), String(args.quote));
+        if (typeof built === "string") return toolError(built, "VALIDATION_FAILED");
+        anchor = built;
+      }
       const written = messageClient(ctx.client, args.client, ctx.apiKeyLabel);
       const thread = threadId
         ? await addComment(nestId, node.id, threadId, userEmail, body, written)
-        : await createThread(nestId, node.id, { body, anchor: null }, userEmail, written);
+        : await createThread(nestId, node.id, { body, anchor }, userEmail, written);
       // The confirmation deliberately doesn't report the thread's comment
       // count: writing is admitted on a node whose threads the caller may not
       // be allowed to READ (the approval gate applies to context_comments, not
@@ -4114,7 +4129,7 @@ async function runTool(
       });
       const said = threadId
         ? `Replied on "${label}", in thread ${thread.id}.`
-        : `Commented on "${label}" — opened thread ${thread.id}. Reply to it by passing that id as \`thread\`.`;
+        : `Commented on "${label}"${anchor ? `, pinned to "${anchor.quote.slice(0, 60)}"` : ""} — opened thread ${thread.id}. Reply to it by passing that id as \`thread\`.`;
       const reached = mentionsLine(posted.mentions);
       const invite = inviteOfferLine(posted.invite);
       const { invite: offer, ...rest } = posted;
