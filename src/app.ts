@@ -3529,6 +3529,16 @@ export function createApp(): Hono<AuthEnv> {
         "A system key can't manage this nest's people, settings, publishing, keys or automation.",
       );
     }
+    // A hired agent's key (a service identity) may read these, never change
+    // them: a writer's invite right must not pass to the agent (PO-1692).
+    if (
+      c.get("principalKind") === "service" &&
+      c.req.method !== "GET" &&
+      c.req.method !== "HEAD" &&
+      SYSTEM_DENIED_RESOURCES.has(parts[1])
+    ) {
+      return deny(403, "An agent key can't change this nest's people, settings, publishing, keys or automation.");
+    }
 
     if (c.get("keyCapability") === "read") {
       const isPureRead =
