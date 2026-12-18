@@ -12,7 +12,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import {
-  boot, buildNest, loadPage, loadFrame, framePath, asSession, openApp, write, withGrant,
+  boot, buildNest, loadPage, loadFrame, framePath, asSession, openApp, write, withGrant, callTool, readOnlyKey,
   T1, T3, T4, D, A, VIA,
   type Ctx, type Nest, type User,
 } from "./fixture.js";
@@ -130,6 +130,22 @@ describe("via_view scope on annotation comments", () => {
     } catch {}
     return { status: res.status, data, text };
   }
+  /** Every object in the MCP result (structured content, or JSON text) whose id is `id`. */
+  const mcpComment = (r: { text: string; data: any }, id: string) => {
+    const found: any[] = [];
+    const walk = (v: any) => {
+      if (Array.isArray(v)) v.forEach(walk);
+      else if (v && typeof v === "object") {
+        if (v.id === id) found.push(v);
+        Object.values(v).forEach(walk);
+      }
+    };
+    walk(r.data);
+    try {
+      walk(JSON.parse(r.text));
+    } catch {}
+    return found[0];
+  };
   const commentIn = (data: any, id: string) =>
     (data?.threads ?? []).flatMap((t: any) => t.comments ?? []).find((c: any) => c.id === id);
 
@@ -140,6 +156,20 @@ describe("via_view scope on annotation comments", () => {
     const c = commentIn(r.data, commentId);
     expect(c, r.text).toBeTruthy();
     expect(c.client?.via_view).toBe(VIA);
+  });
+
+  it("via_view scope (fix-check walk 2): a nest member (reader rd) calling MCP context_comments on T1 with rd's key gets ed's app comment with client.via_view equal to the via header, as REST does (API.md)", async () => {
+    const { g, commentId } = await commented("private");
+    const key = await readOnlyKey(g, ctx.u.rd);
+    const r = await callTool(g, key, "context_comments", { id: T1 });
+    expect(r.isError, r.text).toBe(false);
+    const all = `${r.text} ${JSON.stringify(r.data ?? null)}`;
+    expect(all, "the comment is in the result").toContain("Repro on iOS 18");
+    // The result's shape is the tool's own: a structured comment (found by id) must carry
+    // client.via_view; a text-only result must show the via header in its text.
+    const c = mcpComment(r, commentId);
+    if (c) expect(c.client?.via_view, JSON.stringify(c)).toBe(VIA);
+    else expect(r.text, `via_view in the text result: ${r.text}`).toContain(VIA);
   });
 
   it("via_view scope: an anonymous reader of a public nest gets ed's app comment on T1 with no client key", async () => {
