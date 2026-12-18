@@ -131,26 +131,34 @@ const fieldDefOf = (d: FieldDefinition): TaskFieldDef => ({
   required: d.required,
 });
 
+/** What reading a nest's tasks needs, fetched once per read. */
+async function taskContext(nestId: string) {
+  const [rules, defs] = await Promise.all([nestTaskRules(nestId), listFieldDefinitions(nestId)]);
+  return { rules, defs, taskDefs: defs.filter((d) => appliesTo(d, TASK_NODE_TYPE)) };
+}
+type TaskContext = Awaited<ReturnType<typeof taskContext>>;
+
 /**
  * Task documents as TaskRows, keyed by id: the node response every other
  * surface reads (toNodeResponse, with computed fields), plus the stage and,
  * on a board, the column and the rank among what every principal can read.
+ * A public reader among `p` sees no person: the assignee and every user-type
+ * field are blanked (an org reader, like a member, still sees them).
  */
 async function taskRowsOf(
   nestId: string,
   docs: ContextNode[],
   p: Principal[],
+  ctx: TaskContext,
   board?: { cfg: BoardConfig; readable: Set<string> },
 ): Promise<Map<string, TaskRow>> {
   const out = new Map<string, TaskRow>();
   if (docs.length === 0) return out;
   const approvedOnly = p.some((x) => x.approvedOnly);
-  const [rules, defs, display] = await Promise.all([
-    nestTaskRules(nestId),
-    listFieldDefinitions(nestId),
-    approvedOnly ? null : getDisplayState(nestId),
-  ]);
-  const taskDefs = defs.filter((d) => appliesTo(d, TASK_NODE_TYPE));
+  const noPeople = p.some((x) => x.visibility === "public");
+  const { rules, defs, taskDefs } = ctx;
+  const display = approvedOnly ? null : await getDisplayState(nestId);
+  const fieldOf = (d: FieldDefinition, v: unknown) => (noPeople && d.type === "user" ? null : (v ?? null));
   const nodes = addComputedFields(docs.map(toNodeResponse), defs);
   const lk = board ? layoutKeyOf(board.cfg) : "";
   for (const n of nodes) {
@@ -174,13 +182,13 @@ async function taskRowsOf(
             rank: visibleRank(board.cfg.ranks?.[rankKey!] ?? [], n.id, board.readable),
           }
         : {}),
-      assignee: n.assignee ?? null,
+      assignee: noPeople ? null : (n.assignee ?? null),
       due: n.due ?? null,
       priority: n.priority ?? null,
       parent: n.parent ?? null,
       tags: n.tags,
       ticket: (ticketTag && ticketFromTag(ticketTag)) || null,
-      fields: Object.fromEntries(taskDefs.map((d) => [d.key, n.fields?.[d.key] ?? null])),
+      fields: Object.fromEntries(taskDefs.map((d) => [d.key, fieldOf(d, n.fields?.[d.key])])),
       version: n.version,
       updated_at: n.updated_at == null ? null : String(n.updated_at),
     });
@@ -235,7 +243,7 @@ export function createViewDeps(): ViewDeps {
     async selectNodes(nestId, selector, p) {
       const { matched } = await selectDocs(nestId, selector, p, false);
       const tasks = matched.filter((d) => d.frontmatter.type === TASK_NODE_TYPE);
-      const rows = tasks.length ? await taskRowsOf(nestId, tasks, p) : new Map<string, TaskRow>();
+      const rows = tasks.length ? await taskRowsOf(nestId, tasks, p, await taskContext(nestId)) : new Map<string, TaskRow>();
       return matched.map(
         (d): NodeSummary => ({
           id: d.id,
@@ -265,18 +273,15 @@ export function createViewDeps(): ViewDeps {
       }
       const { matched, seen } = await selectDocs(nestId, q.select, p, true);
       const tasks = matched.filter((d) => d.frontmatter.type === TASK_NODE_TYPE && (!q.ids || q.ids.includes(d.id)));
-      const byId = await taskRowsOf(nestId, tasks, p, cfg && { cfg, readable: seen });
+      const [ctx, people] = await Promise.all([taskContext(nestId), listNestPeople(nestId)]);
+      const { rules, taskDefs } = ctx;
+      const byId = await taskRowsOf(nestId, tasks, p, ctx, cfg && { cfg, readable: seen });
       const ordered = orderTaskRows([...byId.values()], cfg && { columns: resolvedColumns(cfg).order ?? [] });
       const limit = q.ids ? ordered.length : q.limit;
-      const [rules, defs, people] = await Promise.all([
-        nestTaskRules(nestId),
-        listFieldDefinitions(nestId),
-        listNestPeople(nestId),
-      ]);
       return {
         rows: ordered.slice(0, limit),
         truncated: ordered.length > limit,
-        field_defs: defs.filter((d) => appliesTo(d, TASK_NODE_TYPE)).map(fieldDefOf),
+        field_defs: taskDefs.map(fieldDefOf),
         priorities: effectivePriorities(rules).map((x) => ({ key: x.key, label: x.label })),
         stages: [...rules.stage_order],
         assignees: people.filter((x) => addedToNest(x) && !x.partial).map((x) => ({ email: x.email, name: x.name ?? x.email })),

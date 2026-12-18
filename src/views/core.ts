@@ -20,14 +20,14 @@
  *  - The JSON is escaped so it can never leave its <script> element.
  */
 import type { ViewMeta } from "@promptowl/contextnest-engine";
-import { VIEW_BLOCK_KINDS, VIEW_LIST_FIELDS, VIEW_LIST_TASK_FIELDS, VIEW_TASK_FIELDS } from "@promptowl/contextnest-engine";
+import { VIEW_BLOCK_KINDS, VIEW_LIST_FIELDS, VIEW_LIST_TASK_FIELDS, VIEW_TASK_BOARD_FIELDS, VIEW_TASK_FIELDS } from "@promptowl/contextnest-engine";
 import { bareTag, stageNamespaceOf, tagNamespace } from "../nodes/task-rules.js";
 
 /** What a task-bound data block may ask for per task: the engine's list, not a copy. */
 export { VIEW_TASK_FIELDS };
 export type TaskField = (typeof VIEW_TASK_FIELDS)[number];
 /** Task fields that only mean something on a board. */
-const BOARD_FIELDS: readonly string[] = ["columns", "rank_key", "rank"];
+const BOARD_FIELDS: readonly string[] = VIEW_TASK_BOARD_FIELDS;
 
 /** Caps (spec §2.3). Exported so tests and callers share one set of numbers. */
 export const CAPS = {
@@ -312,24 +312,18 @@ export function taskFieldsFor(fields: unknown, board: boolean): TaskField[] {
   return VIEW_TASK_FIELDS.filter((f) => f !== "body" && (board || !BOARD_FIELDS.includes(f)));
 }
 
-/** Whose rows a public reader is among: they get no assignee. */
-const hidesAssignee = (p: Principal[]) => p.some((x) => x.visibility === "public");
-
 /** A task's parent only when every principal can read it. */
 async function readableParents(deps: ViewDeps, nestId: string, rows: TaskRow[], p: Principal[]): Promise<Set<string>> {
   const parents = [...new Set(rows.map((r) => r.parent).filter((x): x is string => !!x))];
   return parents.length ? deps.visible(nestId, parents, p) : new Set();
 }
 
-/** Rows as every principal may see them: unreadable parents and, for a public reader, assignees blanked. */
+/** Rows as every principal may see them: a parent not all of them can read
+ *  is blanked. (People are blanked for a public reader where rows are made,
+ *  in the deps.) */
 async function shareableRows(deps: ViewDeps, nestId: string, rows: TaskRow[], p: Principal[]): Promise<TaskRow[]> {
   const parents = await readableParents(deps, nestId, rows, p);
-  const noAssignee = hidesAssignee(p);
-  return rows.map((r) => ({
-    ...r,
-    parent: r.parent && parents.has(r.parent) ? r.parent : null,
-    ...(noAssignee ? { assignee: null } : {}),
-  }));
+  return rows.map((r) => ({ ...r, parent: r.parent && parents.has(r.parent) ? r.parent : null }));
 }
 
 /** A task-bound data block, resolved for `p`. */
