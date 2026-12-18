@@ -2150,7 +2150,7 @@
   "tool context_comment": {
     "name": "context_comment",
     "title": "Add comment",
-    "description": "Leave a comment on a document, or post in a channel — the same threads the web UI shows. Omit `thread` to open a new one; pass a thread id to reply (the document or channel is then found from the thread, so `thread` and `body` are enough). Anyone who can read a document may comment on it. In a channel (when the server has channels on) pass `channel`: its name, `#name` or node id; people added to the nest may post there. `@name` in the body notifies that person, or wakes that agent. The result carries `thread_id`, `comment_id` and `mentions`: for each @name, whether it reached a person, is a known agent (and whether a wake-up was sent), or matched nobody. To show as an agent rather than as the person behind the key, pass `client: { agent: \"<your name>\" }`.",
+    "description": "Leave a comment on a document, or post in a channel — the same threads the web UI shows. Omit `thread` to open a new one; pass a thread id to reply (the document or channel is then found from the thread, so `thread` and `body` are enough). Anyone who can read a document may comment on it. In a channel (when the server has channels on) pass `channel`: its name, `#name` or node id; people added to the nest may post there. `@name` in the body notifies that person, or wakes that agent. The result carries `thread_id`, `comment_id` and `mentions`: for each @name, whether it reached a person, is a known agent (and whether a wake-up was sent), or matched nobody. To pin a new thread on a passage of a document, pass `quote`: text copied exactly from the document that occurs in it only once (refused when it is missing or repeats). To show as an agent rather than as the person behind the key, pass `client: { agent: \"<your name>\" }`.",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -2173,6 +2173,10 @@
         },
         "thread": {
           "description": "Thread id to reply to (from context_comments or context_channel_read). Omit to open a new thread.",
+          "type": "string"
+        },
+        "quote": {
+          "description": "A new thread on a document only: pin it to this exact text, which must occur once in the document. Plain text within one paragraph, without markdown marks.",
           "type": "string"
         },
         "client": {
@@ -3831,7 +3835,7 @@
   "tool context_metacognition_configure": {
     "name": "context_metacognition_configure",
     "title": "Save agent settings",
-    "description": "Save a metacognition agent's settings. One write: it turns an agent document into a metacognition agent, or replaces the stored settings of one that already is. Saving calls nothing outside the server, but the feeds and MCP servers saved here are what the agent's runs, schedules and hooks then reach. The document must be type agent, and the server runs its APPROVED text as the agent's instructions (an unapproved agent document is skipped at run time). ALWAYS call context_metacognition_preview first and show the user its summary; save only once they confirm. Fields (the same body as PUT /nests/:id/metacognition/:node): persona {name, avatar: an emoji or up to 4 letters, never a URL}; scope {read: folders it may read, [] = the whole nest; propose: folders it may suggest edits in, inside read — [] = no edits, comments only; [\"*\"] = anywhere it reads}; caps {max_steps, max_tokens, max_seconds, max_proposals, max_comments} (clamped to server limits); feeds [{name, url: public https}]; mcp_servers [{name, url, allowed_tools: [...], auth_env?: MCP_*, read_tools?: [...] (the allowed tools that only read: Home's Hootie runs these without asking, every other one waits on a Confirm), hootie_use?: admin|write|read (who besides owners/admins may use it from Home's Hootie: its read_tools only)}]; model (default: the nest's); notify {recipients: owner | reviewers | a member's email, channels: email | connectors, max_per_run} (default: nobody); enabled (default true). Unknown fields are ignored. The agent never publishes: every change it makes goes to a reviewer. Owner/admin only. dry_run is deprecated, use context_metacognition_preview. Example: {\"agent\":\"nodes/archivist\",\"persona\":{\"name\":\"Archivist\",\"avatar\":\"🦉\"},\"scope\":{\"read\":[\"gtm\",\"ops\"],\"propose\":[\"gtm\"]},\"caps\":{\"max_proposals\":5,\"max_comments\":5}}",
+    "description": "Save a metacognition agent's settings. One write: it turns an agent document into a metacognition agent, or replaces the stored settings of one that already is. Saving calls nothing outside the server, but the feeds and MCP servers saved here are what the agent's runs, schedules and hooks then reach. The document must be type agent, and the server runs its APPROVED text as the agent's instructions (an unapproved agent document is skipped at run time). ALWAYS call context_metacognition_preview first and show the user its summary; save only once they confirm. Fields (the same body as PUT /nests/:id/metacognition/:node): persona {name, avatar: an emoji or up to 4 letters, never a URL}; scope {read: folders it may read, [] = the whole nest; propose: folders it may suggest edits in, inside read — [] = no edits, comments only; [\"*\"] = anywhere it reads}; caps {max_steps, max_tokens, max_seconds, max_proposals, max_comments} (clamped to server limits); feeds [{name, url: public https}]; mcp_servers [{name, url, allowed_tools: [...], auth_env?: MCP_*, read_tools?: [...] (the allowed tools that only read: Home's Hootie runs these without asking, every other one waits on a Confirm), hootie_use?: admin|write|read (who besides owners/admins may use it from Home's Hootie: its read_tools only)}]; model (default: the nest's); notify {recipients: owner | reviewers | a member's email, channels: email | connectors, max_per_run} (default: nobody); enabled (default true). Unknown fields are ignored. The agent never publishes: every change it makes goes to a reviewer. Owner/admin only. To check a config without saving, use context_metacognition_preview. Example: {\"agent\":\"nodes/archivist\",\"persona\":{\"name\":\"Archivist\",\"avatar\":\"🦉\"},\"scope\":{\"read\":[\"gtm\",\"ops\"],\"propose\":[\"gtm\"]},\"caps\":{\"max_proposals\":5,\"max_comments\":5}}",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -3878,7 +3882,7 @@
           "description": "false keeps the settings but stops it running (default true). Sent alone to a saved agent, it pauses or resumes it and keeps every other setting."
         },
         "dry_run": {
-          "description": "Deprecated: use context_metacognition_preview. Kept for existing callers: true saves nothing and answers as preview does. Must be a JSON boolean."
+          "description": "Removed: use context_metacognition_preview. A call that sends dry_run is refused and saves nothing."
         },
         "client": {
           "description": "Caller metadata recorded with this call: `agent` (name of the calling agent), `session_id` (its session), plus any custom scalar keys. Writes that publish store it on the version-history entry; graph reads stamp it on their access traces. Not an identity claim and never used to authorize — describes the CALL, unlike `metadata`, which describes the document."
@@ -6296,7 +6300,7 @@
   "tool context_stream": {
     "name": "context_stream",
     "title": "Read the stream",
-    "description": "Read the document stream: recent versions, newest first — who changed what (the person, and the agent they wrote through), the change note, an excerpt, open comment count, and whether you may review it. Reply to a post with context_comment (its id), approve or reject one in review with context_approve / context_reject. Pass `since` (the newest `at` you have seen) to get only what is new.",
+    "description": "Read the document stream: recent versions, newest first — who changed what (the person, and the agent they wrote through), the change note, an excerpt, open comment count, and whether you may review it. Reply to a post with context_comment (pass the post's id as `id`), approve or reject one in review with context_approve / context_reject. Pass `since` (the newest `at` you have seen) to get only what is new.",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -6351,7 +6355,7 @@
   "tool context_stream (full key, server-level)": {
     "name": "context_stream",
     "title": "Read the stream",
-    "description": "Read the document stream: recent versions, newest first — who changed what (the person, and the agent they wrote through), the change note, an excerpt, open comment count, and whether you may review it. Reply to a post with context_comment (its id), approve or reject one in review with context_approve / context_reject. Pass `since` (the newest `at` you have seen) to get only what is new. On this server-level endpoint, omit `nest` to run it across ALL accessible nests (each hit names its nest).",
+    "description": "Read the document stream: recent versions, newest first — who changed what (the person, and the agent they wrote through), the change note, an excerpt, open comment count, and whether you may review it. Reply to a post with context_comment (pass the post's id as `id`), approve or reject one in review with context_approve / context_reject. Pass `since` (the newest `at` you have seen) to get only what is new. On this server-level endpoint, omit `nest` to run it across ALL accessible nests (each hit names its nest).",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -6410,7 +6414,7 @@
   "tool context_stream (read-only key, server-level)": {
     "name": "context_stream",
     "title": "Read the stream",
-    "description": "Read the document stream: recent versions, newest first — who changed what (the person, and the agent they wrote through), the change note, an excerpt, open comment count, and whether you may review it. Reply to a post with context_comment (its id), approve or reject one in review with context_approve / context_reject. Pass `since` (the newest `at` you have seen) to get only what is new. On this server-level endpoint, omit `nest` to run it across ALL accessible nests (each hit names its nest).",
+    "description": "Read the document stream: recent versions, newest first — who changed what (the person, and the agent they wrote through), the change note, an excerpt, open comment count, and whether you may review it. Reply to a post with context_comment (pass the post's id as `id`), approve or reject one in review with context_approve / context_reject. Pass `since` (the newest `at` you have seen) to get only what is new. On this server-level endpoint, omit `nest` to run it across ALL accessible nests (each hit names its nest).",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -7264,7 +7268,7 @@
   "tool context_surfaces_settings_update": {
     "name": "context_surfaces_settings_update",
     "title": "Update Surfaces settings",
-    "description": "Change Surfaces settings. Ranges: quiet_minutes 5–240, window_max_age_hours 1–12 and below buffer_ttl_hours, buffer_ttl_hours 1–24, min_meaningful_chars 1–50, propose_threshold 0.5–0.95. dm_capture (default false) turns DM capture on or off for connected workspaces; turning it off deletes every DM buffer and withdraws pending DM proposals. signin_alerts (default true) sends sealed-nest owners a Slack DM and email on new sign-ins and on sign-in or email configuration changes; turning it off notifies every sealed-nest owner. default_seed is the seed a DM private nest gets; seed_library_nests marks nests as seed libraries. Server admin only.",
+    "description": "Change Surfaces settings. Ranges: quiet_minutes 5–240, window_max_age_hours 1–12 and below buffer_ttl_hours, buffer_ttl_hours 1–24, min_meaningful_chars 1–50, propose_threshold 0.5–0.95. dm_capture (default false) turns DM capture on or off for connected workspaces; turning it off deletes every DM buffer and withdraws pending DM proposals. signin_alerts (default true) sends sealed-nest owners a Slack DM and email on new sign-ins and on sign-in or email configuration changes; turning it off notifies every sealed-nest owner. approvals_dm (default true) sends review requests to reviewers as Slack DMs with Approve, Request changes and Reject. default_seed is the seed a DM private nest gets; seed_library_nests marks nests as seed libraries. Server admin only.",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -7298,6 +7302,9 @@
         },
         "signin_alerts": {
           "description": "Sign-in alerts for sealed-nest owners on (true, the default) or off; turning off notifies every owner."
+        },
+        "approvals_dm": {
+          "description": "Review requests as Slack DMs to reviewers on (true, the default) or off. Each person can also turn theirs off on the Account page."
         },
         "conversation_daily_cards": {
           "description": "Most proposal cards a conversation gets a day, 1–20 (default 3).",
