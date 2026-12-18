@@ -2277,6 +2277,17 @@ Included: nodes whose **latest** version row is authored by the caller with stat
 
 Submitting one is the ordinary `POST /nests/:nestId/nodes/:nodeId/submit-review` — it then leaves this list and appears in `/me/work`.
 
+### GET `/me/agent-changes`
+
+The documents that agents changed in your name, across every nest you can still read, newest first (PO-1699). My Work → My agents shows this list. Two kinds of change are in it:
+
+- A version you wrote through an agent: your account is the author, and the write named an agent (`client.agent`, or the API key's label).
+- A version written by an agent you hired (`POST /nests/:id/hire` with `kind: "key"`), let go or not.
+
+A change made by another person's agent is never in your list. A document you can no longer read is left out, by the same access rule as `/me/stream`.
+
+Query: `agent` (a `client.agent` name, or a hired agent's address), `nest` (a nest id), `limit` (1–100, default 25), `offset`. The response is a `/me/stream` page (`items`, `total`, `limit`, `offset`, `has_more`) with `counts: null`. Documents only: chat conversations and channels are left out. Not behind `EXPERIMENTAL_DOC_STREAM`.
+
 ### GET `/me/stream` (experimental — `EXPERIMENTAL_DOC_STREAM`)
 
 > **Experimental.** Off by default; `404` unless `EXPERIMENTAL_DOC_STREAM` is on (env, or a superadmin's `experimental_doc_stream_enabled` in `PATCH /admin/settings`). The shape may change or the endpoint may be removed.

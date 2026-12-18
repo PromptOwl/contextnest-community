@@ -142,6 +142,10 @@ export interface StreamFilters {
   /** "agent": versions whose write named an agent (`client.agent`);
    *  "human": versions that named none (po-1214). */
   source?: "agent" | "human";
+  /** "In my name" (PO-1699): versions `email` wrote through an agent, plus
+   *  every version by the agent addresses given (the agents they hired).
+   *  `agent` narrows to one: a `client.agent` name or an agent's address. */
+  inMyName?: { email: string; agentAuthors: string[]; agent?: string };
 }
 
 const SUMMARY_CHARS = 200;
@@ -411,7 +415,7 @@ export async function getDocStream(params: {
   // `source` reads the write's attribution, which a public reader never sees
   // (no author, no client) — so, like the author facet, it runs over member
   // scopes only and is never an oracle for an agent's name.
-  const memberFacetFiltered = authors.length > 0 || tags.length > 0 || types.length > 0 || typesNot.length > 0 || !!f.source;
+  const memberFacetFiltered = authors.length > 0 || tags.length > 0 || types.length > 0 || typesNot.length > 0 || !!f.source || !!f.inMyName;
   const { where, params: whereParams } = visible(memberFacetFiltered ? memberScopes : scopes);
   if (f.nest?.length) {
     where.push(`v.nest_id IN (${f.nest.map(() => "?").join(",")})`);
@@ -430,6 +434,18 @@ export async function getDocStream(params: {
     // matching the (lowercased) chip it is counted under.
     where.push(`LOWER(v.author) IN (${authors.map(() => "?").join(",")})`);
     whereParams.push(...authors);
+  }
+  if (f.inMyName) {
+    const hired = f.inMyName.agentAuthors.map((a) => a.toLowerCase());
+    where.push(
+      `((LOWER(v.author) = ? AND ${AGENT_SQL})${hired.length ? ` OR LOWER(v.author) IN (${hired.map(() => "?").join(",")})` : ""})`,
+    );
+    whereParams.push(f.inMyName.email.toLowerCase(), ...hired);
+    if (f.inMyName.agent) {
+      const esc = (s: string) => s.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+      where.push(`(v.client_json LIKE ? ESCAPE '\\' OR LOWER(v.author) = ?)`);
+      whereParams.push(`%${esc(`"agent":${JSON.stringify(f.inMyName.agent)}`)}%`, f.inMyName.agent.toLowerCase());
+    }
   }
   if (f.source === "agent") where.push(AGENT_SQL);
   else if (f.source === "human") where.push(`(v.client_json IS NULL OR NOT ${AGENT_SQL})`);

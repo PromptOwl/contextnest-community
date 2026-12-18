@@ -22,6 +22,7 @@ import { BULK_REVIEW_LIMIT } from "../../../lib/constants";
 import { splitWorkItems, workItemKey } from "../../../lib/my-work-groups";
 import { toast } from "sonner";
 import { relTime, formatServerDate } from "../../../lib/dates";
+import { MyAgentChanges } from "../../../components/MyAgentChanges";
 import { Button } from "@/components/ui/button";
 import { APPROVE_BUTTON_CLASS, REJECT_BUTTON_CLASS } from "@/lib/review-actions-style";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -47,8 +48,8 @@ import { refreshAfterDecision } from "../../../lib/decision-refresh";
 import { markDoneTags, openTasks, type TaskStatusFilter } from "../../../lib/my-work-tasks";
 import { stageNamespace } from "../../../lib/task-details";
 
-type WorkTab = "reviews" | "tasks" | "mentions" | "notifications";
-const WORK_TABS: readonly WorkTab[] = ["reviews", "tasks", "mentions", "notifications"];
+type WorkTab = "reviews" | "tasks" | "mentions" | "notifications" | "agents";
+const WORK_TABS: readonly WorkTab[] = ["reviews", "tasks", "mentions", "notifications", "agents"];
 function isWorkTab(v: string | null | undefined): v is WorkTab {
   return !!v && (WORK_TABS as readonly string[]).includes(v);
 }
@@ -651,6 +652,7 @@ export default function MyWorkPage() {
     { key: "tasks", label: "Tasks", count: openTaskCount },
     { key: "mentions", label: "Mentions", count: mentionCount },
     { key: "notifications", label: "Notifications", count: work.notifications?.length ?? 0 },
+    { key: "agents", label: "My agents", count: 0 },
   ];
   const outsideEdits = outsideEditsByNest(railData?.decisions, inNest);
   const outsideTotal = outsideEdits.reduce((n, e) => n + e.count, 0);
@@ -1250,6 +1252,12 @@ export default function MyWorkPage() {
           ) : (
             <EmptyState compact title="No mentions waiting on you." hint="When someone @mentions you in a document or a channel, it shows up here." testId="my-work-tab-empty" />
           ))}
+          {tab === "agents" && (
+            <MyAgentChanges
+              nest={nestFilter === "all" ? undefined : nestFilter}
+              onOpen={(nestId, nestName, nodeId) => onOpenReview(nestId, nestName, nodeId)}
+            />
+          )}
           {tab === "notifications" && ((work.notifications?.length ?? 0) > 0 ? (
                 <div className="rounded-lg border border-amber-300/50 bg-amber-500/5">
                   <div className="px-4 py-2 flex items-center gap-2 text-sm font-medium">
