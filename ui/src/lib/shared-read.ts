@@ -21,7 +21,9 @@ export async function sharedRead<T>(key: string, read: () => Promise<T>, freshMs
   return locks.request(`cn-shared-read:${key}`, async () => {
     try {
       const hit = JSON.parse(store.getItem(`cn-shared-read:${key}`) ?? "null") as { at: number; data: T } | null;
-      if (hit && now() - hit.at < freshMs) return hit.data;
+      // A negative age (clock moved back, bad entry) is a miss, never fresh.
+      const age = hit ? now() - hit.at : -1;
+      if (hit && age >= 0 && age < freshMs) return hit.data;
     } catch {
       /* a bad entry is a miss */
     }

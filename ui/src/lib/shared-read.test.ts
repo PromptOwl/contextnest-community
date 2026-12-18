@@ -37,6 +37,16 @@ describe("PO-1806: tabs share the unread-count read", () => {
     expect(await sharedRead("k", read, 1_500, b.env)).toBe(2);
   });
 
+  it("an entry from the future (clock moved back) is a miss, not fresh for ever", async () => {
+    const b = browser();
+    let calls = 0;
+    const read = async () => ++calls;
+    b.advance(10_000);
+    expect(await sharedRead("k", read, 1_500, b.env)).toBe(1);
+    b.advance(-5_000);
+    expect(await sharedRead("k", read, 1_500, b.env)).toBe(2);
+  });
+
   it("a failed read stores nothing, so the next tab asks the server", async () => {
     const b = browser();
     await expect(sharedRead("k", async () => { throw new Error("429"); }, 1_500, b.env)).rejects.toThrow("429");

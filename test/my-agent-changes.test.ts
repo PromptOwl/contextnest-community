@@ -63,6 +63,8 @@ describe("PO-1699: My agents — documents agents changed in my name", () => {
 
   it("AC-4: picking an agent shows only its changes", async () => {
     expect((await changes(ed, "?agent=claude")).map((i) => i.title)).toEqual(["Claude in A"]);
+    // Any letter case, the same on SQLite and Postgres.
+    expect((await changes(ed, "?agent=Claude")).map((i) => i.title)).toEqual(["Claude in A"]);
   });
 
   it("a nest filter shows only that nest", async () => {
@@ -85,6 +87,20 @@ describe("PO-1699: My agents — documents agents changed in my name", () => {
     const row = (list.data.collaborators ?? list.data).find((c: any) => c.email === ed.email);
     expect((await jsonRequest(app, "DELETE", `/nests/${nestB}/collaborators/${row.id}`, undefined, owner.apiKey)).status).toBeLessThan(300);
     expect((await changes(ed)).map((i) => i.title)).not.toContain("Grok in B");
+  });
+
+  it("?nest= for a nest I cannot read lists nothing", async () => {
+    const own = (await jsonRequest(app, "POST", "/nests", { name: "Owner only" }, owner.apiKey)).data.nest.id;
+    await write(owner, own, "Owner secret", "grok");
+    expect(await changes(ed, `?nest=${own}`)).toEqual([]);
+  });
+
+  it("an agent key sees only changes in its own name, never the person's who hired it", async () => {
+    const h = await jsonRequest(app, "POST", `/nests/${nestA}/hire`, { kind: "key", handle: "peeker" }, ed.apiKey);
+    expect(h.status, JSON.stringify(h.data)).toBe(201);
+    const r = await jsonRequest(app, "GET", "/me/agent-changes", undefined, h.data.api_key);
+    expect(JSON.stringify(r.data)).not.toContain("Grok in A");
+    expect(JSON.stringify(r.data)).not.toContain("Scout found");
   });
 
   it("a bad limit or offset falls back to the default page", async () => {

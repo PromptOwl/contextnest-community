@@ -88,15 +88,18 @@ describe("PO-1692: a hired agent's key is scoped to the agent", () => {
       const line = text.split("\n").find((l) => l.startsWith("data: "));
       return JSON.parse(line ? line.slice(6) : text);
     };
-    for (const [name, args] of [
-      ["context_share_nest", { email: "y@sk.test", permission: "write", confirm_billing: true }],
-      ["context_grant", { id: "nodes/scout-note", email: "y@sk.test", role: "write", confirm_billing: true }],
-      ["context_assign_steward", { scope: "nest", email: "y@sk.test", role: "editor", confirm_billing: true }],
-      ["context_set_visibility", { visibility: "public" }],
+    // Each refusal is the fence's own message, not a bad-argument error.
+    for (const [name, args, refusal] of [
+      ["context_share_nest", { email: "y@sk.test", permission: "write", confirm_billing: true }, "An agent can't add people to a nest."],
+      ["context_grant", { target_type: "document", target: "nodes/scout-note", email: "y@sk.test", role: "write", confirm_billing: true }, "You don't have permission to share documents in this nest"],
+      ["context_assign_steward", { scope: "nest", email: "y@sk.test", role: "editor", confirm_billing: true }, "You don't have permission to manage stewards."],
     ] as const) {
       const out = await call(name, args as any);
-      expect(out.error || out.result?.isError, `${name}: ${JSON.stringify(out).slice(0, 200)}`).toBeTruthy();
+      expect(out.result?.isError, `${name}: ${JSON.stringify(out).slice(0, 200)}`).toBe(true);
+      expect(out.result.content[0].text).toContain(refusal);
     }
+    // Visibility is not even offered to the agent over MCP.
+    expect(JSON.stringify(await call("context_set_visibility", { visibility: "public" }))).toContain("not found");
     const people = await jsonRequest(app, "GET", `/nests/${nestA}/collaborators`, undefined, owner.apiKey);
     expect(JSON.stringify(people.data)).not.toContain("y@sk.test");
   });
@@ -106,6 +109,7 @@ describe("PO-1692: a hired agent's key is scoped to the agent", () => {
       ["POST", `/nests/${nestA}/stewards`, { scope_type: "nest", email: "y@sk.test", role: "editor" }],
       ["POST", `/nests/${nestA}/teams`, { team_id: "any" }],
       ["POST", "/teams", { name: "Scout team" }],
+      ["PATCH", `/nests/${nestA}/visibility`, { visibility: "public" }],
     ];
     for (const [method, path, body] of tries) {
       const r = await jsonRequest(app, method, path, body, scoutKey);
@@ -113,6 +117,16 @@ describe("PO-1692: a hired agent's key is scoped to the agent", () => {
     }
     const stewards = await jsonRequest(app, "GET", `/nests/${nestA}/stewards`, undefined, owner.apiKey);
     expect(JSON.stringify(stewards.data)).not.toContain("y@sk.test");
+  });
+
+  it("AC-6: the key can't approve an access request, which would raise a person's access", async () => {
+    const ask = await jsonRequest(app, "POST", `/nests/${nestA}/access-requests`, { target_type: "nest", target_id: nestA, level: "write" }, reader.apiKey);
+    expect(ask.status, JSON.stringify(ask.data)).toBeLessThan(300);
+    const r = await jsonRequest(app, "POST", `/nests/${nestA}/access-requests/${ask.data.request.id}/approve`, {}, scoutKey);
+    expect(r.status, JSON.stringify(r.data)).toBe(403);
+    const people = await jsonRequest(app, "GET", `/nests/${nestA}/collaborators`, undefined, owner.apiKey);
+    const row = (people.data.collaborators ?? people.data).find((p: any) => p.email === reader.email);
+    expect(row.permission).toBe("read");
   });
 
   it("the agent can still read the people list, which its tools use to name people", async () => {

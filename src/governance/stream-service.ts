@@ -443,8 +443,10 @@ export async function getDocStream(params: {
     whereParams.push(f.inMyName.email.toLowerCase(), ...hired);
     if (f.inMyName.agent) {
       const esc = (s: string) => s.replace(/[\\%_]/g, (ch) => `\\${ch}`);
-      where.push(`(v.client_json LIKE ? ESCAPE '\\' OR LOWER(v.author) = ?)`);
-      whereParams.push(`%${esc(`"agent":${JSON.stringify(f.inMyName.agent)}`)}%`, f.inMyName.agent.toLowerCase());
+      // LOWER on both sides: SQLite's LIKE ignores case and Postgres's does not.
+      const agent = f.inMyName.agent.toLowerCase();
+      where.push(`(LOWER(v.client_json) LIKE ? ESCAPE '\\' OR LOWER(v.author) = ?)`);
+      whereParams.push(`%${esc(`"agent":${JSON.stringify(agent)}`)}%`, agent);
     }
   }
   if (f.source === "agent") where.push(AGENT_SQL);
