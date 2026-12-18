@@ -62,3 +62,22 @@ describe("po-1813: rename to a title already in the folder", () => {
     expect(r.data.title_clash).toBeUndefined();
   });
 });
+
+describe("po-1814: create with an archived document's title", () => {
+  it("names the archived document and gives its id for Restore", async () => {
+    const old = await create("Test doc");
+    await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${old}/archive`, {}, owner.apiKey);
+    const r = await jsonRequest(app, "POST", `/nests/${nestId}/nodes`, { title: "Test doc", content: "# New\n\nbody" }, owner.apiKey);
+    expect(r.status).toBe(409);
+    expect(r.data).toMatchObject({ code: "archived_title", node_id: old });
+    expect(r.data.error).toBe('An archived document already uses the title "Test doc". Restore it, or pick another title.');
+  });
+
+  it("a live document's title still gets the plain message", async () => {
+    await create("Live doc");
+    const r = await jsonRequest(app, "POST", `/nests/${nestId}/nodes`, { title: "Live doc", content: "# x\n\ny" }, owner.apiKey);
+    expect(r.status).toBe(409);
+    expect(r.data.code).toBeUndefined();
+    expect(r.data.error).toMatch(/A document already exists at/);
+  });
+});

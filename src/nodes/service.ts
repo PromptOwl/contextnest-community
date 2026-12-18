@@ -41,6 +41,7 @@ import {
   LockedError,
   ValidationError,
   ConflictError,
+  CodedError,
   ForbiddenError,
   ReviewRequiredError,
   VaultBusyError,
@@ -2461,8 +2462,17 @@ async function createNodeOnce(
     // moveNode already refuses an occupied destination; create now agrees.
     let occupied = false;
     try {
-      await storage.readDocument(id);
+      const existing = await storage.readDocument(id);
       occupied = true;
+      // po-1814: an archived document is out of every list, so name it and offer the way back.
+      if (isArchived(existing)) {
+        throw new CodedError(
+          409,
+          `An archived document already uses the title "${existing.frontmatter.title ?? input.title}". Restore it, or pick another title.`,
+          "archived_title",
+          { node_id: id },
+        );
+      }
     } catch (err) {
       // Fail closed: only a missing document means the id is free. Any other
       // failure could be hiding a real one, so rethrow rather than overwrite.
