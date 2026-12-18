@@ -12,7 +12,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import {
-  boot, buildNest, loadPage, openApp, asSession, write, callTool, readWriteKey, APP_HTML,
+  boot, buildNest, loadPage, loadFrame, framePath, openApp, asSession, write, callTool, readWriteKey, APP_HTML,
   T1, A, V,
   type Ctx, type Nest, type User,
 } from "./fixture.js";
@@ -121,6 +121,30 @@ describe("W-B1b no silent hang without a bridge", () => {
   });
 });
 
+describe("W-B1c opening a task in a read-only app (fix-check walk)", () => {
+  it('W-B1c viewer o, the trust rule withholds the bridge (artifact author ed downgraded to read, as EX-76; kill switches off): a nest-open for T1 from the frame is honored as with the full bridge (EX-77): {type:"nest-open-result", ok:true, node:"nodes/tracker/fix-login"} and the top window goes to /nest/n1?doc=nodes%2Ftracker%2Ffix-login, with no read_only answer for it', async () => {
+    const f = await buildNest(ctx);
+    ok(await f.rest(ctx.u.o, "PATCH", `/collaborators/${f.collab[ctx.u.ed.email]}`, { permission: "read" }), "downgrade ed");
+    const page = await loadPage(f, asSession(ctx.u.o));
+    expect(page.status).toBe(200);
+    expect(page.config, "no bridge for this viewer (EX-76)").toBeNull();
+    const frame = await loadFrame(f, asSession(ctx.u.o), page.frameSrc("h") ?? framePath(f));
+    expect(frame.status).toBe(200);
+    const run = runPageScripts(page.body);
+    run.post({ type: "nest-open", token: frame.token, id: "open-1", node: T1 });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(run.results.at(-1), `a result arrives (page has ${run.scriptCount} inline script(s)): ${JSON.stringify(run.results)}`).toMatchObject({
+      type: "nest-open-result",
+      ok: true,
+      node: T1,
+    });
+    expect(run.results.some((r) => r?.error === "read_only" || r?.type === "nest-write-result"), "no read_only answer for an open").toBe(false);
+    expect(run.navigations).toHaveLength(1);
+    expect(run.navigations[0]).toContain(`/nest/${f.nestId}?doc=nodes%2Ftracker%2Ffix-login`);
+    expect(run.navigations[0].startsWith("replace:")).toBe(false);
+  });
+});
+
 describe("W-B2 a comment made through the app is visible", () => {
   it('W-B2 editor ed\'s frame posts {op:"comment", task:T1, body:"Repro on iOS 18"} (ok:true, 201) → it appears in the task page\'s comment list (GET …/fix-login/annotations) and in MCP context_comments for T1', async () => {
     const f = await buildNest(ctx);
@@ -156,14 +180,26 @@ function runPageScripts(html: string) {
   const frameWin: any = { postMessage: (m: any) => posted.push(m) };
   const iframe = { contentWindow: frameWin, getAttribute: (n: string) => (n === "data-cn-block" ? "h" : null), dataset: { cnBlock: "h" } };
   const handlers: ((ev: any) => void)[] = [];
-  const location = { assign: () => {}, href: "http://localhost/", origin: "http://localhost" };
+  const navigations: string[] = [];
+  const location = {
+    assign: (u: string) => navigations.push(String(u)),
+    replace: (u: string) => navigations.push(`replace:${u}`),
+    set href(u: string) {
+      navigations.push(String(u));
+    },
+    get href() {
+      return "http://localhost/";
+    },
+    origin: "http://localhost",
+  };
   const top: any = { location, postMessage: () => {} };
   top.top = top;
   const navigator = { userActivation: { isActive: true, hasBeenActive: true } };
   const window: any = { addEventListener: (t: string, fn: any) => t === "message" && handlers.push(fn), navigator, top, parent: top, location };
-  const config = /<script type="application\/json" id="cn-write-config">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? null;
+  // Every JSON data script the page carries, by id (cn-write-config, when present, among them).
+  const json = new Map([...html.matchAll(/<script type="application\/json" id="([^"]+)">([\s\S]*?)<\/script>/g)].map((m) => [m[1], m[2]]));
   const document = {
-    getElementById: (id: string) => (id === "cn-write-config" && config ? { textContent: config } : null),
+    getElementById: (id: string) => (json.has(id) ? { textContent: json.get(id) } : null),
     querySelectorAll: (sel: string) => (sel.includes("iframe") ? [iframe] : []),
     querySelector: (sel: string) => (sel.includes("iframe") ? iframe : null),
     addEventListener: () => {},
@@ -177,6 +213,7 @@ function runPageScripts(html: string) {
   return {
     scriptCount: scripts.length,
     results: posted,
+    navigations,
     post: (data: any) => handlers.forEach((h) => h({ data, source: frameWin, origin: "null" })),
   };
 }
