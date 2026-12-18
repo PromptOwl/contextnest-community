@@ -1983,6 +1983,9 @@ export async function getNest(nestId: string) {
     /** Team chat (C2, PO-1197): the switch is on, the nest's own setting is
      *  on, and the caller is a member. The whole chat UI gates on this. */
     chat?: boolean;
+    /** A one-on-one's shared nest (PO-1556): its readers are the
+     *  conversation's two people, not collaborators (po-1774). */
+    one_on_one?: { stopped: boolean; people: Array<{ email: string; name: string | null }> };
   }>(`/nests/${nestId}`);
 }
 

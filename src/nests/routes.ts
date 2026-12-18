@@ -92,7 +92,7 @@ import { attributeRequest } from "../shared/client-metadata.js";
 import { parseStoredBranding } from "../shared/branding.js";
 import { credentialMayContribute } from "../governance/org-contribution.js";
 import { nestChatEnabled } from "../chat/settings.js";
-import { channelOfNests } from "../chat/chat-nests.js";
+import { channelOfNests, oneOnOneOf } from "../chat/chat-nests.js";
 
 /**
  * Effective permission for a nest, honoring open-mode + anon-owned nests.
@@ -682,9 +682,12 @@ nestRoutes.get("/:nestId", async (c) => {
   // Hootie's system nest (rollup 6 W-6/W-7/W-9): no sharing, no chat, and the
   // way back is Settings → Hootie; the app hides the controls that don't apply.
   const system = await (await import("./system-nest-guard.js")).isSystemNest(nestId);
+  // A one-on-one's shared nest: its readers are the conversation's two people (po-1774).
+  const oneOnOne = await oneOnOneOf(nestId);
   return c.json({
     nest: shown,
     ...(system ? { system: true } : {}),
+    ...(oneOnOne ? { one_on_one: oneOnOne } : {}),
     permission,
     roles: grant_only ? ["viewer"] : roles,
     myStewards,
