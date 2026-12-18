@@ -261,7 +261,7 @@ async function loadServedView(c: any, tail: string): Promise<Gate> {
 async function writeFramesFor(
   s: Served,
   blocks: ResolvedBlock[],
-): Promise<{ frames: WriteFrames; artifactVersions: Record<string, number> }> {
+): Promise<{ frames: WriteFrames; artifactVersions: Record<string, number>; readOnly?: boolean }> {
   const none = { frames: {}, artifactVersions: {} };
   if (!s.layout.meta || !s.viewApproved || s.served == null || s.viewer.approvedOnly || s.viaApiKey) return none;
   const killSwitch = viewDataKillSwitch() || viewWritesKillSwitch();
@@ -277,6 +277,9 @@ async function writeFramesFor(
   const artifactVersions: Record<string, number> = {};
   const deps = { ...createViewDeps(), summarize: undefined };
   let viewAuthors: string[] | null | undefined;
+  // A frame the trust rule (not a kill switch) refused: its page answers
+  // that frame's writes with read_only instead of leaving them unanswered.
+  let refused = false;
   for (const b of wanted) {
     if (!b.ok || b.kind !== "html") continue;
     const writeTo = declared.get(b.id) ?? [];
@@ -294,7 +297,10 @@ async function writeFramesFor(
       authors,
       authorsIncomplete,
     });
-    if (!trust.ok || artVersion == null) continue;
+    if (!trust.ok || artVersion == null) {
+      refused = true;
+      continue;
+    }
     const data = decideDataTrust({
       stewardship: false,
       viewApproved: true,
@@ -303,7 +309,10 @@ async function writeFramesFor(
       authors,
       killSwitch: false,
     });
-    if (!data.ok) continue;
+    if (!data.ok) {
+      refused = true;
+      continue;
+    }
     const scoped = await resolveBlocks(meta, s.nestId, data.principals, deps, [...new Set([...writeTo, ...b.dataFrom])]);
     const targets = writeTargets(writeTo, scoped, {
       nestId: s.nestId,
@@ -319,7 +328,7 @@ async function writeFramesFor(
     };
     artifactVersions[b.id] = artVersion;
   }
-  return { frames, artifactVersions };
+  return { frames, artifactVersions, readOnly: refused && Object.keys(frames).length === 0 };
 }
 
 function viewerHeaders(c: any, served: number | null) {
@@ -336,8 +345,9 @@ viewRoutes.get("/:nodeId{.+}/view/hosted", async (c, next) => {
   const deps = createViewDeps();
   const blocks = s.layout.meta ? await resolveBlocks(s.layout.meta, s.nestId, [s.viewer], deps) : [];
   const q = s.pinned !== undefined ? `?v=${s.pinned}` : "";
-  const { frames: writeFrames, artifactVersions } = await writeFramesFor(s, blocks);
+  const { frames: writeFrames, artifactVersions, readOnly } = await writeFramesFor(s, blocks);
   const writes = Object.keys(writeFrames).length > 0;
+  const bridge = writes ? { configJson: writeConfigJson(writeFrames) } : readOnly ? {} : undefined;
   // A write frame's URL carries its token and the artifact version the trust
   // check passed for; the frame echoes the token only when it serves exactly
   // that approved version.
@@ -356,7 +366,7 @@ viewRoutes.get("/:nodeId{.+}/view/hosted", async (c, next) => {
           title: s.layout.title,
           blocks,
           frameUrl,
-          ...(writes ? { writeConfigJson: writeConfigJson(writeFrames) } : {}),
+          bridge,
         })
       : null;
   // The resolver scans the whole nest; build it only when something will link.
@@ -371,9 +381,9 @@ viewRoutes.get("/:nodeId{.+}/view/hosted", async (c, next) => {
     frameUrl,
     truncated: !!s.layout.meta && s.layout.meta.blocks.length > CAPS.MAX_BLOCKS,
     invalidLayout: !s.layout.meta,
-    ...(writes ? { writeConfigJson: writeConfigJson(writeFrames) } : {}),
+    bridge,
   });
-  c.header("Content-Security-Policy", writes ? withWriteBridge(VIEW_PAGE_CSP) : VIEW_PAGE_CSP);
+  c.header("Content-Security-Policy", bridge ? withWriteBridge(VIEW_PAGE_CSP, writes) : VIEW_PAGE_CSP);
   c.header("X-Content-Type-Options", "nosniff");
   c.header("Referrer-Policy", "no-referrer");
   viewerHeaders(c, s.served);

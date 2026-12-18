@@ -42,7 +42,9 @@ type Kind = "create" | "update" | "comment" | "rank";
 /** Which view write a request is, from its method and path under the nest. */
 function kindOf(method: string, rest: string): { kind: Kind; id?: string } | null {
   if (method === "POST" && rest === "/nodes") return { kind: "create" };
-  let m = /^\/nodes\/(.+)\/comments$/.exec(rest);
+  // A comment through an app opens a thread (…/annotations), where the task
+  // page and MCP read comments; the flat …/comments store is the REST one.
+  let m = /^\/nodes\/(.+)\/(?:annotations|comments)$/.exec(rest);
   if (method === "POST" && m) return { kind: "comment", id: m[1] };
   m = /^\/boards\/([^/]+)\/rank$/.exec(rest);
   if (method === "POST" && m) return { kind: "rank", id: m[1] };

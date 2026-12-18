@@ -224,8 +224,12 @@ describe("trust: only reviewed layouts and code written by writers", () => {
     expect(down.status, JSON.stringify(down.data)).toBe(200);
     try {
       const res = await page(vByAuthor);
-      expect(res.headers.get("content-security-policy")).toContain("script-src 'none'");
-      expect(await res.text()).not.toContain("cn-write-config");
+      // The trust rule (not a kill switch) withheld the bridge: the page keeps
+      // only the read_only answerer — no write config, no network.
+      const csp = res.headers.get("content-security-policy") ?? "";
+      expect(csp).toContain("script-src 'sha256-");
+      expect(csp).not.toContain("connect-src");
+      expect(await res.text()).not.toContain('id="cn-write-config"');
     } finally {
       await jsonRequest(app, "PATCH", `/nests/${nestId}/collaborators/${authorCollabId}`, { permission: "admin" }, owner.apiKey);
     }

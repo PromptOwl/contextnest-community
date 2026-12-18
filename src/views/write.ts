@@ -287,12 +287,19 @@ export function writeConfigJson(frames: WriteFrames): string {
  *  - nest-open sends the top window to the app's page for one of the rows,
  *    or this page's own window when top is another origin.
  */
+/** What an app is told when its page carries no write config. No names. */
+export const READ_ONLY_MESSAGE =
+  "This app can't save changes right now. Its view or its page needs to be reviewed again by someone who can edit this nest. You can still read what it shows.";
+
 export const WRITE_BRIDGE_JS = [
   "(function(){",
   '"use strict";',
-  'var el=document.getElementById("cn-write-config");if(!el)return;',
-  "var cfg;try{cfg=JSON.parse(el.textContent||\"\");}catch(e){return;}",
-  "if(!cfg||typeof cfg!==\"object\"||!cfg.frames||!cfg.caps)return;",
+  // No config: the trust rule refused this page's frames, and every write or
+  // open gets read_only at once (below) instead of no answer at all.
+  'var el=document.getElementById("cn-write-config");var cfg=null;',
+  "if(el){try{cfg=JSON.parse(el.textContent||\"\");}catch(e){return;}",
+  "if(!cfg||typeof cfg!==\"object\"||!cfg.frames||!cfg.caps)return;}",
+  `var RO=${JSON.stringify(READ_ONLY_MESSAGE)};`,
   "var own=Object.prototype.hasOwnProperty;var state={};var times=[];",
   "function frameOf(src){var l=document.querySelectorAll(\"iframe[data-cn-block]\");for(var i=0;i<l.length;i++){if(l[i].contentWindow===src)return l[i];}return null;}",
   "function send(win,out){try{win.postMessage(out,\"*\");}catch(e){}}",
@@ -312,7 +319,7 @@ export const WRITE_BRIDGE_JS = [
   "var bv=(typeof m.base_version===\"number\"&&m.base_version>=0&&m.base_version%1===0)?m.base_version:null;",
   "if(k!==\"create\"&&k!==\"update\"&&k!==\"move\"&&k!==\"comment\")return BAD;",
   "if(k!==\"create\"&&!has(t.ids,op.task))return NW;",
-  "if(k===\"comment\"){if(typeof op.body!==\"string\"||!op.body.trim())return BAD;return{op:k,method:\"POST\",url:t.nodes+enc(op.task)+\"/comments\",body:{body:op.body}};}",
+  "if(k===\"comment\"){if(typeof op.body!==\"string\"||!op.body.trim())return BAD;return{op:k,method:\"POST\",url:t.nodes+enc(op.task)+\"/annotations\",body:{body:op.body}};}",
   "if(k!==\"create\"&&bv===null)return BAD;",
   "if(k===\"move\"){var hs=own.call(op,\"stage\"),hr=own.call(op,\"rank\");if(hs===hr)return BAD;",
   "if(hs){if(typeof op.stage!==\"string\"||!op.stage)return BAD;return{op:k,method:\"PATCH\",url:t.nodes+enc(op.task),body:{stage:op.stage,base_version:bv,submit_review:true}};}",
@@ -345,6 +352,7 @@ export const WRITE_BRIDGE_JS = [
   "if(!ev.source||ev.origin!==\"null\")return;",
   "var f=frameOf(ev.source);if(!f)return;",
   "var src=ev.source;var hid=f.getAttribute(\"data-cn-block\");",
+  "if(!cfg){var ro={ok:false,error:\"read_only\",message:RO};if(typeof m.id===\"string\"&&m.id.length<=64)ro.id=m.id;ro.type=m.type===\"nest-open\"?\"nest-open-result\":\"nest-write-result\";return send(src,ro);}",
   "var fr=(hid!==null&&own.call(cfg.frames,hid))?cfg.frames[hid]:null;",
   "if(m.type===\"nest-open\")return openNode(m,src,fr);",
   "var id=(typeof m.id===\"string\"&&m.id.length<=64)?m.id:undefined;",
@@ -376,11 +384,11 @@ export const WRITE_BRIDGE_JS = [
   ".then(function(res){st.busy=false;var ok=res.s>=200&&res.s<300;var j=isObj(res.j)?res.j:null;var out={ok:ok,block:blk,status:res.s};",
   "if(task){out.op=req.op;var tid=named;if(req.op===\"create\"&&j&&isObj(j.node)&&typeof j.node.id===\"string\")tid=j.node.id;if(tid!==undefined)out.task=tid;",
   "if(ok){pick(j,out,[\"state\",\"version\",\"review_id\",\"row\"]);if(out.version===undefined&&j&&isObj(j.node)&&typeof j.node.version===\"number\")out.version=j.node.version;if(out.state===undefined&&j&&isObj(j.node)&&typeof j.node.status===\"string\")out.state=j.node.status===\"published\"?\"published\":\"draft\";",
-  "if(j&&isObj(j.comment)&&typeof j.comment.id===\"string\")out.comment_id=j.comment.id;",
+  "if(j&&typeof j.comment_id===\"string\")out.comment_id=j.comment_id;",
   "if(req.op===\"create\"&&typeof tid===\"string\"&&!has(task.ids,tid)){task.ids.push(tid);if(isObj(fr.open)&&Array.isArray(fr.open.ids)&&!has(fr.open.ids,tid))fr.open.ids.push(tid);}",
   "if(typeof tid===\"string\"&&isObj(out.row)&&typeof out.row.rank_key===\"string\"&&typeof task.rank===\"string\"){if(!isObj(task.rank_keys))task.rank_keys={};task.rank_keys[tid]=out.row.rank_key;}}}",
   "else if(ok){pick(j,out,[\"state\",\"version\",\"review_id\",\"applied\",\"unchanged\"]);}",
-  "if(!ok){out.error=(j&&typeof j.error===\"string\")?j.error:\"write_failed\";if(j&&typeof j.current_version===\"number\")out.current_version=j.current_version;if(j&&typeof j.reason===\"string\")out.reason=j.reason;}",
+  "if(!ok){out.error=(j&&typeof j.error===\"string\")?j.error:\"write_failed\";if(j&&typeof j.current_version===\"number\")out.current_version=j.current_version;if(j&&typeof j.reason===\"string\")out.reason=j.reason;if(j&&typeof j.message===\"string\")out.message=j.message;else if(req.op===\"create\"&&(!req.body.title||!req.body.content))out.message=\"A new task needs set.title and set.body.\";}",
   "reply(src,id,out);},function(){st.busy=false;reply(src,id,{ok:false,block:blk,error:\"network_error\"});});",
   "});",
   "})();",
@@ -397,9 +405,10 @@ export function writeBridgeCspHash(): string {
  *  bridge's hash, and `connect-src 'self'` lets it reach the write routes.
  *  Everything else in the page policy is kept; `frame-ancestors` comes from
  *  the global guard (app.ts): 'self' plus the deployment's FRAME_ANCESTORS. */
-export function withWriteBridge(pageCsp: string): string {
+export function withWriteBridge(pageCsp: string, connect = true): string {
   const parts = pageCsp.split("; ").map((d) => (d.startsWith("script-src ") ? `script-src ${writeBridgeCspHash()}` : d));
   const at = parts.findIndex((d) => d.startsWith("frame-src "));
-  parts.splice(at >= 0 ? at + 1 : parts.length, 0, "connect-src 'self'");
+  // A page that only answers read_only never fetches.
+  if (connect) parts.splice(at >= 0 ? at + 1 : parts.length, 0, "connect-src 'self'");
   return parts.join("; ");
 }

@@ -234,12 +234,12 @@ export function renderViewPage(r: {
    *  <script> element, see write.ts). When set, frames carry their block id
    *  and the page ends with the config and the bridge; the route must serve
    *  it under withWriteBridge(VIEW_PAGE_CSP). Unset, the page is unchanged. */
-  writeConfigJson?: string;
+  bridge?: Bridge;
 }): string {
   const parts = [`<h1>${esc(r.title)}</h1>`];
   if (r.intro.trim()) parts.push(`<div class="cn-intro">${renderMd(r.intro, r.resolveLink)}</div>`);
   if (r.invalidLayout) parts.push(placeholder("This view's layout could not be read."));
-  const writes = r.writeConfigJson !== undefined;
+  const writes = r.bridge !== undefined;
   const feeds = feedBlockIds(r.blocks);
   const sources: string[] = [];
   for (const b of r.blocks) {
@@ -258,10 +258,7 @@ export function renderViewPage(r: {
   }
   // A page that embeds an html block (a dashboard) gets the full width.
   const wide = r.blocks.some((b) => b.kind === "html" && b.ok);
-  const tail = writes
-    ? `<script type="application/json" id="cn-write-config">${r.writeConfigJson}</script><script>${WRITE_BRIDGE_JS}</script>`
-    : "";
-  return shell(r.title, parts.join(""), wide, tail);
+  return shell(r.title, parts.join(""), wide, bridgeTail(r.bridge));
 }
 
 /** The `/p` rendering of a published view: its own intro, and one neutral
@@ -293,18 +290,27 @@ const APP_CSS = `
  * full page's; with write-back the bridge and its config ride along as there.
  * Returns null when the view has no app, so the route serves the full page.
  */
+/** The write bridge a page carries: with its config, it writes; without one
+ *  (the trust rule refused every frame), the same script answers each write
+ *  with read_only, so an app never waits on a reply that cannot come. */
+export type Bridge = { configJson?: string };
+
+function bridgeTail(bridge: Bridge | undefined): string {
+  if (!bridge) return "";
+  const config =
+    bridge.configJson !== undefined ? `<script type="application/json" id="cn-write-config">${bridge.configJson}</script>` : "";
+  return `${config}<script>${WRITE_BRIDGE_JS}</script>`;
+}
+
 export function renderViewAppPage(r: {
   title: string;
   blocks: ResolvedBlock[];
   frameUrl: (blockId: string) => string;
-  writeConfigJson?: string;
+  bridge?: Bridge;
 }): string | null {
   const b = appBlock(r.blocks);
   if (!b) return null;
-  const writes = r.writeConfigJson !== undefined;
-  const tail = writes
-    ? `<script type="application/json" id="cn-write-config">${r.writeConfigJson}</script><script>${WRITE_BRIDGE_JS}</script>`
-    : "";
+  const tail = bridgeTail(r.bridge);
   return (
     `<!doctype html><html><head><meta charset="utf-8">` +
     `<meta name="viewport" content="width=device-width, initial-scale=1">` +
