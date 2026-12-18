@@ -376,8 +376,9 @@ export function ReviewPane({
                 )}
                 {mode === "idle" && onSkip && (
                   <Button
-                    variant="ghost"
-                    size="sm"
+                    // po-1795: bordered like Edit draft beside it in the panel.
+                    variant={workspace ? "outline" : "ghost"}
+                    size={workspace ? "default" : "sm"}
                     disabled={processing}
                     onClick={onSkip}
                     data-testid="review-pane-skip"
@@ -413,9 +414,10 @@ export function ReviewPane({
               </div>
               {onReject && mode !== "approve" && mode !== "changes" && (
                 <Button
-                  variant="ghost"
-                  size="sm"
-                  className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                  // po-1795: a bordered button like the others, red as the destructive one.
+                  variant="outline"
+                  size={workspace ? "default" : "sm"}
+                  className="border-destructive/50 text-destructive hover:bg-destructive/10 hover:text-destructive"
                   disabled={processing}
                   onClick={() => (mode === "reject" ? decide("reject") : setMode("reject"))}
                   data-testid="review-pane-reject"
