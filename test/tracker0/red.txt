@@ -869,3 +869,20 @@ AssertionError: create V (needs the engine's data {select} arm): 400 {"error":"I
 
 ⎯⎯⎯⎯⎯⎯⎯ Failed Tests 4 ⎯⎯⎯⎯⎯⎯⎯
       Tests  4 failed | 1 passed (5)
+
+## Walk (2026-12-18T05:26Z), test/tracker0/walk.test.ts: 5 tests, 3 red, 2 green controls
+# docker run --rm --user 1000:1000 -e HOME=/tmp --memory=2g -e NO_COLOR=1 -v <worktree>:/app -v t0-community-nm:/app/node_modules -w /app node:22 node_modules/.bin/vitest run test/tracker0/walk.test.ts --pool=forks --maxWorkers=1
+# W-B1a: after a read-only reviewer steward (rd) approves V and A without changing content, ed's page has no cn-write-config
+# W-B1b: with the bridge withheld the page has 0 inline scripts, so a write message gets no result
+# W-B2: a bridge comment (201) is not in GET …/fix-login/annotations, the list the task page reads (MCP context_comments check comes after)
+   ✓ W-B1a approving is not authoring > W-B1a control: when a writer (admin ad) approves o's resubmitted V and A, ed's view page carries the write bridge  2745ms
+   × W-B1a approving is not authoring > W-B1a a reviewer steward with READ access only (rd) approves o's resubmitted V and A, changing no content → ed's view page still carries the write bridge (cn-write-config and a write token) 2677ms
+     → approving without changing content must not make rd an author: expected null not to be null
+   ✓ W-B1a approving is not authoring > W-B1a control: if the read-only steward rd EDITS A's content and that version is approved, the bridge is withheld (every content author needs write access)  2578ms
+   × W-B1b no silent hang without a bridge > W-B1b viewer o, the trust rule withholds the bridge (artifact author ed downgraded to read, as EX-76): a nest-write posted by the frame gets an immediate {type:"nest-write-result", ok:false, error:"read_only"} with a plain-words message that names no person or email 2016ms
+     → a result arrives (page has 0 inline script(s)): expected undefined to be truthy
+   × W-B2 a comment made through the app is visible > W-B2 editor ed's frame posts {op:"comment", task:T1, body:"Repro on iOS 18"} (ok:true, 201) → it appears in the task page's comment list (GET …/fix-login/annotations) and in MCP context_comments for T1 2130ms
+     → the task page's comment list: expected '{"threads":[{"id":"5791e53e-23c6-4890…' to contain 'Repro on iOS 18'
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 3 ⎯⎯⎯⎯⎯⎯⎯
+      Tests  3 failed | 2 passed (5)
