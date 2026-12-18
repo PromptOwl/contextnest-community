@@ -41,6 +41,7 @@ import {
 } from "../../../lib/review-queues";
 import { AssignedTasks } from "../../../components/my-work/AssignedTasks";
 import { bulkReviewToast, emptyPageStepBack, mergeLiveWork } from "../../../lib/my-work-inbox";
+import { sameMyWorkReview } from "../../../lib/review-pane";
 import { requesterName } from "../../../lib/person-name";
 import { refreshAfterDecision } from "../../../lib/decision-refresh";
 import { markDoneTags, openTasks, type TaskStatusFilter } from "../../../lib/my-work-tasks";
@@ -73,7 +74,7 @@ function fitTop(el: HTMLDivElement | null) {
 }
 
 export default function MyWorkPage() {
-  const { openNest: onSelectNest, openReview: onOpenReview, openChannel, goBack, initialReview, initialSection, openNestTab, openTask } =
+  const { openNest: onSelectNest, openReview: onOpenReview, openChannel, goBack, initialReview, initialSection, openNestTab, openTask, selectReview } =
     useAppNav();
   const { adminStatus } = useAuth();
   const currentUserEmail = adminStatus?.me?.email ?? null;
@@ -161,10 +162,20 @@ export default function MyWorkPage() {
   const [loadingDone, setLoadingDone] = useState(false);
   // The change open beside the list.
   const [openRev, setOpenRev] = useState<{ nestId: string; nodeId: string; requestId?: string } | null>(initialReview ?? null);
-  // A new change handed in while the page is open (See changes, an old link).
+  // A change handed in (See changes, a link, Back/Forward): open it, or the
+  // list when there is none (PO-1825).
   useEffect(() => {
-    if (initialReview) setOpenRev(initialReview);
+    setOpenRev((cur) => (sameMyWorkReview(cur, initialReview) ? cur : initialReview ?? null));
   }, [initialReview]);
+  // The open change rides in the URL; one the page opened by itself adds no Back stop.
+  const autoOpenedRef = useRef(false);
+  useEffect(() => {
+    if (!selectReview || sameMyWorkReview(openRev, initialReview)) return;
+    const replace = autoOpenedRef.current;
+    autoOpenedRef.current = false;
+    selectReview(openRev ? { nestId: openRev.nestId, nodeId: openRev.nodeId } : null, { replace });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openRev]);
   // Clicking My Work in the nav while a change is open goes back to the list.
   useEffect(() => {
     const home = () => setOpenRev(null);
@@ -662,6 +673,7 @@ export default function MyWorkPage() {
   const firstKey = firstRow ? `${firstRow.nest_id}:${firstRow.node_id}` : "";
   useEffect(() => {
     if (openRev || !firstRow || tab !== "reviews" || !window.matchMedia("(min-width: 1024px)").matches) return;
+    autoOpenedRef.current = true;
     if ("request_id" in firstRow || "requested_by" in firstRow) openRow(firstRow as api.WorkItem);
     else setOpenRev({ nestId: firstRow.nest_id, nodeId: firstRow.node_id });
     // eslint-disable-next-line react-hooks/exhaustive-deps

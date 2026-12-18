@@ -41,7 +41,7 @@ import { deepLinkToRetryAfterSignIn, entryDeepLink, nestIdFromLocation, nestPath
 import { clearParkedDeepLink, deepLinkToOpenOnReturn, parkDeepLink, takeParkedDeepLink } from "./lib/deep-link-return";
 import { nestPageForPath, nestPageForView, nestPages } from "./lib/nest-pages";
 import { DEFAULT_NEST_TAB, NEST_TAB_LABELS, nestTabTarget, retiredNestPageTarget } from "./lib/nest-tabs";
-import { reviewIdFromSearch } from "./lib/review-pane";
+import { myWorkReviewFromSearch, myWorkReviewParam, reviewIdFromSearch } from "./lib/review-pane";
 import { NestPageProvider } from "./lib/nest-page-context";
 import { channelHistoryKey, readChannelDeepLink, writeChannelParams } from "./lib/channel-deep-link";
 import { isLinkPage, nextFromSearch, parkNestReturn, signInAddress, takeNestReturn } from "./lib/sign-in-return";
@@ -285,6 +285,8 @@ const nodeKey = (view: View): string | null => {
     return `${view.nestId}/${view.readerDoc}`;
   // Channels: each channel, and each thread opened in it, is a Back stop.
   if (view.page === "channels") return channelHistoryKey(view.nestId, view.channel, view.thread);
+  // My Work: each change opened beside the list is a Back stop (PO-1825).
+  if (view.page === "dashboard" && view.openReview) return `review:${view.openReview.nestId}/${view.openReview.nodeId}`;
   return null;
 };
 
@@ -322,6 +324,13 @@ export default function App() {
     // /my-work, /teammates, … open straight onto their page.
     ...(typeof window !== "undefined"
       ? { tab: appPageIdFromPath(window.location.pathname) ?? DEFAULT_PAGE_ID }
+      : {}),
+    // A link to one change in My Work opens it (PO-1825).
+    ...(typeof window !== "undefined" && appPageIdFromPath(window.location.pathname) === "my-work"
+      ? (() => {
+          const r = myWorkReviewFromSearch(window.location.search);
+          return r ? { openReview: r } : {};
+        })()
       : {}),
   }));
   // Every view change asks the mounted screen first — an editor holding
@@ -884,7 +893,9 @@ export default function App() {
       params.delete("thread");
       params.delete("view");
       params.delete("tab");
-      params.delete("review");
+      // My Work names the change open beside its list (PO-1825).
+      if (view.page === "dashboard" && view.tab === "my-work" && view.openReview) params.set("review", myWorkReviewParam(view.openReview));
+      else params.delete("review");
     }
     const qs = params.toString();
     const path =
@@ -1254,6 +1265,12 @@ export default function App() {
       ...(dashReturnTo ? { goBack: () => setView(dashReturnTo) } : {}),
       initialReview: dashOpenReview ?? null,
       initialSection: dashSection ?? null,
+      selectReview: (rev, opts) => {
+        const cur = viewRef.current;
+        if (cur.page !== "dashboard") return;
+        if (opts?.replace) replaceNextRef.current = true;
+        setView({ ...cur, openReview: rev ?? undefined });
+      },
     }),
     [appNav, dashReturnTo, dashOpenReview, dashSection, setView],
   );
