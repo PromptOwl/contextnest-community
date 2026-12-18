@@ -84,7 +84,8 @@ Some examples:
 - Someone who edits on one nest and reviews on another is **one user**, since reviewer is higher.
 - A team role counts only once the team is **shared onto a nest**. Until then it reaches no nest, so it costs nothing.
 - When you write a document, the server makes you its reviewer automatically. That row does **not** take a seat. A reviewer role that someone else gives you does.
-- **Access keys** (headless, API-only identities) never take a seat.
+- **Access keys, named systems and key agents** are API identities. They never take a seat. Only a nest owner, nest admin or server admin can make an access key or a named system. A person with write access can hire a key agent, and a person can make an API key that acts as themselves.
+- **Do not share one key among people to avoid seats.** The license terms do not allow it. Each person who reads a private or organization nest needs their own seat.
 - **Signing up never takes a seat**, except while a nest is at `org` visibility: then every account, a new one too, can read that nest and takes a seat. A new account is a viewer until someone gives it a role.
 
 To see the live counts, open **Settings → License**. The **Users** and **Editors** rows show *used of allowed*, and the info icon next to each explains what is counted.
