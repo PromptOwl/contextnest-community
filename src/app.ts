@@ -2811,6 +2811,35 @@ export function createApp(): Hono<AuthEnv> {
     return c.json(page);
   });
 
+  // GET /me/agent-changes — documents agents changed in my name (PO-1699):
+  // what I wrote through an agent, and what the agents I hired wrote, across
+  // every nest I still read, newest first. ?agent= ?nest= ?limit= ?offset=.
+  // The stream's own reader and access rule; not behind its switch.
+  app.get("/me/agent-changes", async (c) => {
+    const userId = c.get("userId");
+    if (!(await licensedReadsAllowed())) {
+      const denial = await readOnlyDenial(userId);
+      if (denial) return c.json({ error: denial.error, ...denial.extra }, 503);
+    }
+    const { agentAddressesHiredBy } = await import("./agents/principals.js");
+    const email = await resolveCallerEmail(userId);
+    const nest = c.req.query("nest");
+    const agent = c.req.query("agent")?.trim();
+    const page = await streamForCaller({
+      userId,
+      userEmail: email,
+      filters: {
+        ...(nest ? { nest: [nest] } : {}),
+        documentsOnly: true,
+        inMyName: { email, agentAuthors: await agentAddressesHiredBy(userId), ...(agent ? { agent } : {}) },
+      },
+      limit: c.req.query("limit") ? Number(c.req.query("limit")) : 25,
+      offset: c.req.query("offset") ? Number(c.req.query("offset")) : undefined,
+      facets: false,
+    });
+    return c.json(page);
+  });
+
   // GET /me/apps — the caller's Home pins (PO-1613, PO-1634): their own pins
   // (tiles in `apps`, documents in `documents`), across every nest they still read (src/nodes/doc-pins.ts
   // listHomeApps). Behind the document pins switch, like /nests/:id/pins:
@@ -3528,6 +3557,16 @@ export function createApp(): Hono<AuthEnv> {
         403,
         "A system key can't manage this nest's people, settings, publishing, keys or automation.",
       );
+    }
+    // A hired agent's key (a service identity) may read these, never change
+    // them: a writer's invite right must not pass to the agent (PO-1692).
+    if (
+      c.get("principalKind") === "service" &&
+      c.req.method !== "GET" &&
+      c.req.method !== "HEAD" &&
+      SYSTEM_DENIED_RESOURCES.has(parts[1])
+    ) {
+      return deny(403, "An agent key can't change this nest's people, settings, publishing, keys or automation.");
     }
 
     if (c.get("keyCapability") === "read") {

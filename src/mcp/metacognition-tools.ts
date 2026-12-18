@@ -2,7 +2,7 @@
  * Metacognition over MCP (CU-wdqcq05rqq): list, suggest, preview, configure, run
  * and remove metacognition agents from a harness like Claude, without
  * hand-written REST calls. One operation per tool: preview is the read-only
- * check, configure saves. configure's old dry_run stays for existing callers.
+ * check, configure saves. configure's old dry_run is refused (po-1148).
  *
  * Each tool calls the same operation in metacognition/manage.ts that the REST
  * route calls — the agent-document check, parseConfig, the owner pinning, the
@@ -77,7 +77,7 @@ const EXAMPLE_BODY = JSON.stringify({
   caps: { max_proposals: 5, max_comments: 5 },
 });
 
-/** Preview's arguments. configure takes these plus the deprecated dry_run. */
+/** Preview's arguments. configure takes these plus dry_run, which it refuses. */
 const CONFIG_INPUT = {
   type: "object",
   properties: { agent: AGENT_REF, ...CONFIG_PROPERTIES },
@@ -130,7 +130,7 @@ export const METACOGNITION_TOOL_DEFINITIONS = [
       "The document must be type agent, and the server runs its APPROVED text as the agent's instructions (an unapproved agent document is skipped at run time). " +
       "ALWAYS call context_metacognition_preview first and show the user its summary; save only once they confirm. " +
       `${CONFIG_FIELDS_HELP} The agent never publishes: every change it ` +
-      `makes goes to a reviewer. Owner/admin only. dry_run is deprecated, use context_metacognition_preview. Example: ${EXAMPLE_BODY}`,
+      `makes goes to a reviewer. Owner/admin only. To check a config without saving, use context_metacognition_preview. Example: ${EXAMPLE_BODY}`,
     inputSchema: {
       ...CONFIG_INPUT,
       properties: {
@@ -138,7 +138,7 @@ export const METACOGNITION_TOOL_DEFINITIONS = [
         dry_run: {
           type: "boolean",
           description:
-            "Deprecated: use context_metacognition_preview. Kept for existing callers: true saves nothing and answers as preview does. Must be a JSON boolean.",
+            "Removed: use context_metacognition_preview. A call that sends dry_run is refused and saves nothing.",
         },
       },
     },
@@ -211,12 +211,12 @@ function configBody(args: Record<string, any>): Record<string, unknown> {
 }
 
 /** Validate and summarize; never saves. `next` tells the harness how to save. */
-async function previewConfig(args: Record<string, any>, ctx: McpToolContext, next: string, dryRun = false): Promise<ToolResult> {
+async function previewConfig(args: Record<string, any>, ctx: McpToolContext, next: string): Promise<ToolResult> {
   const v = await validateAgentConfig(ctx.nestId, agentArg(args), configBody(args));
   const summary = summarizeConfig(v.config, { enabled: v.enabled });
   return {
-    text: `${dryRun ? "Dry run — nothing" : "Nothing"} saved.\n\n${summary}\n\nShow the user this summary; ${next}.`,
-    data: { ...(dryRun && { dry_run: true }), saved: false, node_id: v.nodeId, enabled: v.enabled, config: v.config, summary },
+    text: `Nothing saved.\n\n${summary}\n\nShow the user this summary; ${next}.`,
+    data: { saved: false, node_id: v.nodeId, enabled: v.enabled, config: v.config, summary },
   };
 }
 
@@ -285,13 +285,12 @@ export async function runMetacognitionTool(
       case "context_metacognition_configure": {
         // The PUT body is exactly its own fields: nothing a wrapper adds to the
         // call (nest, client, confirm_billing, …) reaches parseConfig.
-        const { dry_run } = args;
         const body = configBody(args);
-        // Fail closed: a dry_run of "true" or 1 must never read as "save it".
-        if (dry_run !== undefined && typeof dry_run !== "boolean") {
-          throw new ValidationError("dry_run must be true or false");
+        // dry_run is removed (po-1148). It stays declared so it is not stripped:
+        // an old dry_run call is refused, never read as "save it".
+        if (args.dry_run !== undefined) {
+          throw new ValidationError("dry_run is no longer supported on context_metacognition_configure. Call context_metacognition_preview to check a config; nothing was saved.");
         }
-        if (dry_run === true) return previewConfig(args, ctx, "call again without dry_run to save it", true);
         const agent = await configureAgent({
           nestId: ctx.nestId,
           nodeId: agentArg(args),

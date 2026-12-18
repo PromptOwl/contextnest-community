@@ -12,6 +12,7 @@ import * as api from "../../lib/api";
 import { toast } from "sonner";
 import { reads } from "../../lib/queries";
 import { isChannelDoc } from "../../lib/channel-docs";
+import { listPlace, type DocListPlace } from "../../lib/doc-back";
 import { useHidesChannelDocs } from "../../lib/use-hides-channel-docs";
 import { selectionState, toggleMany } from "../../lib/bulk-select";
 import { matchesFilters } from "../../lib/node-filter";
@@ -131,7 +132,8 @@ interface Props {
   reviewableQueue: ReviewRequest[];
   deletionRequests: api.DeletionRequest[];
   stats: { total: number; pending: number; approved: number };
-  onOpenDocument: (nodeId: string, opts?: { folder?: string; thread?: string }) => void;
+  /** `list`: the folder, search and tags on screen, so Back returns there (PO-1696). */
+  onOpenDocument: (nodeId: string, opts?: { folder?: string; thread?: string; list?: DocListPlace }) => void;
   /** Open the review modal (shared with the Review tab). */
   onReview: (node: Node) => void;
   /** Re-read the nest after a write. */
@@ -143,6 +145,7 @@ interface Props {
    *  ⋯ menu (po-1213). */
   viewMode: "list" | "cards";
 }
+
 
 export function DocumentsTab({
   nestId,
@@ -178,7 +181,7 @@ export function DocumentsTab({
   reviewableQueue,
   deletionRequests,
   stats,
-  onOpenDocument,
+  onOpenDocument: openFromList,
   onReview,
   onRefresh,
   onWithdrawDeletion,
@@ -491,6 +494,9 @@ export function DocumentsTab({
     search: initialSearch ?? "",
     tags: initialTags ?? [],
   });
+  // Every open from this list carries where the list stood (PO-1696).
+  const onOpenDocument = (nodeId: string, opts?: { folder?: string; thread?: string }) =>
+    openFromList(nodeId, { ...opts, list: listPlace(folderFilter, filter.search, filter.tags) });
   const setFilter = <K extends keyof DocFilters>(key: K, value: DocFilters[K]) =>
     setFilters((prev) => ({ ...prev, [key]: value }));
   // Multi-tag AND filter; toggled by clicking tag chips on list rows.

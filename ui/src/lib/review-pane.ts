@@ -204,3 +204,20 @@ export function reviewedVersion(
   if (pinned === undefined) return { publish: live ?? requested, changedTo: null };
   return { publish: pinned, changedTo: live !== undefined && live !== pinned ? live : null };
 }
+
+/** My Work's open change, in its URL as `?review=<nestId>:<nodeId>` (PO-1825),
+ *  so it can be linked and reached with Back. A nest id holds no colon. */
+export type MyWorkReview = { nestId: string; nodeId: string };
+
+export function myWorkReviewParam(r: MyWorkReview): string {
+  return `${r.nestId}:${r.nodeId}`;
+}
+
+export function myWorkReviewFromSearch(search: string): MyWorkReview | null {
+  const v = reviewIdFromSearch(search) ?? "";
+  const i = v.indexOf(":");
+  return i > 0 && i < v.length - 1 ? { nestId: v.slice(0, i), nodeId: v.slice(i + 1) } : null;
+}
+
+export const sameMyWorkReview = (a: MyWorkReview | null | undefined, b: MyWorkReview | null | undefined): boolean =>
+  (a?.nestId ?? "") === (b?.nestId ?? "") && (a?.nodeId ?? "") === (b?.nodeId ?? "");

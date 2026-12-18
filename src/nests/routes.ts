@@ -936,6 +936,16 @@ nestRoutes.patch("/:nestId/settings", async (c) => {
   // shape-checked up front for the same reason.
   const taskRulesPatch =
     body.task_rules === undefined ? undefined : cleanTaskRules(body.task_rules);
+  // The settings card doesn't edit leave_stage_sections (PO-1464): a save
+  // that leaves the field out keeps the stored one.
+  if (
+    taskRulesPatch &&
+    typeof body.task_rules === "object" &&
+    body.task_rules !== null &&
+    !Object.hasOwn(body.task_rules, "leave_stage_sections")
+  ) {
+    taskRulesPatch.leave_stage_sections = (await nestTaskRules(nestId)).leave_stage_sections;
+  }
 
   // Org contributions (CU-wdqcq05rz6), validated against the state they'd
   // leave behind — before anything in the body is written.

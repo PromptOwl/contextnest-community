@@ -221,9 +221,10 @@ describe("po-1243: sharedBoardTitle", () => {
   const people = [{ email: "Ada@acme.dev", name: "Ada L" }, { email: "bob@acme.dev", name: null }];
   it("names the maker, and never shows an address", () => {
     expect(sharedBoardTitle("ada@acme.dev", people)).toBe("Shared with everyone on this nest · made by Ada L");
-    for (const who of ["bob@acme.dev", "gone@acme.dev", null]) {
-      expect(sharedBoardTitle(who, people)).toBe("Shared with everyone on this nest");
-    }
+    // PO-1882: a nameless maker shows as the part before the at sign, never the address.
+    expect(sharedBoardTitle("bob@acme.dev", people)).toBe("Shared with everyone on this nest · made by bob");
+    expect(sharedBoardTitle("gone@acme.dev", people)).toBe("Shared with everyone on this nest · made by gone");
+    expect(sharedBoardTitle(null, people)).toBe("Shared with everyone on this nest");
   });
 });
 

@@ -745,11 +745,22 @@ export function DocumentEditor({
     const srcIdx = content.indexOf(quote);
     const line = srcIdx >= 0 ? content.slice(0, srcIdx).split("\n").length : undefined;
     stagedAnchorRef.current = { quote, before, after, line };
+    // Comment mode promises "select any text to pin a comment": the selection
+    // pins the next comment, with no extra click (PO-1899).
+    if (commentMode) setPendingAnchor(stagedAnchorRef.current);
 
     const rect = range.getBoundingClientRect();
     // Anchor the button just above the selection (viewport/fixed coords).
     setSelPopover({ x: rect.left + rect.width / 2, y: rect.top });
-  }, [content]);
+  }, [content, commentMode]);
+
+  // A drag that ends past the text fires mouseup outside the surface; the
+  // handler checks the selection is inside the document, so listen page-wide.
+  useEffect(() => {
+    if (!commentMode) return;
+    document.addEventListener("mouseup", onDocMouseUp);
+    return () => document.removeEventListener("mouseup", onDocMouseUp);
+  }, [commentMode, onDocMouseUp]);
 
   // Consume the anchor snapshotted at mouseup (selection was live then) and
   // pin the pending comment to it.

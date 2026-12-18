@@ -6950,3 +6950,11 @@ export async function getDmNest(nestId: string, conversationId: string) {
 export async function dmNestAction(nestId: string, conversationId: string, body: { action: "ask" | "stop" } | { action: "answer"; yes: boolean }) {
   return request<DmNestState>(dmNestPath(nestId, conversationId), { method: "POST", body: JSON.stringify(body) });
 }
+
+/** Documents agents changed in my name, across my nests (GET /me/agent-changes, PO-1699). */
+export async function getMyAgentChanges(opts: { agent?: string; nest?: string; limit?: number; offset?: number } = {}) {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(opts)) if (v !== undefined && v !== "") q.set(k, String(v));
+  const s = q.toString();
+  return request<StreamPage>(`/me/agent-changes${s ? `?${s}` : ""}`);
+}

@@ -513,7 +513,11 @@ export async function updateMemberRole(params: {
   if (rank < OWNER_RANK && ROLE_RANK[params.role] > rank) {
     throw new ForbiddenError("You can't set a role higher than your own.");
   }
-  await assertTeamRolesFit(params.teamId, [{ userId: params.userId, role: params.role }]);
+  // 404 before the confirm, so a non-member id answers like a random one
+  // (PO-1816); the roster address names the person, which the caller can see.
+  const onTeam = parseMembers(row.members).find((m) => m.userId === params.userId);
+  if (!onTeam) throw new NotFoundError("Team member not found");
+  await assertTeamRolesFit(params.teamId, [{ userId: params.userId, email: onTeam.email, role: params.role }]);
   await mutateMembers(params.teamId, (members) => {
     const member = members.find((m) => m.userId === params.userId);
     if (!member) throw new NotFoundError("Team member not found");

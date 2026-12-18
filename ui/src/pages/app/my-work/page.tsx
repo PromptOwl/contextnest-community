@@ -1,7 +1,7 @@
 /**
  * MyWorkPage — My Work (/my-work): tasks assigned to you, the cross-nest review inbox, what you are waiting on, and watcher notifications.
  */
-import { useState, useEffect, type ReactNode } from "react";
+import { useState, useEffect, useRef, type ReactNode } from "react";
 import { EmptyState } from "../../../components/EmptyState";
 import { cn } from "@/lib/utils";
 import * as api from "../../../lib/api";
@@ -22,6 +22,7 @@ import { BULK_REVIEW_LIMIT } from "../../../lib/constants";
 import { splitWorkItems, workItemKey } from "../../../lib/my-work-groups";
 import { toast } from "sonner";
 import { relTime, formatServerDate } from "../../../lib/dates";
+import { MyAgentChanges } from "../../../components/MyAgentChanges";
 import { Button } from "@/components/ui/button";
 import { APPROVE_BUTTON_CLASS, REJECT_BUTTON_CLASS } from "@/lib/review-actions-style";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -40,14 +41,15 @@ import {
   type ReviewQueueKey,
 } from "../../../lib/review-queues";
 import { AssignedTasks } from "../../../components/my-work/AssignedTasks";
-import { emptyPageStepBack, mergeLiveWork } from "../../../lib/my-work-inbox";
+import { bulkReviewToast, emptyPageStepBack, mergeLiveWork } from "../../../lib/my-work-inbox";
+import { sameMyWorkReview } from "../../../lib/review-pane";
 import { requesterName } from "../../../lib/person-name";
 import { refreshAfterDecision } from "../../../lib/decision-refresh";
 import { markDoneTags, openTasks, type TaskStatusFilter } from "../../../lib/my-work-tasks";
 import { stageNamespace } from "../../../lib/task-details";
 
-type WorkTab = "reviews" | "tasks" | "mentions" | "notifications";
-const WORK_TABS: readonly WorkTab[] = ["reviews", "tasks", "mentions", "notifications"];
+type WorkTab = "reviews" | "tasks" | "mentions" | "notifications" | "agents";
+const WORK_TABS: readonly WorkTab[] = ["reviews", "tasks", "mentions", "notifications", "agents"];
 function isWorkTab(v: string | null | undefined): v is WorkTab {
   return !!v && (WORK_TABS as readonly string[]).includes(v);
 }
@@ -73,7 +75,7 @@ function fitTop(el: HTMLDivElement | null) {
 }
 
 export default function MyWorkPage() {
-  const { openNest: onSelectNest, openReview: onOpenReview, openChannel, goBack, initialReview, initialSection, openNestTab, openTask } =
+  const { openNest: onSelectNest, openReview: onOpenReview, openChannel, goBack, initialReview, initialSection, openNestTab, openTask, selectReview } =
     useAppNav();
   const { adminStatus } = useAuth();
   const currentUserEmail = adminStatus?.me?.email ?? null;
@@ -124,6 +126,11 @@ export default function MyWorkPage() {
   // list spans nests. Deletion rows are never selectable — they resolve
   // through their own flow and carry a different decision.
   const [workSelected, setWorkSelected] = useState<Set<string>>(new Set());
+  // Selected rows that left the list before the batch ran (decided elsewhere): the batch reports them as skipped (po-1798).
+  const leftSelection = useRef(new Map<string, string>());
+  useEffect(() => {
+    if (workSelected.size === 0) leftSelection.current.clear();
+  }, [workSelected]);
   const [workBulkAction, setWorkBulkAction] = useState<
     "approve" | "reject" | null
   >(null);
@@ -156,10 +163,23 @@ export default function MyWorkPage() {
   const [loadingDone, setLoadingDone] = useState(false);
   // The change open beside the list.
   const [openRev, setOpenRev] = useState<{ nestId: string; nodeId: string; requestId?: string } | null>(initialReview ?? null);
-  // A new change handed in while the page is open (See changes, an old link).
+  // A change handed in (See changes, a link, Back/Forward): open it, or the
+  // list when there is none (PO-1825).
   useEffect(() => {
-    if (initialReview) setOpenRev(initialReview);
+    setOpenRev((cur) => (sameMyWorkReview(cur, initialReview) ? cur : initialReview ?? null));
   }, [initialReview]);
+  // The change a person opens rides in the URL; one the page opened by itself
+  // stays out of it (a bare /my-work opens the first row again anyway).
+  const autoOpenedRef = useRef(false);
+  useEffect(() => {
+    if (!selectReview || sameMyWorkReview(openRev, initialReview)) return;
+    if (autoOpenedRef.current) {
+      autoOpenedRef.current = false;
+      return;
+    }
+    selectReview(openRev ? { nestId: openRev.nestId, nodeId: openRev.nodeId } : null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openRev]);
   // Clicking My Work in the nav while a change is open goes back to the list.
   useEffect(() => {
     const home = () => setOpenRev(null);
@@ -174,6 +194,10 @@ export default function MyWorkPage() {
   useEffect(() => {
     if (!liveWork) return;
     setWork((prev) => mergeLiveWork(prev, liveWork));
+    const live = new Set(liveWork.items.map((w) => `${w.nest_id}:${w.node_id}`));
+    for (const k of workSelected) {
+      if (!live.has(k)) leftSelection.current.set(k, work.items.find((w) => `${w.nest_id}:${w.node_id}` === k)?.title ?? "One document");
+    }
     pruneSelection(liveWork.items);
     const back = emptyPageStepBack(liveWork);
     if (back !== null) void goToWorkPage(back);
@@ -419,29 +443,25 @@ export default function MyWorkPage() {
       ),
     );
     const succeeded = outcomes.reduce((n, o) => n + o.succeeded, 0);
-    const failed = outcomes.reduce((n, o) => n + o.failed, 0);
     const stillFailing = new Set(
       outcomes.flatMap((o) =>
         o.results.filter((r) => !r.ok).map((r) => `${o.nestId}:${r.nodeId}`),
       ),
     );
     const verb = action === "approve" ? "published" : "rejected";
-    if (failed === 0) {
-      toast.success(`${succeeded} document${succeeded === 1 ? "" : "s"} ${verb}`);
-    } else {
-      // Items fail for different reasons ("not a steward", "already
-      // resolved"), so name each distinct one rather than whichever came first.
-      const titleOf = new Map(chosen.map((w) => [workKey(w), w.title]));
-      const reasons = outcomes.flatMap((o) =>
-        o.results
-          .filter((r) => !r.ok)
-          .map((r) => `${titleOf.get(`${o.nestId}:${r.nodeId}`) ?? "One document"}: ${r.error || "Unknown reason"}`),
-      );
-      toast.warning(`${succeeded} ${verb}, ${failed} could not be`, {
-        description: reasons.join(" "),
-        duration: 10000,
-      });
-    }
+    // Items fail for different reasons ("not a steward", "already
+    // resolved"), so name each distinct one rather than whichever came first.
+    const titleOf = new Map(chosen.map((w) => [workKey(w), w.title]));
+    const reasons = outcomes.flatMap((o) =>
+      o.results
+        .filter((r) => !r.ok)
+        .map((r) => `${titleOf.get(`${o.nestId}:${r.nodeId}`) ?? "One document"}: ${r.error || "Unknown reason"}`),
+    );
+    const skipped = [...leftSelection.current.values()];
+    leftSelection.current.clear();
+    const result = bulkReviewToast({ verb, succeeded, reasons, skipped });
+    if (result.level === "success") toast.success(result.title);
+    else toast.warning(result.title, { description: result.description, duration: 10000 });
     // The open change was just decided in the batch: move the pane to the next
     // change still waiting, as a decision in the pane does, instead of leaving
     // it on a "Not waiting for review" card about a row that is gone (W-4).
@@ -635,6 +655,7 @@ export default function MyWorkPage() {
     { key: "tasks", label: "Tasks", count: openTaskCount },
     { key: "mentions", label: "Mentions", count: mentionCount },
     { key: "notifications", label: "Notifications", count: work.notifications?.length ?? 0 },
+    { key: "agents", label: "My agents", count: 0 },
   ];
   const outsideEdits = outsideEditsByNest(railData?.decisions, inNest);
   const outsideTotal = outsideEdits.reduce((n, e) => n + e.count, 0);
@@ -657,6 +678,7 @@ export default function MyWorkPage() {
   const firstKey = firstRow ? `${firstRow.nest_id}:${firstRow.node_id}` : "";
   useEffect(() => {
     if (openRev || !firstRow || tab !== "reviews" || !window.matchMedia("(min-width: 1024px)").matches) return;
+    autoOpenedRef.current = true;
     if ("request_id" in firstRow || "requested_by" in firstRow) openRow(firstRow as api.WorkItem);
     else setOpenRev({ nestId: firstRow.nest_id, nodeId: firstRow.node_id });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1233,6 +1255,12 @@ export default function MyWorkPage() {
           ) : (
             <EmptyState compact title="No mentions waiting on you." hint="When someone @mentions you in a document or a channel, it shows up here." testId="my-work-tab-empty" />
           ))}
+          {tab === "agents" && (
+            <MyAgentChanges
+              nest={nestFilter === "all" ? undefined : nestFilter}
+              onOpen={(nestId, nestName, nodeId) => onOpenReview(nestId, nestName, nodeId)}
+            />
+          )}
           {tab === "notifications" && ((work.notifications?.length ?? 0) > 0 ? (
                 <div className="rounded-lg border border-amber-300/50 bg-amber-500/5">
                   <div className="px-4 py-2 flex items-center gap-2 text-sm font-medium">

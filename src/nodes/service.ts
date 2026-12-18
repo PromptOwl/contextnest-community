@@ -139,6 +139,7 @@ import { isSystemNest } from "../nests/system-nest-guard.js";
 import { validateInstructions, writeInstructions } from "../nests/instructions-service.js";
 import {
   applyExclusiveNamespaces,
+  leaveStageRefusal,
   bareTag,
   effectivePriorities,
   tagNamespace,
@@ -3343,12 +3344,11 @@ export async function updateNode(
           }
         }
         if (node.frontmatter.type === TASK_NODE_TYPE) {
-          nextTags = enforceTaskTagRules(
-            priorTags,
-            nextTags,
-            await nestTaskRules(nestId),
-            opts.assignTicket === true,
-          );
+          const rules = await nestTaskRules(nestId);
+          nextTags = enforceTaskTagRules(priorTags, nextTags, rules, opts.assignTicket === true);
+          // A stage it may not leave yet (PO-1464): the body is the one this write leaves.
+          const refusal = leaveStageRefusal(priorTags, nextTags, node.body || "", rules);
+          if (refusal) throw new ValidationError(refusal);
         }
         node = { ...node, frontmatter: { ...node.frontmatter, tags: nextTags } };
         // The engine performs the write, so the new set has to reach it — the
