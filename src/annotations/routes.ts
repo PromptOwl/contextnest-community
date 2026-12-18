@@ -19,7 +19,7 @@ import { ARTIFACT_NODE_TYPE, type AnnotationAnchor } from "./types.js";
 import { isArchivedForCaller } from "../nodes/service.js";
 import { requestBaseUrl } from "../shared/base-url.js";
 import { attributeRequest } from "../shared/client-metadata.js";
-import { channelPostRefusal } from "../channels/channel-service.js";
+import { channelPostRefusal, isNestMember } from "../channels/channel-service.js";
 import { messageClient } from "../channels/message-meta.js";
 import { fanOutPostedMessage } from "../channels/post-message.js";
 import { inviteFields } from "../mentions/invite-offer.js";
@@ -61,7 +61,8 @@ annotationRoutes.get("/:nodeId{.+}/annotations", async (c) => {
     return c.json({ error: "Access denied" }, 403);
   }
   if (await isArchivedForCaller(nestId, nodeId, userEmail)) throw new NotFoundError("Node not found");
-  return c.json({ threads: await listThreads(nestId, nodeId) });
+  // Which view an app comment came through: for people added to the nest.
+  return c.json({ threads: await listThreads(nestId, nodeId, { viaView: !!userId && (await isNestMember(nestId, userId)) }) });
 });
 
 // POST /nests/:nestId/nodes/:nodeId/annotations — create a thread (anchored or whole-artifact)

@@ -252,10 +252,11 @@ export function writeConfigJson(frames: WriteFrames): string {
   return inertJson(cfg);
 }
 
-/** html block id → the rows its frame may open, for frames the trust rule
- *  kept from writing (no token: opening a row is reading, and the row's page
- *  checks access itself). */
-export type ReadOnlyFrames = Record<string, { open?: { base: string; ids: string[] } }>;
+/** html block id → for frames the trust rule kept from writing: the message
+ *  their writes get, and the rows they may open — only rows the frame was
+ *  shown, none when its data was withheld (no token: opening is reading, and
+ *  the row's page checks access itself). */
+export type ReadOnlyFrames = Record<string, { message: string; open?: { base: string; ids: string[] } }>;
 
 /** The read-only answerer's config: which frames it answers, and what each
  *  may open. Same escaping as the write config. */
@@ -302,10 +303,21 @@ function inertJson(value: unknown): string {
  *  - nest-open sends the top window to the app's page for one of the rows,
  *    or this page's own window when top is another origin.
  */
-/** What an app is told when its page carries no write config. No names. */
-export const READ_ONLY_MESSAGE =
-  "This app can't save changes right now: someone who wrote its view or its page no longer has write access to this nest. " +
-  "A nest owner or admin can restore their access, or an editor can save and approve a new version. You can still read what it shows.";
+/** What an app is told when the trust rule keeps its frame from writing, by
+ *  reason. Plain words, no names. The authors message is also the bridge's
+ *  default: it holds for every reason but an unapproved page. */
+const READ_ONLY_AUTHORS =
+  "This app can't save changes here: its view or its page was written by someone who can't write in this nest. " +
+  "An editor can save and approve a new version, or a nest owner or admin can give that person write access. " +
+  "You can still read what it shows.";
+const READ_ONLY_UNAPPROVED =
+  "This app can't save changes here: its page has no approved version yet. " +
+  "Once an editor approves it, the app can save. You can still read what it shows.";
+export const READ_ONLY_MESSAGE = READ_ONLY_AUTHORS;
+
+export function readOnlyMessage(reason: string): string {
+  return reason === "artifact_not_approved" || reason === "view_not_approved" ? READ_ONLY_UNAPPROVED : READ_ONLY_AUTHORS;
+}
 
 export const WRITE_BRIDGE_JS = [
   "(function(){",
@@ -372,7 +384,7 @@ export const WRITE_BRIDGE_JS = [
   "var fr=(cfg&&hid!==null&&own.call(cfg.frames,hid))?cfg.frames[hid]:null;",
   "var rf=(!fr&&ro&&hid!==null&&own.call(ro.frames,hid))?ro.frames[hid]:null;",
   "if(rf){if(m.type===\"nest-open\")return openNode(m,src,{readOnly:true,open:rf.open});",
-  "return reply(src,(typeof m.id===\"string\"&&m.id.length<=64)?m.id:undefined,{ok:false,error:\"read_only\",message:RO});}",
+  "return reply(src,(typeof m.id===\"string\"&&m.id.length<=64)?m.id:undefined,{ok:false,error:\"read_only\",message:typeof rf.message===\"string\"?rf.message:RO});}",
   "if(!cfg)return;",
   "if(m.type===\"nest-open\")return openNode(m,src,fr);",
   "var id=(typeof m.id===\"string\"&&m.id.length<=64)?m.id:undefined;",

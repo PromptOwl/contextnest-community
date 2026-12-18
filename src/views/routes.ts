@@ -59,6 +59,7 @@ import {
   mintFrameToken,
   openIds,
   readOnlyConfigJson,
+  readOnlyMessage,
   viaHeader,
   viewWritesKillSwitch,
   withWriteBridge,
@@ -280,14 +281,12 @@ async function writeFramesFor(
   const deps = { ...createViewDeps(), summarize: undefined };
   let viewAuthors: string[] | null | undefined;
   // A frame the trust rule (not a kill switch) refused: its page answers
-  // that frame's writes with read_only instead of leaving them unanswered,
-  // and still opens the rows the viewer was shown (opening is reading).
+  // that frame's writes with read_only (a message for the reason) instead of
+  // leaving them unanswered. It may still open the rows it was SHOWN — the
+  // rows resolved for the trusted principals, as below — and none when its
+  // data was withheld.
   const readOnly: ReadOnlyFrames = {};
   const openBase = `/nest/${encodeURIComponent(s.nestId)}?doc=`;
-  const refuse = (b: { id: string; dataFrom: string[] }) => {
-    const open = openIds(b.dataFrom, blocks);
-    readOnly[b.id] = open.length ? { open: { base: openBase, ids: open } } : {};
-  };
   for (const b of wanted) {
     if (!b.ok || b.kind !== "html") continue;
     const writeTo = declared.get(b.id) ?? [];
@@ -305,35 +304,28 @@ async function writeFramesFor(
       authors,
       authorsIncomplete,
     });
-    if (!trust.ok || artVersion == null) {
-      refuse(b);
+    const data =
+      artVersion != null
+        ? decideDataTrust({ stewardship: false, viewApproved: true, artifactApproved: true, viewer: s.viewer, authors, killSwitch: false })
+        : null;
+    // The rows this frame is shown: resolved for the same principals as its data.
+    const scoped = data?.ok
+      ? await resolveBlocks(meta, s.nestId, data.principals, deps, [...new Set([...writeTo, ...b.dataFrom])])
+      : null;
+    const open = scoped ? openIds(b.dataFrom, scoped) : [];
+    const openTo = open.length ? { open: { base: openBase, ids: open } } : {};
+    if (!trust.ok || artVersion == null || !scoped) {
+      const reason = !trust.ok ? trust.reason : data && !data.ok ? data.reason : "artifact_not_approved";
+      readOnly[b.id] = { message: readOnlyMessage(reason), ...openTo };
       continue;
     }
-    const data = decideDataTrust({
-      stewardship: false,
-      viewApproved: true,
-      artifactApproved: true,
-      viewer: s.viewer,
-      authors,
-      killSwitch: false,
-    });
-    if (!data.ok) {
-      refuse(b);
-      continue;
-    }
-    const scoped = await resolveBlocks(meta, s.nestId, data.principals, deps, [...new Set([...writeTo, ...b.dataFrom])]);
     const targets = writeTargets(writeTo, scoped, {
       nestId: s.nestId,
       via: (dataBlock) =>
         viaHeader({ id: s.viewId, version: served }, { id: b.artifactId, version: artVersion }, b.id, dataBlock),
     });
-    const open = openIds(b.dataFrom, scoped);
     if (Object.keys(targets).length === 0 && open.length === 0) continue;
-    frames[b.id] = {
-      token: mintFrameToken(),
-      targets,
-      ...(open.length ? { open: { base: openBase, ids: open } } : {}),
-    };
+    frames[b.id] = { token: mintFrameToken(), targets, ...openTo };
     artifactVersions[b.id] = artVersion;
   }
   return { frames, artifactVersions, readOnly };

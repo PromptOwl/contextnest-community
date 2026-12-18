@@ -176,7 +176,7 @@ import { isNestAgentTool, runNestAgentTool } from "./nest-agent-tools.js";
 import { dropReservedAgent } from "../agents/reserved.js";
 import { isHireTool, runHireTool } from "./hire-tools.js";
 import { channelsHint } from "./channel-tools.js";
-import { channelIdFor, channelPostRefusal, isChannelDoc, parseChannelName } from "../channels/channel-service.js";
+import { channelIdFor, channelPostRefusal, isChannelDoc, isNestMember, parseChannelName } from "../channels/channel-service.js";
 import { messageClient } from "../channels/message-meta.js";
 import { fanOutPostedMessage, mentionsLine } from "../channels/post-message.js";
 import { inviteFields, inviteOfferLine } from "../mentions/invite-offer.js";
@@ -3939,8 +3939,10 @@ async function runTool(
       if ((isChannelDoc(node) || isConversationDoc(node)) && !(await nestChatEnabled(nestId))) {
         return oneThread ? toolError("Thread not found", "DOCUMENT_NOT_FOUND") : `Node not found: ${args.title || args.id}`;
       }
+      // Which view an app comment came through: for people added to the nest.
+      const viaView = await isNestMember(nestId, ctx.userId);
       if (oneThread) {
-        const t = (await listThreads(nestId, node.id)).find((x) => x.id === oneThread);
+        const t = (await listThreads(nestId, node.id, { viaView })).find((x) => x.id === oneThread);
         if (!t) return toolError("Thread not found", "DOCUMENT_NOT_FOUND");
         const lines = t.comments.map((c) => `- **${c.author}** (${c.createdAt}): ${c.body}`).join("\n");
         const quote = t.anchor?.quote ? `> ${t.anchor.quote.replace(/\n/g, " ")}\n\n` : "";
@@ -3949,7 +3951,7 @@ async function runTool(
           data: { node_id: node.id, title: node.frontmatter.title, thread: t },
         };
       }
-      const threads = await listThreads(nestId, node.id);
+      const threads = await listThreads(nestId, node.id, { viaView });
       if (!threads.length)
         return `No comments on "${node.frontmatter.title}".`;
       const openCount = threads.filter((t) => t.status === "open").length;

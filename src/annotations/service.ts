@@ -51,15 +51,15 @@ interface CommentRow {
   client_json?: string | null;
 }
 
-/** What a comment's stored `client` shows every reader: only `via_view`, the
- *  view a live app's bridge posted it from (the rest of the attribution is
- *  not returned on this list today, and stays that way). */
+/** What a comment's stored `client` shows a nest member (`listThreads` with
+ *  `viaView`): only `via_view`, the view a live app's bridge posted it from.
+ *  The rest of the attribution is not returned on this list. */
 function visibleClient(raw: string | null | undefined): { via_view: string } | undefined {
   const via = (deserializeClient(raw) as { via_view?: unknown } | undefined)?.via_view;
   return typeof via === "string" ? { via_view: via } : undefined;
 }
 
-async function loadComments(threadId: string): Promise<AnnotationComment[]> {
+async function loadComments(threadId: string, viaView = false): Promise<AnnotationComment[]> {
   const db = getDb();
   const rows = await db
     .all(
@@ -67,7 +67,7 @@ async function loadComments(threadId: string): Promise<AnnotationComment[]> {
       [threadId],
     ) as Array<Omit<CommentRow, "thread_id">>;
   return rows.map((r) => {
-    const client = visibleClient(r.client_json);
+    const client = viaView ? visibleClient(r.client_json) : undefined;
     return {
       id: r.id,
       author: r.author,
@@ -81,7 +81,7 @@ async function loadComments(threadId: string): Promise<AnnotationComment[]> {
   });
 }
 
-async function rowToThread(row: ThreadRow): Promise<AnnotationThread> {
+async function rowToThread(row: ThreadRow, viaView = false): Promise<AnnotationThread> {
   let anchor: AnnotationAnchor | null = null;
   if (row.anchor_json) {
     try {
@@ -101,7 +101,7 @@ async function rowToThread(row: ThreadRow): Promise<AnnotationThread> {
     createdAt: row.created_at,
     resolvedBy: row.resolved_by,
     resolvedAt: row.resolved_at,
-    comments: await loadComments(row.id),
+    comments: await loadComments(row.id, viaView),
   };
 }
 
@@ -148,13 +148,19 @@ export async function countThreadsByNode(
   return out;
 }
 
-export async function listThreads(nestId: string, nodeId: string): Promise<AnnotationThread[]> {
+/** `viaView`: show each comment's `client.via_view` — for nest members only
+ *  (callers decide; off by default). */
+export async function listThreads(
+  nestId: string,
+  nodeId: string,
+  opts: { viaView?: boolean } = {},
+): Promise<AnnotationThread[]> {
   const rows = await getDb()
     .all(
       "SELECT * FROM annotation_threads WHERE nest_id = ? AND node_id = ? ORDER BY created_at ASC, id ASC",
       [nestId, nodeId],
     ) as ThreadRow[];
-  const threads = await Promise.all(rows.map(rowToThread));
+  const threads = await Promise.all(rows.map((r) => rowToThread(r, !!opts.viaView)));
   // A channel keeps a deleted message's place; on a document it is gone, and a
   // thread with nothing left goes with it.
   if (nodeId.startsWith("nodes/conversations/") || (await isChannelNode(nestId, nodeId))) return threads;
