@@ -2205,6 +2205,8 @@ function MaturityBoardInner({
                 <Input
                   key={b.id}
                   autoFocus
+                  // Select the name so typing replaces it, not appends to it (po-1691).
+                  onFocus={(e) => e.currentTarget.select()}
                   value={renaming.value}
                   onChange={(e) => setRenaming({ ...renaming, value: e.target.value })}
                   onKeyDown={(e) => {
