@@ -2108,7 +2108,9 @@ export interface WriteOptions {
 async function assertHead(nestId: string, nodeId: string, expectHead: number | undefined): Promise<void> {
   if (expectHead === undefined) return;
   const current = await versions.getCurrentVersion(nestId, nodeId);
-  if (current !== expectHead) {
+  // No recorded history (e.g. a document synced from disk): nothing to
+  // conflict with, as X-Base-Version has always treated it.
+  if (current !== 0 && current !== expectHead) {
     throw new VersionConflictError(
       `This document changed while you were looking at it (now v${current}, you saw v${expectHead}). Reload and try again.`,
       current,
