@@ -117,9 +117,9 @@ sharingRoutes.patch("/collaborators/:collabId", async (c) => {
 
   const db = getDb();
   const row = (await db.get(
-    "SELECT user_id, permission FROM nest_collaborators WHERE id = ? AND nest_id = ?",
+    "SELECT c.user_id, c.permission, u.email FROM nest_collaborators c LEFT JOIN users u ON u.id = c.user_id WHERE c.id = ? AND c.nest_id = ?",
     [c.req.param("collabId")!, c.req.param("nestId")!],
-  )) as { user_id: string; permission: string } | undefined;
+  )) as { user_id: string; permission: string; email?: string } | undefined;
   // A system stays a viewer or editor — never a nest admin (CU-wdqcq0538g).
   if (row && body.permission === "admin" && (await isSystemUser(row.user_id))) {
     throw new ValidationError("A system can be a viewer or an editor, never a nest admin.");
@@ -131,7 +131,7 @@ sharingRoutes.patch("/collaborators/:collabId", async (c) => {
   // `from` is this collaborator's level here, never their seat elsewhere (PO-1637).
   if (row) {
     await assertCanGrant([
-      { userId: row.user_id, next: permissionClass(body.permission), from: permissionClass(row.permission) },
+      { userId: row.user_id, next: permissionClass(body.permission), email: row.email, from: permissionClass(row.permission) },
     ]);
   }
   // Scope to the nest in the URL — the guard authorised the caller against

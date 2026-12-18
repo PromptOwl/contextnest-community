@@ -193,21 +193,12 @@ export async function assertCanGrant(changes: GrantChange[]): Promise<void> {
 
   // No store = an internal call (seed, job), not a request: nothing to confirm.
   if (billingConfirmed.getStore() === false) {
-    // Only a caller who named the person by id gets their address looked up;
-    // one who named an address gets back exactly what they sent.
-    const unnamed = [...new Set(raises.filter((r) => !r.email && r.userId).map((r) => r.userId as string))];
-    const emails = new Map<string, string>();
-    if (unnamed.length) {
-      const rows = (await getDb().all(
-        `SELECT id, email FROM users WHERE id IN (${unnamed.map(() => "?").join(",")})`,
-        unnamed,
-      )) as Array<{ id: string; email: string }>;
-      for (const r of rows) emails.set(r.id, r.email);
-    }
+    // The 409 echoes only the address the caller sent: an id is never looked
+    // up, or any admin could turn a user id into an email (PO-1816).
     const seen = new Set<string>();
     const asked: Array<{ email: string | null; from: BillingClass; to: BillingClass }> = [];
     for (const r of raises) {
-      const email = r.email ?? (r.userId ? emails.get(r.userId) : undefined) ?? null;
+      const email = r.email ?? null;
       const key = r.userId ?? `email:${(email ?? "").toLowerCase()}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -264,7 +255,7 @@ export async function assertCanAddAccountOwner(email: string): Promise<void> {
   const user = (await getDb().get("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", [email])) as
     | { id: string }
     | undefined;
-  await assertCanGrant([{ userId: user?.id ?? null, next: "user" }]);
+  await assertCanGrant([{ userId: user?.id ?? null, next: "user", email }]);
 }
 
 async function assertAccountOwnerSlot(email: string, max: number): Promise<void> {
