@@ -143,7 +143,7 @@ export function withStage(
   rules: Pick<TaskRules, "default_stage_tag" | "exclusive_namespaces">,
 ): string[] {
   const ns = stageNamespaceOf(rules);
-  if (!ns) throw new ValidationError("This nest has no stage group to move a task in.");
+  if (!ns) throw new ValidationError("this nest has no stage column");
   const value = typeof stage === "string" ? bareTag(stage) : "";
   if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(value)) {
     throw new ValidationError("stage must be a stage name like \"doing\"");

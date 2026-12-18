@@ -969,33 +969,15 @@ nodeRoutes.patch("/:nodeId{.+}", async (c) => {
     });
   }
 
-  // Conflict detection via X-Base-Version header — REST-only contract. A body
-  // base_version is the same check, made inside the write lock (below); the
-  // two must agree when both are sent.
+  // Conflict detection: the X-Base-Version header (REST) or the body's
+  // base_version (MCP-shaped callers, the view bridge). One check, made by
+  // updateNode inside the write lock; the two must agree when both are sent.
   const baseVersionHeader = c.req.header("X-Base-Version");
-  if (baseVersionHeader && body.base_version !== undefined && parseInt(baseVersionHeader, 10) !== body.base_version) {
+  const headerBase = baseVersionHeader ? parseInt(baseVersionHeader, 10) : undefined;
+  if (headerBase !== undefined && body.base_version !== undefined && headerBase !== body.base_version) {
     throw new ValidationError("base_version mismatch: the X-Base-Version header and the body's base_version differ");
   }
-  if (baseVersionHeader && body.base_version === undefined) {
-    const baseVersion = parseInt(baseVersionHeader, 10);
-    const conflict = await versions.checkConflict(nestId, nodeId, baseVersion);
-    if (conflict.conflict) {
-      console.warn(
-        `[version-conflict] nest=${nestId} node=${nodeId} base=${baseVersion} current=${conflict.currentVersion} updated_by=${conflict.updatedBy ?? "?"}`,
-      );
-      return c.json(
-        {
-          error: "Version conflict",
-          your_version: baseVersion,
-          current_version: conflict.currentVersion,
-          updated_by: conflict.updatedBy,
-          updated_at: conflict.updatedAt,
-          rejected_content: body.content || body.append || null,
-        },
-        409,
-      );
-    }
-  }
+  const baseVersion = body.base_version ?? headerBase;
 
   const authorEmail = await getUserEmail(c);
 
@@ -1046,11 +1028,26 @@ nodeRoutes.patch("/:nodeId{.+}", async (c) => {
       ...viewFromBody(body),
     },
     authorEmail,
-    body.base_version !== undefined ? { expectHead: body.base_version } : {},
+    baseVersion !== undefined ? { expectHead: baseVersion } : {},
     );
   } catch (err) {
     if (err instanceof VersionConflictError) {
-      return c.json({ error: "Version conflict", your_version: body.base_version, current_version: err.currentVersion }, 409);
+      // Who changed it, for the 409 (a read only: the check itself was the lock's).
+      const last = await versions.checkConflict(nestId, nodeId, baseVersion!);
+      console.warn(
+        `[version-conflict] nest=${nestId} node=${nodeId} base=${baseVersion} current=${err.currentVersion} updated_by=${last.updatedBy ?? "?"}`,
+      );
+      return c.json(
+        {
+          error: "Version conflict",
+          your_version: baseVersion,
+          current_version: err.currentVersion,
+          updated_by: last.updatedBy,
+          updated_at: last.updatedAt,
+          rejected_content: body.content || body.append || null,
+        },
+        409,
+      );
     }
     throw err;
   }
