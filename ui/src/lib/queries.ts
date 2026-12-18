@@ -1192,6 +1192,8 @@ export const reads = {
       queryKey: keys.nodeRelations(nestId, nodeId),
       queryFn: () => api.listRelations(nestId, nodeId),
       staleTime: STALE.listing,
+      // A blocker closed in another tab: the open task's Blocked badge updates on return (po-1799).
+      refetchOnWindowFocus: "always",
     }),
   nodeAnnotations: (nestId: string, nodeId: string) =>
     queryOptions({
