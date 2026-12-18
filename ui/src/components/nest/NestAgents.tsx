@@ -20,6 +20,22 @@ function stateLine(a: HiredAgent): string {
   return c.kind === "connected" ? `Connected, last contact ${relTime(c.at.toISOString())}` : c.kind === "waiting" ? "Waiting for first contact" : "No contact yet";
 }
 
+/** What an agent is here and what it may do (po-1803), beside the Collaborators and Stewards notes. */
+export function AgentsNote() {
+  return (
+    <p className="mt-0.5 space-y-1 text-sm text-muted-foreground" data-testid="nest-agents-note">
+      <span className="block">
+        <strong className="font-medium text-foreground">Software that works in this nest</strong> — it reads documents,
+        answers when someone @mentions it in a channel and drafts changes.
+      </span>
+      <span className="block">
+        An agent added with a key is an editor of this nest only. Its edits go through the same review as a person&rsquo;s,
+        and it cannot approve or change who has access. Let go removes its key and its access; what it wrote stays.
+      </span>
+    </p>
+  );
+}
+
 export function NestAgents({ nestId, nestName, me, admin }: { nestId: string; nestName: string; me: string; admin: boolean }) {
   const qc = useQueryClient();
   const list = useQuery({ queryKey: ["hire", nestId], queryFn: () => listHired(nestId) });
@@ -40,7 +56,10 @@ export function NestAgents({ nestId, nestName, me, admin }: { nestId: string; ne
   return (
     <section aria-label="Agents" className="space-y-3" data-testid="nest-agents-section">
       <div className="flex items-center justify-between gap-3">
-        <h3 className="text-base font-semibold">Agents</h3>
+        <div className="min-w-0">
+          <h3 className="text-base font-semibold">Agents</h3>
+          <AgentsNote />
+        </div>
         <Button size="sm" variant="outline" onClick={() => setAdding(true)} data-testid="nest-agents-add">
           <Plus className="mr-1.5 h-4 w-4" aria-hidden />
           Add an agent
