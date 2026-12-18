@@ -2107,10 +2107,8 @@ export interface WriteOptions {
  *  Call inside the node's write lock. */
 async function assertHead(nestId: string, nodeId: string, expectHead: number | undefined): Promise<void> {
   if (expectHead === undefined) return;
-  const current = await versions.getCurrentVersion(nestId, nodeId);
-  // No recorded history (e.g. a document synced from disk): nothing to
-  // conflict with, as X-Base-Version has always treated it.
-  if (current !== 0 && current !== expectHead) {
+  const current = await versions.headConflict(nestId, nodeId, expectHead);
+  if (current !== null) {
     throw new VersionConflictError(
       `This document changed while you were looking at it (now v${current}, you saw v${expectHead}). Reload and try again.`,
       current,
