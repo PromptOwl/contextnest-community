@@ -22,7 +22,6 @@ const entitlement: Record<string, any> = {
   plan: "enterprise",
   maxUsers: null,
   maxAccountOwners: null,
-  maxSubscribers: null,
 };
 
 async function req(method: string, path: string, body: unknown, u: U, confirm = false) {
@@ -85,7 +84,7 @@ describe("PO-1637: the billing confirm reveals nothing about another organizatio
     expect(blank(existing.text, alice.email)).toBe(blank(missing.text, NOBODY));
     const body = JSON.parse(existing.text);
     expect(body.code).toBe("billing_confirm");
-    expect(body.changes).toEqual([{ email: alice.email, from: "viewer", to: "subscriber" }]);
+    expect(body.changes).toEqual([{ email: alice.email, from: "viewer", to: "user" }]);
     expect(existing.text).not.toContain(alice.userId);
   });
 
@@ -116,7 +115,7 @@ describe("PO-1637: the billing confirm reveals nothing about another organizatio
     expect(existing.structuredContent).toMatchObject({ code: "BILLING_CONFIRMATION_REQUIRED" });
     expect(blank(JSON.stringify(existing), alice.email)).toBe(blank(JSON.stringify(missing), NOBODY));
     expect(JSON.stringify(existing)).not.toContain(alice.userId);
-    expect(existing.content[0].text).toMatch(/viewer → editor/);
+    expect(existing.content[0].text).toMatch(/viewer → seat/);
   });
 
   // Rollup 4 (PO-1779), review finding 4 on #704: a document grant confirms an
@@ -154,18 +153,22 @@ describe("PO-1637: the billing confirm reveals nothing about another organizatio
   });
 
   it("EX-6: a role change reports this grant's own level, and a demotion never asks", async () => {
-    expect((await req("POST", `/nests/${globexNest}/collaborators`, { email: bob.email, permission: "write" }, carol, true)).status).toBe(201);
+    // Bob already holds a seat (editor in Acme); in Globex he starts as a viewer.
+    expect((await req("POST", `/nests/${acmeNest}/collaborators`, { email: bob.email, permission: "write" }, aliceOwner, true)).status).toBe(201);
+    expect((await req("POST", `/nests/${globexNest}/collaborators`, { email: bob.email, permission: "read" }, carol)).status).toBe(201);
     const list = JSON.parse((await req("GET", `/nests/${globexNest}/collaborators`, undefined, carol)).text);
     const row = (list.collaborators ?? list).find((c: any) => c.email === bob.email);
-    const up = await req("PATCH", `/nests/${globexNest}/collaborators/${row.id}`, { permission: "admin" }, carol);
+    const up = await req("PATCH", `/nests/${globexNest}/collaborators/${row.id}`, { permission: "write" }, carol);
     expect(up.status).toBe(409);
-    expect(JSON.parse(up.text).changes).toEqual([{ email: bob.email, from: "subscriber", to: "user" }]);
-    expect((await req("PATCH", `/nests/${globexNest}/collaborators/${row.id}`, { permission: "admin" }, carol, true)).status).toBe(200);
-    expect((await req("PATCH", `/nests/${globexNest}/collaborators/${row.id}`, { permission: "write" }, carol)).status).toBe(200);
+    expect(JSON.parse(up.text).changes).toEqual([{ email: bob.email, from: "viewer", to: "user" }]);
+    expect((await req("PATCH", `/nests/${globexNest}/collaborators/${row.id}`, { permission: "write" }, carol, true)).status).toBe(200);
+    // Editor → admin keeps the same seat, so it never asks (PO-1807).
+    expect((await req("PATCH", `/nests/${globexNest}/collaborators/${row.id}`, { permission: "admin" }, carol)).status).toBe(200);
+    expect((await req("PATCH", `/nests/${globexNest}/collaborators/${row.id}`, { permission: "read" }, carol)).status).toBe(200);
   });
 
   it("EX-7: at a full plan the unconfirmed answer is still the confirm, for everyone", async () => {
-    Object.assign(entitlement, { plan: "free", maxUsers: 100, maxAccountOwners: 1, maxSubscribers: 0 });
+    Object.assign(entitlement, { plan: "free", maxUsers: 1, maxAccountOwners: 1 });
     try {
       const existing = await req("POST", `/nests/${globexNest}/collaborators`, { email: aliceOwner.email, permission: "write" }, carol);
       const missing = await req("POST", `/nests/${globexNest}/collaborators`, { email: NOBODY, permission: "write" }, carol);
@@ -175,7 +178,54 @@ describe("PO-1637: the billing confirm reveals nothing about another organizatio
       const capped = await req("POST", `/nests/${globexNest}/collaborators`, { email: NOBODY, permission: "write" }, carol, true);
       expect(capped.status).toBe(402);
     } finally {
-      Object.assign(entitlement, { plan: "enterprise", maxUsers: null, maxAccountOwners: null, maxSubscribers: null });
+      Object.assign(entitlement, { plan: "enterprise", maxUsers: null, maxAccountOwners: null });
     }
+  });
+});
+
+describe("PO-1816: a user id named in a grant reveals nothing", () => {
+  let owen: U;
+  let teamId: string;
+  const RANDOM = "3f2b8c1e-0000-4000-8000-000000000000";
+  const same = (a: string, b: string, idA: string, idB: string) =>
+    expect(a.split(idA).join("<id>")).toBe(b.split(idB).join("<id>"));
+
+  beforeAll(async () => {
+    await resetAuthRateLimit();
+    owen = await registerUser(app, "owen@acme.test");
+    const t = await req("POST", "/teams", { name: "Globex team" }, carol, true);
+    teamId = JSON.parse(t.text).id ?? JSON.parse(t.text).team?.id;
+    expect((await req("POST", `/nests/${globexNest}/teams`, { team_id: teamId }, carol, true)).status).toBeLessThan(300);
+  });
+
+  it("EX-1: POST collaborators by user_id: a real id and a random id get the same 409, with no address", async () => {
+    const real = await req("POST", `/nests/${globexNest}/collaborators`, { user_id: owen.userId, permission: "write" }, carol);
+    const fake = await req("POST", `/nests/${globexNest}/collaborators`, { user_id: RANDOM, permission: "write" }, carol);
+    expect(real.status).toBe(409);
+    expect(real.text).not.toContain(owen.email);
+    same(real.text, fake.text, owen.userId, RANDOM);
+  });
+
+  it("EX-2: POST team members by user_id: a real id and a random id get the same 409, with no address", async () => {
+    const real = await req("POST", `/teams/${teamId}/members`, { user_id: owen.userId, role: "editor" }, carol);
+    const fake = await req("POST", `/teams/${teamId}/members`, { user_id: RANDOM, role: "editor" }, carol);
+    expect(real.status).toBe(409);
+    expect(real.text).not.toContain(owen.email);
+    same(real.text, fake.text, owen.userId, RANDOM);
+  });
+
+  it("EX-3: PATCH a team member who is not on the team answers 404 before the confirm, the same for both", async () => {
+    const real = await req("PATCH", `/teams/${teamId}/members/${owen.userId}`, { role: "admin" }, carol);
+    const fake = await req("PATCH", `/teams/${teamId}/members/${RANDOM}`, { role: "admin" }, carol);
+    expect(real.status).toBe(404);
+    same(real.text, fake.text, owen.userId, RANDOM);
+  });
+
+  it("EX-4: raising a member on the team still asks, names them from the roster, and saves once confirmed", async () => {
+    expect((await req("POST", `/teams/${teamId}/members`, { email: bob.email, role: "viewer" }, carol)).status).toBeLessThan(300);
+    const up = await req("PATCH", `/teams/${teamId}/members/${bob.userId}`, { role: "editor" }, carol);
+    expect(up.status).toBe(409);
+    expect(JSON.parse(up.text).changes).toEqual([{ email: bob.email, from: "viewer", to: "user" }]);
+    expect((await req("PATCH", `/teams/${teamId}/members/${bob.userId}`, { role: "editor" }, carol, true)).status).toBe(200);
   });
 });

@@ -36,7 +36,6 @@ export interface LicenseInfo {
     // predates it sends none, and the server then runs as Free.
     plan?: LicensePlan;
     maxAccountOwners?: number | null;
-    maxSubscribers?: number | null;
   } | null;
   suspended: boolean;
   suspendedReason: string | null;
@@ -72,18 +71,16 @@ export type LicensePlan = "free" | "trial" | "self_hosted" | "enterprise";
 
 export interface Entitlement {
   plan: LicensePlan;
-  /** Billed users: Account Owners, nest owners, admins, reviewers. */
+  /** Seats: Account Owners, nest owners, admins, reviewers and editors. */
   maxUsers: number | null;
   maxAccountOwners: number | null;
-  /** Editors. Free has none: adding one is a paid action. */
-  maxSubscribers: number | null;
 }
 
 const PLAN_DEFAULTS: Record<LicensePlan, Omit<Entitlement, "plan">> = {
-  free: { maxUsers: 10, maxAccountOwners: 1, maxSubscribers: 0 },
-  trial: { maxUsers: 30, maxAccountOwners: null, maxSubscribers: null },
-  self_hosted: { maxUsers: 30, maxAccountOwners: null, maxSubscribers: null },
-  enterprise: { maxUsers: null, maxAccountOwners: null, maxSubscribers: null },
+  free: { maxUsers: 10, maxAccountOwners: 1 },
+  trial: { maxUsers: 30, maxAccountOwners: null },
+  self_hosted: { maxUsers: 30, maxAccountOwners: null },
+  enterprise: { maxUsers: null, maxAccountOwners: null },
 };
 
 /** A cap from PromptOwl: null = unlimited, a whole number = the cap, anything
@@ -106,7 +103,6 @@ export function entitlementOf(lic: LicenseInfo | null | undefined): Entitlement 
     plan,
     maxUsers: maxUsers === 0 ? null : maxUsers, // 0 = unlimited (older contract)
     maxAccountOwners: capOr(l.maxAccountOwners, d.maxAccountOwners),
-    maxSubscribers: capOr(l.maxSubscribers, d.maxSubscribers),
   };
 }
 
@@ -588,14 +584,15 @@ async function serverReport(): Promise<{
   if (config.PUBLIC_BASE_URL) server.public_url = config.PUBLIC_BASE_URL;
   try {
     const db = getDb();
-    // Billed users/subscribers (seats.ts), not every account: that's what
+    // Seats in use (seats.ts), not every account: that's what
     // the plan caps. Imported lazily — seats.ts imports this module.
     const { countBilled } = await import("./seats.js");
-    const { users, subscribers } = await countBilled();
+    const { users } = await countBilled();
     const nests =
       ((await db.get("SELECT COUNT(*) as c FROM nests")) as { c: number })?.c ||
       0;
-    return { stats: { users, subscribers, nests: Number(nests) }, server };
+    // subscribers stays on the wire at 0: editors are seats now (po-1807).
+    return { stats: { users, subscribers: 0, nests: Number(nests) }, server };
   } catch {
     return { server };
   }

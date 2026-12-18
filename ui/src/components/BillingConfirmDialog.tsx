@@ -13,9 +13,8 @@ import { BILLING_CONFIRM_EVENT, type BillingChange, type BillingConfirmRequest }
 
 /** Each billing class in the words Settings → License uses (pricing spec v21). */
 export const BILLING_CLASS_LABEL: Record<BillingChange["from"], string> = {
-  viewer: "Viewer (free)",
-  subscriber: "Editor",
-  user: "User (owner, admin or reviewer)",
+  viewer: "Viewer",
+  user: "Seat",
 };
 
 function ChangeLine({ c }: { c: BillingChange }) {
@@ -59,8 +58,8 @@ export function BillingConfirmHost() {
           <AlertDialogDescription asChild>
             <div className="space-y-2">
               <p>
-                Each person is billed once, at their highest role, so someone who already holds this role is not
-                billed again. This change moves:
+                Each person is billed once, so someone who already holds a seat is not billed again. This change
+                moves:
               </p>
               {/* A list only when one change raises several people (e.g. sharing with a team). */}
               {current && current.changes.length === 1 ? (

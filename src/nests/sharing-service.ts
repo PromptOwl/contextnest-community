@@ -20,7 +20,7 @@ import { isEmailish } from "../config.js";
 import { permissionLevel, type NestPermission } from "../shared/access.js";
 import type { NestCollaborator } from "../shared/types.js";
 import { assertCanGrant, permissionClass } from "../auth/seats.js";
-import { agentPrincipalOf, yieldAgentNameTo } from "../agents/principals.js";
+import { agentPrincipalOf, isAgentPrincipalEmail, yieldAgentNameTo } from "../agents/principals.js";
 
 const VALID_PERMISSIONS = ["read", "write", "admin"] as const;
 
@@ -52,6 +52,15 @@ export async function addCollaborator(params: {
     !VALID_PERMISSIONS.includes(params.permission as any)
   ) {
     throw new ValidationError("permission must be read, write, or admin");
+  }
+
+  // A hired agent never adds people, over REST or MCP: a writer's invite
+  // right doesn't pass to the agent they hired (PO-1692).
+  if (
+    isAgentPrincipalEmail(params.grantedByEmail) ||
+    (params.grantedByUserId && (await agentPrincipalOf(params.grantedByUserId)))
+  ) {
+    throw new ForbiddenError("An agent can't add people to a nest. Ask a person on the nest to share it.");
   }
 
   // Escalation cap — no granting above your own level. Checked before any

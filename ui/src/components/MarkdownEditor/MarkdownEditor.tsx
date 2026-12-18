@@ -313,6 +313,8 @@ interface MarkdownEditorProps {
   variant?: "boxed" | "page";
   /** Read-only previews: grow to the text instead of reserving a screen of blank space. */
   compact?: boolean;
+  /** po-1563: no Outline toggle (the New Task dialog, where it covered the description). */
+  hideOutline?: boolean;
   /** Rendered at the toolbar's right end — the document page puts its
    *  document-level switches (source view, Turn into) there. */
   toolbarEnd?: React.ReactNode;
@@ -339,6 +341,7 @@ export const MarkdownEditor = forwardRef<
     autofocus = "end",
     variant = "boxed",
     compact = false,
+    hideOutline = false,
     toolbarEnd,
   }: MarkdownEditorProps,
   ref: ForwardedRef<MarkdownEditorHandle>,
@@ -1710,6 +1713,7 @@ export const MarkdownEditor = forwardRef<
             isPage ? "mt-4 opacity-60 hover:opacity-100" : "border-t px-3",
           )}
         >
+          {!hideOutline && (
           <button
             type="button"
             onMouseDown={(e) => e.preventDefault()}
@@ -1720,6 +1724,7 @@ export const MarkdownEditor = forwardRef<
             <List className="h-3.5 w-3.5" />
             Outline
           </button>
+          )}
           <span className="ml-auto tabular-nums">
             {counts.words} words · {counts.characters} chars
           </span>
@@ -1727,7 +1732,7 @@ export const MarkdownEditor = forwardRef<
       )}
 
       {/* Document outline (TOC) — built from headings, click to jump. */}
-      {editable && outlineOpen && (
+      {editable && outlineOpen && !hideOutline && (
         <div
           className="absolute bottom-9 right-3 z-40 max-h-72 w-64 overflow-y-auto rounded-md border bg-popover py-1 text-popover-foreground shadow-md"
           onMouseDown={(e) => e.preventDefault()}

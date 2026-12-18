@@ -36,12 +36,12 @@ import { useQueryClient } from "@tanstack/react-query";
 import { reads } from "./lib/queries";
 import { ANON_USER_ID } from "./lib/constants";
 import { navigateGuarded } from "./lib/nav-guard";
-import { track } from "./lib/analytics";
+import { pageviewFor, track } from "./lib/analytics";
 import { deepLinkToRetryAfterSignIn, entryDeepLink, nestIdFromLocation, nestPath, nestViewFromLocation } from "./lib/nest-url";
 import { clearParkedDeepLink, deepLinkToOpenOnReturn, parkDeepLink, takeParkedDeepLink } from "./lib/deep-link-return";
 import { nestPageForPath, nestPageForView, nestPages } from "./lib/nest-pages";
 import { DEFAULT_NEST_TAB, NEST_TAB_LABELS, nestTabTarget, retiredNestPageTarget } from "./lib/nest-tabs";
-import { reviewIdFromSearch } from "./lib/review-pane";
+import { myWorkReviewFromSearch, myWorkReviewParam, reviewIdFromSearch } from "./lib/review-pane";
 import { NestPageProvider } from "./lib/nest-page-context";
 import { channelHistoryKey, readChannelDeepLink, writeChannelParams } from "./lib/channel-deep-link";
 import { isLinkPage, nextFromSearch, parkNestReturn, signInAddress, takeNestReturn } from "./lib/sign-in-return";
@@ -69,6 +69,8 @@ const AgentDocsPage = lazyNamed(() => import("./components/AgentDocsPage"), "Age
 const ActivityTracePage = lazyNamed(() => import("./components/ActivityTracePage"), "ActivityTracePage");
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
+import { mayCreateDocuments } from "@/lib/new-document";
+import { nestViewAt } from "@/lib/doc-back";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import { BetaBadge } from "@/components/ui/beta-badge";
@@ -284,6 +286,8 @@ const nodeKey = (view: View): string | null => {
     return `${view.nestId}/${view.readerDoc}`;
   // Channels: each channel, and each thread opened in it, is a Back stop.
   if (view.page === "channels") return channelHistoryKey(view.nestId, view.channel, view.thread);
+  // My Work: each change opened beside the list is a Back stop (PO-1825).
+  if (view.page === "dashboard" && view.openReview) return `review:${view.openReview.nestId}/${view.openReview.nodeId}`;
   return null;
 };
 
@@ -322,6 +326,13 @@ export default function App() {
     ...(typeof window !== "undefined"
       ? { tab: appPageIdFromPath(window.location.pathname) ?? DEFAULT_PAGE_ID }
       : {}),
+    // A link to one change in My Work opens it (PO-1825).
+    ...(typeof window !== "undefined" && appPageIdFromPath(window.location.pathname) === "my-work"
+      ? (() => {
+          const r = myWorkReviewFromSearch(window.location.search);
+          return r ? { openReview: r } : {};
+        })()
+      : {}),
   }));
   // Every view change asks the mounted screen first — an editor holding
   // unsaved edits answers with its leave dialog instead of losing them. The
@@ -353,11 +364,6 @@ export default function App() {
   // channel for a URL that named none: Back would land on the bare URL and be
   // sent forward again). Consumed by the next URL write.
   const replaceNextRef = useRef(false);
-  // Route views for product analytics. The SPA keeps one URL, so the view is
-  // the event property; no-op unless the server configured a PostHog key.
-  useEffect(() => {
-    track("$pageview", { page: view.page });
-  }, [view.page]);
   const [showAdminLogin, setShowAdminLogin] = useState(false);
   // /nest/<id> (or legacy ?nest=<id>) deep-link probe; 200 → skip Login,
   // mount NestView.
@@ -888,7 +894,9 @@ export default function App() {
       params.delete("thread");
       params.delete("view");
       params.delete("tab");
-      params.delete("review");
+      // My Work names the change open beside its list (PO-1825).
+      if (view.page === "dashboard" && view.tab === "my-work" && view.openReview) params.set("review", myWorkReviewParam(view.openReview));
+      else params.delete("review");
     }
     const qs = params.toString();
     const path =
@@ -1258,6 +1266,12 @@ export default function App() {
       ...(dashReturnTo ? { goBack: () => setView(dashReturnTo) } : {}),
       initialReview: dashOpenReview ?? null,
       initialSection: dashSection ?? null,
+      selectReview: (rev, opts) => {
+        const cur = viewRef.current;
+        if (cur.page !== "dashboard") return;
+        if (opts?.replace) replaceNextRef.current = true;
+        setView({ ...cur, openReview: rev ?? undefined });
+      },
     }),
     [appNav, dashReturnTo, dashOpenReview, dashSection, setView],
   );
@@ -1394,6 +1408,28 @@ export default function App() {
     }
   }, [currentUserEmail]);
 
+  // The gates below draw a screen in place of the view; the pageview names it.
+  const booting = loading || authMode === null || licenseLoading || deepLinkProbe.status === "loading";
+  const licenseGate = !!licenseStatus && !licenseStatus.valid && licenseStatus.setup_required !== false;
+  const loginGate =
+    !authenticated &&
+    authMode === "key" &&
+    (deepLinkProbe.status !== "ok" || !("nestId" in view || view.page === "docs"));
+  // One $pageview per app page, nest tab, nest and document, and per gate;
+  // none while booting. No-op unless the server configured a PostHog key.
+  const pageview =
+    error || booting
+      ? null
+      : pageviewFor(
+          view.page === "dashboard" ? { ...view, tab: view.tab ?? DEFAULT_PAGE_ID } : view,
+          licenseGate || installingKey ? "license_setup" : loginGate ? "login" : null,
+        );
+  // Keyed on pageview.key alone, on purpose: props is a new object every
+  // render, so depending on it would send a view per render, not per screen.
+  useEffect(() => {
+    if (pageview) track("$pageview", pageview.props);
+  }, [pageview?.key]);
+
   if (error) {
     return (
       <div className="min-h-screen flex items-center justify-center">
@@ -1407,12 +1443,7 @@ export default function App() {
     );
   }
 
-  if (
-    loading ||
-    authMode === null ||
-    licenseLoading ||
-    deepLinkProbe.status === "loading"
-  ) {
+  if (booting) {
     return (
       // Branded, and worded as loading: a bare "Connecting..." on a blank page
       // read as a connection fault rather than a normal boot (CU-wdqcpzzzrr).
@@ -1431,11 +1462,7 @@ export default function App() {
   // it stays open read-only, admins get the specifics in the license banner
   // (with "Install a new key" → the screen below), everyone else a neutral
   // line. setup_required is absent only on a pre-v2 server: keep the old gate.
-  if (
-    licenseStatus &&
-    !licenseStatus.valid &&
-    licenseStatus.setup_required !== false
-  ) {
+  if (licenseGate) {
     return <LicenseSetupPage onActivated={refreshLicense} />;
   }
   if (installingKey) {
@@ -1553,11 +1580,7 @@ export default function App() {
 
   // Unauth + key mode → Login, unless deep-link probe resolved a public nest
   // and the view is still that nest (or Docs) — dashboard pages need an account.
-  if (
-    !authenticated &&
-    authMode === "key" &&
-    (deepLinkProbe.status !== "ok" || !("nestId" in view || view.page === "docs"))
-  ) {
+  if (loginGate) {
     return (
       <>
         <Login />
@@ -1740,7 +1763,7 @@ export default function App() {
                     });
                   }}
                   onNewDocument={
-                    !("nestId" in cur) || (cur.page === "document" && cur.nodeId === "new")
+                    !("nestId" in cur) || !mayCreateDocuments(nestCanEdit) || (cur.page === "document" && cur.nodeId === "new")
                       ? undefined
                       : (folder?: string) =>
                           setView({
@@ -1833,7 +1856,9 @@ export default function App() {
                   className="h-7 w-7 object-contain"
                 />
                 <span className="font-semibold">ContextNest</span>
-                <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
+                {/* po-1758: a narrow bar has no room for the badge beside the
+                    search box, so it goes rather than sit under it. */}
+                <Badge variant="secondary" className={`text-[10px] px-1.5 py-0${withSidebar ? " bar-max-md:hidden" : ""}`}>
                   Community
                 </Badge>
               </>
@@ -2219,6 +2244,10 @@ export default function App() {
                 isAnonOwned: view.isAnonOwned,
                 initialFolder: opts?.folder,
                 initialThreadId: opts?.thread,
+                // Back returns to the list's folder, search and tags (PO-1696).
+                ...(opts?.list
+                  ? { returnTo: { page: "nest" as const, nestId: view.nestId, nestName: view.nestName, isOwner: view.isOwner, isAnonOwned: view.isAnonOwned, ...nestViewAt(opts.list) } }
+                  : {}),
               })
             }
             onOpenTrace={() =>
@@ -2286,6 +2315,17 @@ export default function App() {
               isAnonOwned: doc.isAnonOwned,
               ...opts,
             });
+          // A reader on the new-document URL gets a refusal, not an editor that 403s (PO-1791).
+          if (doc.nodeId === "new" && nestCanEdit === false) {
+            return (
+              <div className="mx-auto mt-16 max-w-md space-y-3 text-center" data-testid="new-document-refused">
+                <p className="text-sm">You can't create documents here. You have read access to this nest.</p>
+                <Button variant="outline" size="sm" onClick={() => openNest()}>
+                  Back to {doc.nestName}
+                </Button>
+              </div>
+            );
+          }
           return (
             <DocumentEditor
               sidebarCollapsed={docSidebarCollapsed}

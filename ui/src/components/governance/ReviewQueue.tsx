@@ -367,10 +367,10 @@ export function ReviewQueue({
                       <div className="flex items-center gap-1">
                         <Avatar className="h-4 w-4">
                           <AvatarFallback className="text-[8px]">
-                            {(request.requestedByName ?? request.requestedBy)[0]?.toUpperCase() || "?"}
+                            {(request.requestedByName ?? displayNameFor(request.requestedBy))[0]?.toUpperCase() || "?"}
                           </AvatarFallback>
                         </Avatar>
-                        <span>{request.requestedByName ?? request.requestedBy}</span>
+                        <span>{request.requestedByName ?? displayNameFor(request.requestedBy)}</span>
                         {request.requestedByOrgContributor && (
                           <Badge
                             variant="outline"

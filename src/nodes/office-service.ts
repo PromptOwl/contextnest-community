@@ -27,7 +27,7 @@ import { join } from "node:path";
 import { v4 as uuid } from "uuid";
 import { resolveNestPath } from "../shared/paths.js";
 import { AppError, NotFoundError, ValidationError } from "../shared/errors.js";
-import { canReadNode } from "../governance/access-guard.js";
+import { canReadNode, withheldDraft } from "../governance/access-guard.js";
 import { getApprovedVersion } from "../governance/version-service.js";
 import { reconstructApproved } from "../governance/approved-body.js";
 import { isPublicReader } from "../shared/access.js";
@@ -301,7 +301,7 @@ export async function readOriginal(
   const publicReader = await isPublicReader(nestId, caller.userId);
   for (const { id } of bindings) {
     if (!(await canReadNode(nestId, id, caller.userId, caller.userEmail))) throw notFound();
-    if (publicReader && !(await approvedVersionNames(nestId, id, file))) throw notFound();
+    if ((publicReader || (await withheldDraft(nestId, id, caller.userId))) && !(await approvedVersionNames(nestId, id, file))) throw notFound();
   }
   const { original } = bindings[0];
   let bytes: Buffer;

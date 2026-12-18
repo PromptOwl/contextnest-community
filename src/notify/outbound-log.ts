@@ -93,7 +93,14 @@ export function redact(text: string, secrets: Array<string | null | undefined> =
   out = out.replace(/\bcnst_[A-Za-z0-9_-]+/g, `cnst_${R}`);
   out = out.replace(/\bhk_[A-Za-z0-9_-]+/g, `hk_${R}`);
   // Common provider key shapes that could ride in a feed or MCP echo.
-  out = out.replace(/\b(sk|pk|rk)-[A-Za-z0-9_-]{16,}/g, `$1-${R}`);
+  out = out.replace(/\b((?:sk|pk|rk)-|(?:sk|rk)_(?:live|test)_)[A-Za-z0-9_-]{16,}/g, `$1${R}`);
+  // Shapes found in document text too (PO-1891: the template secret check uses this).
+  out = out.replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, R);
+  out = out.replace(/\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, R);
+  out = out.replace(/\bAIza[0-9A-Za-z_-]{30,}/g, `AIza${R}`);
+  out = out.replace(/\b([a-z][a-z0-9+.-]*:\/\/[^\s:@/]+:)[^\s@/]+@/gi, `$1${R}@`);
+  // `password: hunter22`, `DB_PASSWORD=…`: a value with a digit spares prose ("Password: use SSO").
+  out = out.replace(/\b([A-Za-z0-9_-]*(?:password|passwd|pwd|secret|api[_-]?key|token|access[_-]?key)["']?\s*[:=]\s*["']?)(?=[^\s"'<>,;&[]*\d)[^\s"'<>,;&[]{6,}/gi, `$1${R}`);
   out = out.replace(/\bxox[abposr]-[A-Za-z0-9-]{10,}/g, `xox-${R}`);
   out = out.replace(/\b(gh[pousr]|github_pat)_[A-Za-z0-9_]{20,}/g, `$1_${R}`);
   out = out.replace(/\b(AKIA|ASIA)[A-Z0-9]{16}\b/g, `$1${R}`);

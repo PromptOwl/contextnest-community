@@ -220,8 +220,8 @@ export interface BillingChange {
   email: string | null;
   /** The name the screen showed for them (RequestOptions.names); client side only. */
   name?: string;
-  from: "viewer" | "subscriber" | "user";
-  to: "viewer" | "subscriber" | "user";
+  from: "viewer" | "user";
+  to: "viewer" | "user";
 }
 export interface BillingConfirmRequest {
   changes: BillingChange[];
@@ -769,8 +769,6 @@ export interface AdminLicense extends LicenseTerms {
   byok?: boolean;
   /** free | trial | self_hosted | enterprise. */
   plan?: string;
-  /** Editors in use and the cap (null = unlimited, 0 = needs a paid plan). */
-  subscribers?: { licensed: number | null; used: number };
   max_account_owners?: number | null;
   /** PromptOwl's page for this key: plan and Upgrade. */
   manage_url?: string | null;
@@ -1985,6 +1983,9 @@ export async function getNest(nestId: string) {
     /** Team chat (C2, PO-1197): the switch is on, the nest's own setting is
      *  on, and the caller is a member. The whole chat UI gates on this. */
     chat?: boolean;
+    /** A one-on-one's shared nest (PO-1556): its readers are the
+     *  conversation's two people, not collaborators (po-1774). */
+    one_on_one?: { stopped: boolean; people: Array<{ email: string; name: string | null }> };
   }>(`/nests/${nestId}`);
 }
 
@@ -2488,7 +2489,8 @@ export async function archiveNode(nestId: string, nodeId: string, reason?: strin
 
 /** Bring an archived document back in the status it left. */
 export async function unarchiveNode(nestId: string, nodeId: string) {
-  return request<{ ok: boolean; status: string }>(`/nests/${nestId}/nodes/${nodeId}/unarchive`, {
+  // title_clash (po-1813): a live document in the same folder took its title meanwhile.
+  return request<{ ok: boolean; status: string; title_clash?: { title: string } }>(`/nests/${nestId}/nodes/${nodeId}/unarchive`, {
     method: "POST",
   });
 }
@@ -4660,8 +4662,12 @@ export async function listHomePeople() {
 /** People the caller already works with — what the add-a-person controls
  *  autocomplete against. An address that appears nowhere here is still valid
  *  to type: that's how you add someone who has no account yet. */
-export async function suggestPeople(q = "") {
-  const query = q.trim() ? `?q=${encodeURIComponent(q.trim())}` : "";
+export async function suggestPeople(q = "", forMention = false) {
+  // forMention (po-1801): only directory people a sent `@name` reaches.
+  const params = new URLSearchParams();
+  if (q.trim()) params.set("q", q.trim());
+  if (forMention) params.set("for", "mention");
+  const query = params.toString() ? `?${params}` : "";
   return request<{
     people: Array<{
       email: string;
@@ -6943,4 +6949,12 @@ export async function getDmNest(nestId: string, conversationId: string) {
 /** Ask, answer or stop. The server takes these from a signed-in session only. */
 export async function dmNestAction(nestId: string, conversationId: string, body: { action: "ask" | "stop" } | { action: "answer"; yes: boolean }) {
   return request<DmNestState>(dmNestPath(nestId, conversationId), { method: "POST", body: JSON.stringify(body) });
+}
+
+/** Documents agents changed in my name, across my nests (GET /me/agent-changes, PO-1699). */
+export async function getMyAgentChanges(opts: { agent?: string; nest?: string; limit?: number; offset?: number } = {}) {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(opts)) if (v !== undefined && v !== "") q.set(k, String(v));
+  const s = q.toString();
+  return request<StreamPage>(`/me/agent-changes${s ? `?${s}` : ""}`);
 }

@@ -31,7 +31,7 @@ function personalVerdict(owner: PersonalNestOwner, userEmail: string): Permissio
     : { allowed: false, reason: personalNestRefusal(owner), role: "viewer" };
 }
 import { config, isEmailish } from "../config.js";
-import { assertCanGrant, stewardClass } from "../auth/seats.js";
+import { assertCanGrant, stewardClass, type BillingClass, type GrantChange } from "../auth/seats.js";
 import { resolveNodeGrant } from "./grants-service.js";
 import {
   type EffectiveRole,
@@ -377,7 +377,7 @@ export async function createStewardRecord(params: {
     }
 
     const userRow = await db.get(
-      "SELECT id FROM users WHERE email = ?",
+      "SELECT id FROM users WHERE LOWER(email) = LOWER(?)",
       [email],
     ) as { id: string } | undefined;
     await assertCanGrant([{ userId: userRow?.id, next: stewardClass(user.role ?? "reviewer"), email }]);
@@ -753,12 +753,14 @@ export async function resolveNestWideRoles(
 export async function stewardCoverageForUser(
   nestId: string,
   userEmail: string,
+  /** po-1568: only rows with one of these roles (editor/reviewer coverage). */
+  opts: { roles?: string[] } = {},
 ): Promise<{ nestWide: boolean; nodeIds: Set<string> }> {
   const db = getDb();
   const rows = (await db.all(
     `SELECT scope, node_pattern, tag_name FROM stewards
-       WHERE nest_id = ? AND is_active = 1 AND LOWER(user_email) = LOWER(?)`,
-    [nestId, userEmail],
+       WHERE nest_id = ? AND is_active = 1 AND LOWER(user_email) = LOWER(?)${opts.roles?.length ? ` AND role IN (${opts.roles.map(() => "?").join(", ")})` : ""}`,
+    [nestId, userEmail, ...(opts.roles ?? [])],
   )) as { scope: string; node_pattern: string | null; tag_name: string | null }[];
 
   const nodeIds = new Set<string>();
@@ -1246,6 +1248,28 @@ export async function syncFromConfig(
   const db = getDb();
   let count = 0;
 
+  // Seat check before anything changes (po-1807): a refused sync leaves the roster as it was.
+  // `from` is the person's current steward level here, so re-syncing the same file raises nothing.
+  const current = (await db.all(
+    "SELECT LOWER(user_email) AS email, role FROM stewards WHERE nest_id = ? AND is_active = 1",
+    [nestId],
+  )) as Array<{ email: string; role: string }>;
+  const held = new Map<string, BillingClass>();
+  for (const r of current) if (stewardClass(r.role) === "user") held.set(r.email, "user");
+  const all = [
+    ...(config.nest ?? []),
+    ...Object.values(config.tags ?? {}).flat(),
+    ...Object.values(config.documents ?? {}).flat(),
+  ];
+  const changes: GrantChange[] = [];
+  for (const entry of all) {
+    const email = entry.email.toLowerCase();
+    const u = (await db.get("SELECT id FROM users WHERE LOWER(email) = ?", [email])) as { id: string } | undefined;
+    const raw = (entry.role || "reviewer") as string;
+    changes.push({ userId: u?.id, email, next: stewardClass(raw === "admin" ? "reviewer" : raw), from: held.get(email) ?? "viewer" });
+  }
+  await assertCanGrant(changes);
+
   // Deactivate existing stewards for this nest (will re-create from config)
   await db.run(
     "UPDATE stewards SET is_active = 0 WHERE nest_id = ?",
@@ -1266,7 +1290,7 @@ export async function syncFromConfig(
     for (const entry of entries) {
       // Look up user by email
       const user = await db.get(
-        "SELECT id FROM users WHERE email = ?",
+        "SELECT id FROM users WHERE LOWER(email) = LOWER(?)",
         [entry.email],
       ) as { id: string } | undefined;
 

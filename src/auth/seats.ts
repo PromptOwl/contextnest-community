@@ -34,25 +34,23 @@ export const BILLING_CONFIRM_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Billing per person (pricing spec §3.3): each person bills once, at their
- * highest role on any nest. Owner, admin, reviewer or server admin = user;
- * editor = subscriber; everyone else = viewer (free).
+ * Billing per person (pricing spec §3.3): each person bills once. Anyone who
+ * authors or approves (owner, admin, reviewer, editor, server admin) holds a
+ * seat ("user"); everyone else is a viewer (free). po-1807: editors are seats.
  */
-export type BillingClass = "user" | "subscriber" | "viewer";
+export type BillingClass = "user" | "viewer";
 
-const RANK: Record<BillingClass, number> = { viewer: 0, subscriber: 1, user: 2 };
-const CLASSES: BillingClass[] = ["viewer", "subscriber", "user"];
+const RANK: Record<BillingClass, number> = { viewer: 0, user: 1 };
+const CLASSES: BillingClass[] = ["viewer", "user"];
 
 /** A nest permission (collaborator, team or grant) as a billing class. */
 export function permissionClass(permission: string | null | undefined): BillingClass {
-  if (permission === "admin" || permission === "owner") return "user";
-  return permission === "write" ? "subscriber" : "viewer";
+  return permission === "admin" || permission === "owner" || permission === "write" ? "user" : "viewer";
 }
 
-/** A steward role: reviewers and admins approve, so they are users. */
+/** A steward role: editors author, reviewers and admins approve; all hold a seat. */
 export function stewardClass(role: string | null | undefined): BillingClass {
-  if (role === "viewer") return "viewer";
-  return role === "editor" ? "subscriber" : "user";
+  return role === "viewer" ? "viewer" : "user";
 }
 
 /**
@@ -64,12 +62,12 @@ export async function billingClasses(): Promise<Map<string, BillingClass>> {
   const db = getDb();
   const [rows, nests, users] = await Promise.all([
     db.all(
-      `SELECT user_id, 2 AS r FROM nests
+      `SELECT user_id, 1 AS r FROM nests
        UNION ALL
-       SELECT user_id, CASE permission WHEN 'admin' THEN 2 WHEN 'write' THEN 1 ELSE 0 END
+       SELECT user_id, CASE WHEN permission IN ('admin', 'write') THEN 1 ELSE 0 END
          FROM nest_collaborators
        UNION ALL
-       SELECT u.id, CASE s.role WHEN 'viewer' THEN 0 WHEN 'editor' THEN 1 ELSE 2 END
+       SELECT u.id, CASE s.role WHEN 'viewer' THEN 0 ELSE 1 END
          FROM stewards s JOIN users u ON LOWER(u.email) = LOWER(s.user_email)
         WHERE s.is_active = 1
           -- a creator auto-stewarding their own document is not a reviewer grant
@@ -130,16 +128,12 @@ function parseJsonArray(json: string | null | undefined): any[] {
 
 function tally(classes: Map<string, BillingClass>) {
   let users = 0;
-  let subscribers = 0;
-  for (const c of classes.values()) {
-    if (c === "user") users++;
-    else if (c === "subscriber") subscribers++;
-  }
-  return { users, subscribers };
+  for (const c of classes.values()) if (c === "user") users++;
+  return { users };
 }
 
-/** Billed users and subscribers on this server — what the license poll reports. */
-export async function countBilled(): Promise<{ users: number; subscribers: number }> {
+/** Seats in use on this server — what the license poll reports. */
+export async function countBilled(): Promise<{ users: number }> {
   return tally(await billingClasses());
 }
 
@@ -199,21 +193,12 @@ export async function assertCanGrant(changes: GrantChange[]): Promise<void> {
 
   // No store = an internal call (seed, job), not a request: nothing to confirm.
   if (billingConfirmed.getStore() === false) {
-    // Only a caller who named the person by id gets their address looked up;
-    // one who named an address gets back exactly what they sent.
-    const unnamed = [...new Set(raises.filter((r) => !r.email && r.userId).map((r) => r.userId as string))];
-    const emails = new Map<string, string>();
-    if (unnamed.length) {
-      const rows = (await getDb().all(
-        `SELECT id, email FROM users WHERE id IN (${unnamed.map(() => "?").join(",")})`,
-        unnamed,
-      )) as Array<{ id: string; email: string }>;
-      for (const r of rows) emails.set(r.id, r.email);
-    }
+    // The 409 echoes only the address the caller sent: an id is never looked
+    // up, or any admin could turn a user id into an email (PO-1816).
     const seen = new Set<string>();
     const asked: Array<{ email: string | null; from: BillingClass; to: BillingClass }> = [];
     for (const r of raises) {
-      const email = r.email ?? (r.userId ? emails.get(r.userId) : undefined) ?? null;
+      const email = r.email ?? null;
       const key = r.userId ?? `email:${(email ?? "").toLowerCase()}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -233,24 +218,11 @@ export async function assertCanGrant(changes: GrantChange[]): Promise<void> {
     }
     const cur = (userId && classes.get(userId)) || "viewer";
     if (RANK[next] <= RANK[cur]) continue;
-    if (cur === "subscriber") after.subscribers--;
-    if (next === "user") after.users++;
-    else after.subscribers++;
+    after.users++;
   }
 
   if (ent.maxUsers != null && after.users > ent.maxUsers && after.users > before.users) {
     throw new PlanLimitError("users", ent.maxUsers, planLimitMessage("users", ent.maxUsers, true));
-  }
-  if (
-    ent.maxSubscribers != null &&
-    after.subscribers > ent.maxSubscribers &&
-    after.subscribers > before.subscribers
-  ) {
-    throw new PlanLimitError(
-      "subscribers",
-      ent.maxSubscribers,
-      planLimitMessage("subscribers", ent.maxSubscribers, true),
-    );
   }
 }
 
@@ -260,18 +232,14 @@ export async function assertCanGrant(changes: GrantChange[]): Promise<void> {
  * error handler picks the audience per request.
  */
 export function planLimitMessage(
-  limit: "users" | "subscribers" | "account_owners",
+  limit: "users" | "account_owners",
   max: number,
   forAdmin: boolean,
 ): string {
   const full =
     limit === "users"
-      ? `This server's plan includes ${max} ${max === 1 ? "user" : "users"} (nest owners, admins and reviewers), and all are in use.`
-      : limit === "subscribers"
-        ? max === 0
-          ? "Editors aren't included in this server's plan."
-          : `This server's plan includes ${max} ${max === 1 ? "editor" : "editors"}, and all are in use.`
-        : `This server's plan includes ${max} account ${max === 1 ? "owner" : "owners"}.`;
+      ? `This server's plan includes ${max} ${max === 1 ? "seat" : "seats"} (people who author or approve), and all are in use.`
+      : `This server's plan includes ${max} account ${max === 1 ? "owner" : "owners"}.`;
   return forAdmin
     ? `${full} Upgrade the plan from Settings → License to add more.`
     : `${full} Ask your server admin to add seats.`;
@@ -279,7 +247,7 @@ export function planLimitMessage(
 
 /**
  * Refuse a new server admin (Account Owner) past the plan's cap — Free has one.
- * A server admin is also a billed user, so the user cap applies too.
+ * A server admin also holds a seat, so the seat cap applies too.
  */
 export async function assertCanAddAccountOwner(email: string): Promise<void> {
   const max = getEntitlement().maxAccountOwners;
@@ -287,7 +255,7 @@ export async function assertCanAddAccountOwner(email: string): Promise<void> {
   const user = (await getDb().get("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", [email])) as
     | { id: string }
     | undefined;
-  await assertCanGrant([{ userId: user?.id ?? null, next: "user" }]);
+  await assertCanGrant([{ userId: user?.id ?? null, next: "user", email }]);
 }
 
 async function assertAccountOwnerSlot(email: string, max: number): Promise<void> {
