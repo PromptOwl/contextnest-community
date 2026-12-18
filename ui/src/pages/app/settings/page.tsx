@@ -1104,14 +1104,17 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
             </Card>
 
             <Card>
-              <CardHeader>
-                <CardTitle className="text-base">Navigation color</CardTitle>
-                <CardDescription>
-                  The color of the left navigation, for everyone on this server.
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
+              {/* The heading sits in the field's first column, so the preview starts level with it (po-1586). */}
+              <CardContent className="pt-6">
                 <NavColorField
+                  heading={
+                    <div className="space-y-1.5">
+                      <CardTitle className="text-base">Navigation color</CardTitle>
+                      <CardDescription>
+                        The color of the left navigation, for everyone on this server.
+                      </CardDescription>
+                    </div>
+                  }
                   value={draft.nav_color ?? ""}
                   error={fieldErrors.nav_color}
                   logoUrl={draft.logo_url || hootieIcon}
