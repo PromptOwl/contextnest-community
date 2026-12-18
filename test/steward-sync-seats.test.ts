@@ -254,3 +254,36 @@ describe("po-1888: the stewards.yaml parser reads the two-line form", () => {
     expect(await stewards()).toEqual(was);
   });
 });
+
+describe("po-1885: an MCP refusal at the seat limit carries its own code", () => {
+  const atLimit = (res: { structuredContent?: any; isError?: boolean; content: { text: string }[] }) => {
+    expect(res.isError, res.content[0].text).toBe(true);
+    expect(res.structuredContent, res.content[0].text).toMatchObject({ code: "PLAN_LIMIT", limit: "users", max: 10 });
+    expect(res.content[0].text).toMatch(SEATS_FULL);
+  };
+
+  it("context_grant write for an 11th person", async () => {
+    expect((await req("POST", `/nests/${nestId}/nodes`, { title: "Plan 1885", content: "# Plan" }, alice, true)).status).toBe(201);
+    atLimit(await mcp(alice.apiKey, "context_grant", { target_type: "document", target: "nodes/plan-1885", email: "p1@co.com", role: "write", confirm_billing: true }));
+  });
+
+  it("context_share_nest write for an 11th person", async () => {
+    atLimit(await mcp(alice.apiKey, "context_share_nest", { email: "p2@co.com", permission: "write", confirm_billing: true }));
+  });
+
+  it("context_assign_steward editor for an 11th person", async () => {
+    atLimit(await mcp(alice.apiKey, "context_assign_steward", { scope: "nest", email: "p3@co.com", role: "editor", confirm_billing: true }));
+  });
+
+  it("context_nest_teams sharing a team with a write member", async () => {
+    const team = await jsonRequest(app, "POST", "/teams", { name: "Writers 1885" }, alice.apiKey);
+    expect((await jsonRequest(app, "POST", `/teams/${team.data.team.id}/members`, { email: "p4@co.com", role: "editor" }, alice.apiKey)).status).toBe(201);
+    atLimit(await mcp(alice.apiKey, "context_nest_teams", { action: "share", team_id: team.data.team.id, confirm_billing: true }));
+  });
+
+  it("bad input keeps VALIDATION_FAILED", async () => {
+    const res = await mcp(alice.apiKey, "context_share_nest", { email: "p5@co.com", permission: "nonsense", confirm_billing: true });
+    expect(res.isError).toBe(true);
+    expect(res.structuredContent?.code).toBe("VALIDATION_FAILED");
+  });
+});

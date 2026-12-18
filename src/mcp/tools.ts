@@ -132,7 +132,7 @@ import {
   type FieldDefinition,
 } from "../nodes/custom-fields.js";
 import { readIndexedNodes } from "../nodes/node-index.js";
-import { AppError, BillingConfirmError } from "../shared/errors.js";
+import { AppError, BillingConfirmError, PlanLimitError } from "../shared/errors.js";
 import { billingConfirmed, confirmBillingToolField, BILLING_CONFIRM_TOOLS } from "../auth/seats.js";
 import { listThreads } from "../annotations/service.js";
 import { withNodeWriteLock, nodeWriteKey } from "../shared/node-write-lock.js";
@@ -277,6 +277,7 @@ export function toolError(
     | "VAULT_BUSY"
     | "PENDING_CONFIRMATION"
     | "BILLING_CONFIRMATION_REQUIRED"
+    | "PLAN_LIMIT"
     | "INTERNAL",
   /** Extra machine-readable fields beside {code, message} — e.g. the access
    *  request hint a refused write carries. */
@@ -2375,6 +2376,11 @@ export async function handleToolCall(
     recordToolAccess(toolName, result, attributed);
     return result;
   } catch (err) {
+    // REST's 402 plan_limit: its own code, so an agent can tell a full plan from bad input (po-1885).
+    if (err instanceof PlanLimitError) {
+      status = 402;
+      return toolError(err.message, "PLAN_LIMIT", { limit: err.limit, max: err.max });
+    }
     if (err instanceof BillingConfirmError) {
       status = 409;
       // Same words as Settings → License and the UI dialog.
@@ -2728,7 +2734,7 @@ async function runNestTeamsTool(
     const refs = await teams.unshareTeamFromNest({ nestId: ctx.nestId, teamId });
     return { text: "Unshared the team from this nest.", data: { teams: refs } };
   } catch (err: any) {
-    if (err instanceof BillingConfirmError) throw err;
+    if (err instanceof BillingConfirmError || err instanceof PlanLimitError) throw err;
     const status = err instanceof AppError ? err.statusCode : undefined;
     const code =
       status === 404 ? "DOCUMENT_NOT_FOUND" : status === 403 ? "UNAUTHORIZED_ACTION" : "VALIDATION_FAILED";
@@ -5596,7 +5602,7 @@ async function runTool(
 
         return `Assigned **${args.email}** as ${args.role || "reviewer"} for ${targetDesc}.`;
       } catch (err: any) {
-        if (err instanceof BillingConfirmError) throw err;
+        if (err instanceof BillingConfirmError || err instanceof PlanLimitError) throw err;
         return toolError(`Failed to assign steward: ${err.message}`, "VALIDATION_FAILED");
       }
     }
@@ -5630,7 +5636,7 @@ async function runTool(
               : "viewer";
         return `Shared this nest with **${args.email}** as ${label}.`;
       } catch (err: any) {
-        if (err instanceof BillingConfirmError) throw err;
+        if (err instanceof BillingConfirmError || err instanceof PlanLimitError) throw err;
         return toolError(`Failed to share nest: ${err.message}`, "VALIDATION_FAILED");
       }
     }
@@ -5675,7 +5681,7 @@ async function runTool(
         });
         return `Shared ${targetType} \`${target}\` with **${args.email}** as ${role}.`;
       } catch (err: any) {
-        if (err instanceof BillingConfirmError) throw err;
+        if (err instanceof BillingConfirmError || err instanceof PlanLimitError) throw err;
         return toolError(`Failed to share: ${err.message}`, "VALIDATION_FAILED");
       }
     }
