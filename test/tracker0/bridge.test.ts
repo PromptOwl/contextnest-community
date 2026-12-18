@@ -364,19 +364,24 @@ describe("move", () => {
 });
 
 describe("comment", () => {
-  it('EX-42 editor ed: the frame posts {op:"comment", task:T1, body:"Repro on iOS 18"} → the bridge sends POST /nests/n1/nodes/nodes/tracker/fix-login/comments with {body:"Repro on iOS 18"}; the result is {ok:true, status:201, comment_id:<id>}, and the comment with that id in GET /nests/n1/nodes/nodes/tracker/fix-login/comments has viaView equal to the via header', async () => {
+  it('EX-42 editor ed: the frame posts {op:"comment", task:T1, body:"Repro on iOS 18"} → the bridge sends POST /nests/n1/nodes/nodes/tracker/fix-login/annotations with {body:"Repro on iOS 18"}; the result is {ok:true, status:201, comment_id:<id>}, and GET …/fix-login/annotations has the comment in threads[].comments[], whose opening message carries client.via_view equal to the via header (TD-6, W-B2)', async () => {
     const { bridge, token } = await openApp(f, ctx.u.ed);
     await bridge.post("h", comment(token(), "Repro on iOS 18"));
     expect(bridge.calls).toHaveLength(1);
-    expect(bridge.calls[0].url).toBe(`/nests/${f.nestId}/nodes/${T1}/comments`);
+    expect(bridge.calls[0].url).toBe(`/nests/${f.nestId}/nodes/${T1}/annotations`);
     expect(bridge.calls[0].init.method).toBe("POST");
     expect(json(bridge.calls[0].init)).toEqual({ body: "Repro on iOS 18" });
     const res = last(bridge);
     expect(res).toMatchObject({ ok: true, status: 201 });
     expect(typeof res.comment_id).toBe("string");
-    const row = (await comments(f)).find((c) => c.id === res.comment_id);
-    expect(row, "the comment with the returned id").toBeTruthy();
-    expect(row.viaView).toBe(VIA);
+    const list = await f.rest(ctx.u.o, "GET", `/nodes/${T1}/annotations`);
+    expect(list.status, JSON.stringify(list.data)).toBe(200);
+    const thread = (list.data.threads ?? []).find((t: any) => (t.comments ?? []).some((c: any) => c.id === res.comment_id));
+    expect(thread, `a thread holding comment ${res.comment_id}: ${JSON.stringify(list.data)}`).toBeTruthy();
+    const opening = thread.comments[0];
+    expect(opening.id).toBe(res.comment_id);
+    expect(opening.body).toBe("Repro on iOS 18");
+    expect(opening.client?.via_view, JSON.stringify(thread)).toBe(VIA);
   });
 });
 
