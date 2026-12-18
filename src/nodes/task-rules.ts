@@ -483,7 +483,9 @@ export function leaveStageRefusal(prior: readonly string[], next: readonly strin
   const had = new Set(prior.map(bareTag));
   const has = new Set(next.map(bareTag));
   const headings = new Set(
-    [...body.matchAll(/^#{1,6}[ \t]+(.+?)[ \t#]*$/gm)].map((m) => m[1].trim().toLowerCase()),
+    // \r too: a pasted or imported body may have Windows line ends. A heading
+    // inside a code fence still counts; the rule is a nudge, not a parser.
+    [...body.matchAll(/^#{1,6}[ \t]+(.+?)[ \t#]*\r?$/gm)].map((m) => m[1].trim().toLowerCase()),
   );
   for (const [stage, sections] of Object.entries(rules.leave_stage_sections ?? {})) {
     const tag = `${ns}:${stage}`;

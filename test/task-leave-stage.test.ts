@@ -134,6 +134,9 @@ describe("leaveStageRefusal (pure)", () => {
   it("the section must be a heading line, not a word in the text", () => {
     expect(leaveStageRefusal(["#stage:backlog"], ["#stage:ready"], "See Examples below", rules)).not.toBeNull();
   });
+  it("a body with Windows line ends has its sections", () => {
+    expect(leaveStageRefusal(["#stage:backlog"], ["#stage:ready"], "## Examples\r\nEX-1\r\n## Access table\r\n| a |\r\n", rules)).toBeNull();
+  });
   it("no rule, no check", () => {
     expect(leaveStageRefusal(["#stage:backlog"], ["#stage:ready"], "", { ...NO_TASK_RULES })).toBeNull();
   });

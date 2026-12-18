@@ -91,12 +91,28 @@ describe("PO-1692: a hired agent's key is scoped to the agent", () => {
     for (const [name, args] of [
       ["context_share_nest", { email: "y@sk.test", permission: "write", confirm_billing: true }],
       ["context_grant", { id: "nodes/scout-note", email: "y@sk.test", role: "write", confirm_billing: true }],
+      ["context_assign_steward", { scope: "nest", email: "y@sk.test", role: "editor", confirm_billing: true }],
+      ["context_set_visibility", { visibility: "public" }],
     ] as const) {
       const out = await call(name, args as any);
       expect(out.error || out.result?.isError, `${name}: ${JSON.stringify(out).slice(0, 200)}`).toBeTruthy();
     }
     const people = await jsonRequest(app, "GET", `/nests/${nestA}/collaborators`, undefined, owner.apiKey);
     expect(JSON.stringify(people.data)).not.toContain("y@sk.test");
+  });
+
+  it("AC-6: the key can't add stewards or teams over REST", async () => {
+    const tries: Array<[string, string, unknown]> = [
+      ["POST", `/nests/${nestA}/stewards`, { scope_type: "nest", email: "y@sk.test", role: "editor" }],
+      ["POST", `/nests/${nestA}/teams`, { team_id: "any" }],
+      ["POST", "/teams", { name: "Scout team" }],
+    ];
+    for (const [method, path, body] of tries) {
+      const r = await jsonRequest(app, method, path, body, scoutKey);
+      expect([401, 403, 404], `${method} ${path} -> ${r.status} ${JSON.stringify(r.data).slice(0, 150)}`).toContain(r.status);
+    }
+    const stewards = await jsonRequest(app, "GET", `/nests/${nestA}/stewards`, undefined, owner.apiKey);
+    expect(JSON.stringify(stewards.data)).not.toContain("y@sk.test");
   });
 
   it("the agent can still read the people list, which its tools use to name people", async () => {

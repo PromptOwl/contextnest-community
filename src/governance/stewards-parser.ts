@@ -123,7 +123,8 @@ function parseEntry(str: string): StewardEntry | null {
 
 /**
  * Load stewards.yaml from a nest's vault directory.
- * Returns null if the file doesn't exist.
+ * Returns null if the file doesn't exist. Throws ValidationError on an
+ * unknown role (PO-1888): a caller must let that reach the person.
  */
 export function loadStewardsConfig(nestId: string): StewardsConfig | null {
   const nestPath = resolveNestPath(nestId);
@@ -146,7 +147,8 @@ export function loadStewardsConfig(nestId: string): StewardsConfig | null {
 }
 
 /**
- * Check if a nest has stewardship configured.
+ * Check if a nest has stewardship configured. Throws like loadStewardsConfig
+ * on a file with an unknown role.
  */
 export function hasStweardshipConfig(nestId: string): boolean {
   return loadStewardsConfig(nestId) !== null;
