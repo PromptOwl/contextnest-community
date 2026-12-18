@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node -e \"process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:'UserPromptSubmit',additionalContext:'Project rule (ContextNest Community): if this request changes code under src/, ui/, tests/ or scripts/, load the dev-workflow skill with the Skill tool before you plan or edit, unless it is already loaded in this conversation. Skip it for docs-only changes.'}}))\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
