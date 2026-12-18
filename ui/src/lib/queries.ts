@@ -965,6 +965,13 @@ export const reads = {
       queryFn: () => api.suggestPeople(q),
       staleTime: STALE.reference,
     }),
+  /** The chat @ picker's directory people (po-1801). */
+  mentionDirectory: (q: string) =>
+    queryOptions({
+      queryKey: [...keys.peopleSuggest(q), "mention"],
+      queryFn: () => api.suggestPeople(q, true),
+      staleTime: STALE.reference,
+    }),
   homeApps: () =>
     queryOptions({
       queryKey: keys.homeApps(),

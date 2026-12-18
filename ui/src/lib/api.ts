@@ -4661,8 +4661,12 @@ export async function listHomePeople() {
 /** People the caller already works with — what the add-a-person controls
  *  autocomplete against. An address that appears nowhere here is still valid
  *  to type: that's how you add someone who has no account yet. */
-export async function suggestPeople(q = "") {
-  const query = q.trim() ? `?q=${encodeURIComponent(q.trim())}` : "";
+export async function suggestPeople(q = "", forMention = false) {
+  // forMention (po-1801): only directory people a sent `@name` reaches.
+  const params = new URLSearchParams();
+  if (q.trim()) params.set("q", q.trim());
+  if (forMention) params.set("for", "mention");
+  const query = params.toString() ? `?${params}` : "";
   return request<{
     people: Array<{
       email: string;

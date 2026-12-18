@@ -1224,6 +1224,8 @@ Scope is deliberately narrow by default, because a single server may hold severa
 
 `q` filters on name or address (substring, case-insensitive); `limit` caps the list (default and max 20). Suggestions are a convenience for the add-a-person pickers — an address that appears nowhere here is still valid to submit (that is how you invite someone with no account yet), and the add itself re-checks permission and the escalation cap.
 
+`for=mention` is what the chat `@` picker sends. It returns only `directory` people, and only while `PEOPLE_SUGGEST_ALL_USERS` is on. A server admin gets the same answer. These are the people outside the nest that a sent `@name` reaches, so the picker never offers someone the message would not reach. While the setting is off, the answer is `{ "people": [] }`.
+
 ---
 
 ## 3c. Named systems (machine identities) — `cnst_sys_…`
