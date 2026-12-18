@@ -4587,10 +4587,13 @@ async function runTool(
       // takes the same per-node check context_update does.
       const deleteCheck = await stewardship.canUserEdit(nestId, node.id, userEmail);
       if (!deleteCheck.allowed) {
-        // Dead end otherwise — point at the request path the UI offers here.
+        // Point at the request path only for someone who may take it: a
+        // viewer is refused there too (po-1761).
+        const canRequest = await canRequestDeletion({ nestId, userId, userEmail, nodeId: node.id });
         return writeRefusal(
           ctx,
-          `You don't have permission to delete "${node.frontmatter.title}": ${deleteCheck.reason}\n\nUse context_request_deletion to ask a nest owner/admin to delete it, with a reason.`,
+          `You don't have permission to delete "${node.frontmatter.title}": ${deleteCheck.reason}` +
+            (canRequest ? "\n\nUse context_request_deletion to ask a nest owner/admin to delete it, with a reason." : ""),
           { type: "node", id: node.id },
         );
       }

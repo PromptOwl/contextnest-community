@@ -283,6 +283,8 @@ describe("context_delete — write gate per role", () => {
       title: "Runbook",
     });
     expect(text).toMatch(/don't have permission to delete/i);
+    // po-1761: a viewer can't request a deletion either, so no pointer to it.
+    expect(text).not.toContain("context_request_deletion");
   });
 
   it("write collaborator can delete, and the node is gone", async () => {
