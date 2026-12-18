@@ -54,7 +54,7 @@ const seats = async () => {
 function writeStewards(rows: Array<[string, string]>) {
   const dir = join(env.dataDir, "nests", nestId);
   mkdirSync(dir, { recursive: true });
-  // One line per entry: the parser reads role only on the "- email:" line.
+  // One line per entry (the two-line form is covered by po-1888 below).
   const body = rows.map(([email, role]) => `  - email: ${email}, role: ${role}\n`).join("");
   writeFileSync(join(dir, "stewards.yaml"), `version: 1\nnest:\n${body}`);
 }
@@ -218,5 +218,39 @@ describe("po-1886: a steward is found whatever the case of the address", () => {
       [nestId, "editor-1@co.com"],
     )) as { user_id: string; email: string } | undefined;
     expect(row?.email).toBe("editor-1@co.com");
+  });
+});
+
+describe("po-1888: the stewards.yaml parser reads the two-line form", () => {
+  /** The form STEWARDSHIP.md shows: role on the line under "- email:". */
+  function writeTwoLine(rows: Array<[string, string]>) {
+    const body = rows.map(([email, role]) => `  - email: ${email}\n    role: ${role}\n`).join("");
+    writeFileSync(join(env.dataDir, "nests", nestId, "stewards.yaml"), `version: 1\nnest:\n${body}`);
+  }
+
+  it("parses role on its own line, and the one-line form the same as before", async () => {
+    const { parseStewardsYaml } = await import("../src/governance/stewards-parser.js");
+    expect(parseStewardsYaml("nest:\n  - email: v@co.com\n    role: viewer\n").nest).toEqual([{ email: "v@co.com", role: "viewer" }]);
+    expect(parseStewardsYaml("nest:\n  - email: v@co.com, role: viewer\n").nest).toEqual([{ email: "v@co.com", role: "viewer" }]);
+    expect(parseStewardsYaml("tags:\n  gtm:\n    - email: e@co.com\n      role: editor\n").tags).toEqual({ gtm: [{ email: "e@co.com", role: "editor" }] });
+  });
+
+  it("a two-line viewer syncs as a viewer and takes no seat on a full server", async () => {
+    const before = await seats();
+    writeTwoLine([[BASE, "reviewer"], ["two-line@co.com", "viewer"]]);
+    const res = await sync(false);
+    expect(res.status, JSON.stringify(res.data)).toBe(200);
+    expect(await stewards()).toContain("two-line@co.com:viewer");
+    expect(await seats()).toBe(before);
+  });
+
+  it("an unknown role is refused with an error that names the entry, and nothing changes", async () => {
+    const was = await stewards();
+    writeTwoLine([[BASE, "reviewer"], ["odd@co.com", "nonsense"]]);
+    const res = await sync(true);
+    expect(res.status).toBe(400);
+    expect(String(res.data.error)).toContain("odd@co.com");
+    expect(String(res.data.error)).toContain("nonsense");
+    expect(await stewards()).toEqual(was);
   });
 });

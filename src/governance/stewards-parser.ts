@@ -9,6 +9,7 @@ import { readFileSync, existsSync } from "fs";
 import { join } from "path";
 import { resolveNestPath } from "../shared/paths.js";
 import type { StewardsConfig, StewardEntry } from "./types.js";
+import { ValidationError } from "../shared/errors.js";
 
 /**
  * Parse a simple YAML-like stewards config.
@@ -76,12 +77,26 @@ export function parseStewardsYaml(content: string): StewardsConfig {
       const entryStr = entryMatch[1].trim();
       const entry = parseEntry(entryStr);
       if (entry) currentEntries.push(entry);
+      continue;
     }
+
+    // The two-line form STEWARDSHIP.md shows: "role:" on the line under "- email:" (po-1888).
+    const roleLine = line.match(/^\s+role:\s*["']?([^\s"',]+)["']?\s*$/);
+    const last = currentEntries[currentEntries.length - 1];
+    if (roleLine && last) last.role = roleLine[1] as any;
   }
 
   flushTarget();
+  for (const e of [...(result.nest ?? []), ...Object.values(result.tags ?? {}).flat(), ...Object.values(result.documents ?? {}).flat()]) {
+    if (e.role && !KNOWN_ROLES.has(e.role)) {
+      throw new ValidationError(`stewards.yaml: ${e.email} has role "${e.role}". Use editor, reviewer or viewer.`);
+    }
+  }
   return result;
 }
+
+// "admin" is the legacy name for reviewer (see syncFromConfig).
+const KNOWN_ROLES = new Set<string>(["editor", "reviewer", "viewer", "admin"]);
 
 function parseEntry(str: string): StewardEntry | null {
   // Could be inline object: { email: foo@bar.com, role: reviewer }
