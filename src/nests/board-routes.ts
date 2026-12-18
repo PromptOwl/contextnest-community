@@ -83,6 +83,11 @@ boardRoutes.post("/:boardId/rank", async (c) => {
     if (typeof task !== "string" || !Number.isInteger(body.base_version)) {
       throw new ValidationError("A rank move from a view needs task and base_version.");
     }
+    // The task moved must be one of the cards ordered: anything else would
+    // reorder cards the move doesn't name. Checked here, for the bridge too.
+    if (!Array.isArray(body.order) || !body.order.includes(task)) {
+      throw new ValidationError("A rank move from a view must name its task in order.");
+    }
     if (!(await callerCanReadNode(nestId, task, c.get("userId")))) return c.json({ error: "Not found" }, 404);
     const current = await getCurrentVersion(nestId, task);
     if (current !== body.base_version) {

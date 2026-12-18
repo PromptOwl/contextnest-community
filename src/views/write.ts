@@ -325,7 +325,8 @@ export const WRITE_BRIDGE_JS = [
   "if(own.call(s,\"body\")){if(typeof s.body!==\"string\"||(k===\"update\"&&t.body_editable!==true))return BAD;b.content=s.body;}",
   "if(own.call(b,\"tags\")){if(!Array.isArray(b.tags))return BAD;for(var g=0;g<b.tags.length;g++){if(typeof b.tags[g]!==\"string\")return BAD;if(b.tags[g].replace(/^#+/,\"\").toLowerCase().indexOf(\"ticket:\")===0)return BAD;}}",
   "if(own.call(b,\"parent\")&&b.parent!==null&&b.parent!==\"\"&&!has(t.ids,b.parent)&&!has(t.parents,b.parent))return NW;",
-  "if(k===\"create\"){b.type=\"task\";return{op:k,method:\"POST\",url:t.nodes.slice(0,-1),body:b};}",
+  // A create may name its folder (POST /nodes checks it); an update never moves a task.
+  "if(k===\"create\"){if(own.call(s,\"folder\")){if(typeof s.folder!==\"string\")return BAD;b.folder=s.folder;}b.type=\"task\";return{op:k,method:\"POST\",url:t.nodes.slice(0,-1),body:b};}",
   "var n=0;for(var x in b){if(own.call(b,x))n++;}if(n===0)return BAD;",
   "b.base_version=bv;b.submit_review=true;return{op:k,method:\"PATCH\",url:t.nodes+enc(op.task),body:b};}",
   // nest-open
