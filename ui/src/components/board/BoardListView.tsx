@@ -49,7 +49,7 @@ import * as api from "../../lib/api";
 import { UNCATEGORIZED, isPersonDimension, namespaceKey, type BoardColumn, type BoardNode, type DimensionKind } from "../../lib/board-dimensions";
 import {
   formatDue,
-  inDoneFolder,
+  isTaskDone,
   isPickedDue,
   localToday,
   moveNeedsReview,
@@ -375,7 +375,7 @@ export function BoardListView({
           <span className="text-muted-foreground/50">—</span>
         );
       case "due":
-        return n.due && !n.completed_at && !inDoneFolder(n.id, doneTags) ? (
+        return n.due && !n.completed_at && !isTaskDone(n.id, n.tags, doneTags) ? (
           <DueChip due={n.due} today={today} editable={false} onChange={() => {}} />
         ) : n.due ? (
           <span className="text-xs text-muted-foreground/70 tabular-nums" title={`Due ${n.due}`}>

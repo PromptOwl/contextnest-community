@@ -9,6 +9,7 @@ import {
   matchesAssigneeFilter,
   matchesBlockedFilter,
   isTaskDone,
+  hiddenAsDone,
   matchesTitleFilter,
   sharedBoardTitle,
   moveNeedsReview,
@@ -223,5 +224,26 @@ describe("po-1243: sharedBoardTitle", () => {
     for (const who of ["bob@acme.dev", "gone@acme.dev", null]) {
       expect(sharedBoardTitle(who, people)).toBe("Shared with everyone on this nest");
     }
+  });
+});
+
+describe("po-1802: a task in a Done stage is done everywhere", () => {
+  it("a bare done tag matches it in a namespace (stage:done), as the server's doneTagSet does", () => {
+    expect(isTaskDone("nodes/acm-13", ["#stage:done"], ["done"])).toBe(true);
+    expect(isTaskDone("nodes/acm-13", ["#stage:doing"], ["done"])).toBe(false);
+  });
+
+  it("Completed → Hide hides a done task that has no completed_at stamp", () => {
+    const n = { id: "nodes/acm-13", tags: ["#stage:done"], completed_at: null };
+    expect(hiddenAsDone(n, 0, ["done"])).toBe(true);
+    expect(hiddenAsDone(n, undefined, ["done"])).toBe(false);
+    expect(hiddenAsDone({ ...n, tags: ["#stage:doing"] }, 0, ["done"])).toBe(false);
+  });
+
+  it("a stamped task still hides by its age", () => {
+    const now = Date.parse("2026-12-18T00:00:00Z");
+    const n = { id: "nodes/x", tags: [], completed_at: "2026-12-10T00:00:00Z" };
+    expect(hiddenAsDone(n, 7, [], now)).toBe(true);
+    expect(hiddenAsDone(n, 30, [], now)).toBe(false);
   });
 });
