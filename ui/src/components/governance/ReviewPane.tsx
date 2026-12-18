@@ -37,6 +37,7 @@ import {
   requestChangesError,
   propertyChanges,
   reviewComparison,
+  reviewedVersion,
   withPropertySummary,
   type ReviewPaneTab,
   type ReviewProperties,
@@ -225,6 +226,22 @@ export function ReviewPane({
     !!node &&
     !api.isPrimeNode(node, primeTags, alwaysIncludeTags);
 
+  // po-1859: pin the first version shown; a later one waits for "Review vN".
+  const [seen, setSeen] = useState<{ nodeId: string; version: number } | null>(null);
+  // A version_changed refusal already told the reviewer (PO-1736): take the reloaded version as read.
+  const [repin, setRepin] = useState(false);
+  useEffect(() => {
+    if (node?.version === undefined) return;
+    if (seen?.nodeId !== nodeId) {
+      setSeen({ nodeId, version: node.version });
+      setRepin(false);
+    } else if (repin && node.version !== seen.version) {
+      setSeen({ nodeId, version: node.version });
+      setRepin(false);
+    }
+  }, [node?.version, nodeId, seen?.nodeId, seen?.version, repin]);
+  const reviewed = reviewedVersion(seen?.nodeId === nodeId ? seen.version : undefined, node?.version, request.version);
+
   const decide = async (kind: "approve" | "changes" | "reject") => {
     if (kind !== "approve") {
       const err = requestChangesError(note);
@@ -237,9 +254,9 @@ export function ReviewPane({
     setProcessing(true);
     setError(null);
     try {
-      // The version on screen: the document's, or while it loads the
+      // The version the reviewer read (po-1859), or while it loads the
       // request's, never none (an omitted version skips the check; R2-F4).
-      if (kind === "approve") await onApprove(note.trim() || undefined, node?.version ?? request.version);
+      if (kind === "approve") await onApprove(note.trim() || undefined, reviewed.publish);
       else if (kind === "reject" && onReject) await onReject(note.trim());
       else await onRequestChanges(note.trim());
     } catch (e) {
@@ -250,6 +267,7 @@ export function ReviewPane({
       // (PO-1736): re-read the document and its request, so the pane shows
       // where it stands and the next Publish carries the new version. Any
       // other refusal leaves the pane as it is, with the server's words.
+      if (code === "version_changed") setRepin(true);
       if (code === "NOT_IN_REVIEW" || code === "version_changed") {
         void qc.invalidateQueries({ queryKey: keys.node(nestId, nodeId) });
         void qc.invalidateQueries({ queryKey: keys.reviewQueue(nestId, "pending") });
@@ -361,6 +379,23 @@ export function ReviewPane({
               />
             )}
             {error && <p className="text-xs text-destructive">{error}</p>}
+            {reviewed.changedTo !== null && (
+              <div className="rounded-md border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900" role="alert" data-testid="review-pane-changed">
+                <p>
+                  Changed while you were away: you opened v{reviewed.publish}; the author saved v{reviewed.changedTo}, which is shown
+                  now. Read it before you publish.
+                </p>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="mt-1.5 h-7"
+                  onClick={() => setSeen({ nodeId, version: reviewed.changedTo! })}
+                  data-testid="review-pane-review-new"
+                >
+                  Review v{reviewed.changedTo}
+                </Button>
+              </div>
+            )}
             <div className={workspace ? "flex flex-col-reverse items-stretch gap-2 [&_button]:w-full" : "flex flex-wrap items-center gap-2"}>
               <div className={workspace ? "flex flex-col items-stretch gap-1" : "mr-auto flex items-center gap-2"}>
                 {mode === "idle" && canEditDraft && (
@@ -451,7 +486,7 @@ export function ReviewPane({
               {mode !== "changes" && mode !== "reject" && (
                 <Button
                   className="bg-green-600 text-white shadow-sm hover:bg-green-700 focus-visible:ring-green-600"
-                  disabled={processing || bodyLoading || !versions}
+                  disabled={processing || bodyLoading || !versions || reviewed.changedTo !== null}
                   onClick={() => decide("approve")}
                   data-testid="review-pane-approve"
                   title="Publishes the change you are reading as the live version."

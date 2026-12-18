@@ -190,3 +190,17 @@ export function withPropertySummary(body: { text: string; unchanged: boolean }, 
   const labels = props.map((p) => p.label).join(", ");
   return body.unchanged ? `Properties only: ${labels}. The text is unchanged.` : `${body.text} Properties: ${labels}.`;
 }
+
+/**
+ * po-1859: the version the reviewer was shown first is the one Publish sends.
+ * A newer one (the author saved while the pane sat in a background tab) is
+ * `changedTo`, and Publish waits until the reviewer has opened it.
+ */
+export function reviewedVersion(
+  pinned: number | undefined,
+  live: number | undefined,
+  requested: number,
+): { publish: number; changedTo: number | null } {
+  if (pinned === undefined) return { publish: live ?? requested, changedTo: null };
+  return { publish: pinned, changedTo: live !== undefined && live !== pinned ? live : null };
+}
