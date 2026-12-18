@@ -198,3 +198,25 @@ describe("PO-1807 EX-15 every agent and team path refuses an 11th seat on a full
     expect(res.data.error).toMatch(SEATS_FULL);
   });
 });
+
+describe("po-1886: a steward is found whatever the case of the address", () => {
+  it("a sync naming a seat holder in other case on a full server succeeds and takes no seat", async () => {
+    // Given: a full server; editor-1@co.com already holds a seat (an editor).
+    const before = await seats();
+    writeStewards([[BASE, "reviewer"], ["Editor-1@Co.com", "reviewer"]]);
+    // When: the sync runs, confirmed.
+    const res = await sync(true);
+    // Then: 200, and the seat count is unchanged.
+    expect(res.status, JSON.stringify(res.data)).toBe(200);
+    expect(await seats()).toBe(before);
+  });
+
+  it("the steward row carries the person's user id", async () => {
+    const { getDb } = await import("../src/db/client.js");
+    const row = (await getDb().get(
+      "SELECT s.user_id, u.email FROM stewards s JOIN users u ON u.id = s.user_id WHERE s.nest_id = ? AND LOWER(s.user_email) = ? AND s.is_active = 1",
+      [nestId, "editor-1@co.com"],
+    )) as { user_id: string; email: string } | undefined;
+    expect(row?.email).toBe("editor-1@co.com");
+  });
+});
