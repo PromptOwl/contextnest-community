@@ -69,6 +69,7 @@ const AgentDocsPage = lazyNamed(() => import("./components/AgentDocsPage"), "Age
 const ActivityTracePage = lazyNamed(() => import("./components/ActivityTracePage"), "ActivityTracePage");
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
+import { mayCreateDocuments } from "@/lib/new-document";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import { BetaBadge } from "@/components/ui/beta-badge";
@@ -1744,7 +1745,7 @@ export default function App() {
                     });
                   }}
                   onNewDocument={
-                    !("nestId" in cur) || (cur.page === "document" && cur.nodeId === "new")
+                    !("nestId" in cur) || !mayCreateDocuments(nestCanEdit) || (cur.page === "document" && cur.nodeId === "new")
                       ? undefined
                       : (folder?: string) =>
                           setView({
@@ -2292,6 +2293,17 @@ export default function App() {
               isAnonOwned: doc.isAnonOwned,
               ...opts,
             });
+          // A reader on the new-document URL gets a refusal, not an editor that 403s (PO-1791).
+          if (doc.nodeId === "new" && nestCanEdit === false) {
+            return (
+              <div className="mx-auto mt-16 max-w-md space-y-3 text-center" data-testid="new-document-refused">
+                <p className="text-sm">You can't create documents here. You have read access to this nest.</p>
+                <Button variant="outline" size="sm" onClick={() => openNest()}>
+                  Back to {doc.nestName}
+                </Button>
+              </div>
+            );
+          }
           return (
             <DocumentEditor
               sidebarCollapsed={docSidebarCollapsed}
