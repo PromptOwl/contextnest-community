@@ -3968,7 +3968,11 @@ async function runTool(
           return `${head}\n${quote}${comments}`;
         })
         .join("\n\n");
-      return `# Comments on "${node.frontmatter.title}" — ${threads.length} thread(s), ${openCount} open\n\n${sections}`;
+      return {
+        text: `# Comments on "${node.frontmatter.title}" — ${threads.length} thread(s), ${openCount} open\n\n${sections}`,
+        // The threads as REST lists them (GET …/annotations), for the same reader.
+        data: { node_id: node.id, title: node.frontmatter.title, threads },
+      };
     }
 
     // ── Comments: write half of context_comments ──────────────────────────

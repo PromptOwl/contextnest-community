@@ -27,10 +27,10 @@ export const APP_RECIPE =
 /** The same recipe over tasks (Tracker 0, PO-1894): a data block bound to a
  *  task selector instead of a table. At most 400 characters. */
 export const TASK_APP_RECIPE =
-  'Task app: a data.select block (fields, board optional) and an html block that writes to it. ' +
+  'Task app: a data.select block and an html block that writes to it. ' +
   'In a user gesture, one op per nest-write: create {set:{title,body}}, update {task,set}, move {task,stage} or {task,rank:{key,order}}, ' +
   'comment {task,body}, with base_version. Stage then rank is two-step, no rollback. nest-open {node} opens a row. ' +
-  '"withheld": needs approval. "read_only": show its message.';
+  '"withheld": unapproved, or an author can\'t read here. "read_only": show its message.';
 
 /** The context_update hint: the same blocks, on an existing view. */
 export const APP_RECIPE_UPDATE_HINT =

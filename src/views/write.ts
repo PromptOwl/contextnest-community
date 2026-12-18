@@ -307,12 +307,14 @@ function inertJson(value: unknown): string {
  *  reason. Plain words, no names. The authors message is also the bridge's
  *  default: it holds for every reason but an unapproved page. */
 const READ_ONLY_AUTHORS =
-  "This app can't save changes here: its view or its page was written by someone who can't write in this nest. " +
-  "An editor can save and approve a new version, or a nest owner or admin can give that person write access. " +
+  "This app can't save changes here: someone who wrote its view or its page can't write in this nest. " +
+  "A nest owner or admin can give them write access again, or an editor can rebuild the app as a new page. " +
   "You can still read what it shows.";
+// No "you can still read": an unapproved page is shown no rows.
 const READ_ONLY_UNAPPROVED =
-  "This app can't save changes here: its page has no approved version yet. " +
-  "Once an editor approves it, the app can save. You can still read what it shows.";
+  "This app can't save changes here: its page has no approved version yet. It can save once the page is approved.";
+/** What a frame's nest-open for a row it wasn't shown gets. */
+export const NOT_OPENABLE_MESSAGE = "This app can only open tasks it shows.";
 export const READ_ONLY_MESSAGE = READ_ONLY_AUTHORS;
 
 export function readOnlyMessage(reason: string): string {
@@ -328,7 +330,7 @@ export const WRITE_BRIDGE_JS = [
   "function conf(n){var e=document.getElementById(n);if(!e)return null;try{var c=JSON.parse(e.textContent||\"\");}catch(x){return false;}return(c&&typeof c===\"object\"&&c.frames&&typeof c.frames===\"object\")?c:false;}",
   'var cfg=conf("cn-write-config");var ro=conf("cn-read-only");',
   "if(cfg===false||ro===false||(cfg&&!cfg.caps)||(!cfg&&!ro))return;",
-  `var RO=${JSON.stringify(READ_ONLY_MESSAGE)};`,
+  `var RO=${JSON.stringify(READ_ONLY_MESSAGE)};var NOM=${JSON.stringify(NOT_OPENABLE_MESSAGE)};`,
   "var own=Object.prototype.hasOwnProperty;var state={};var times=[];",
   "function frameOf(src){var l=document.querySelectorAll(\"iframe[data-cn-block]\");for(var i=0;i<l.length;i++){if(l[i].contentWindow===src)return l[i];}return null;}",
   "function send(win,out){try{win.postMessage(out,\"*\");}catch(e){}}",
@@ -368,10 +370,11 @@ export const WRITE_BRIDGE_JS = [
   // nest-open
   "function openNode(m,src,fr){var id=(typeof m.id===\"string\"&&m.id.length<=64)?m.id:undefined;var node=typeof m.node===\"string\"?m.node:null;",
   "function done(out){out.type=\"nest-open-result\";if(id!==undefined)out.id=id;out.node=node;send(src,out);}",
-  "if(!fr||!isObj(fr.open))return done({ok:false,error:\"not_openable\"});",
+  "function no(){return{ok:false,error:\"not_openable\",message:NOM};}",
+  "if(!fr||!isObj(fr.open))return done(no());",
   "if(!fr.readOnly&&(typeof fr.token!==\"string\"||m.token!==fr.token))return done({ok:false,error:\"bad_token\"});",
   "if(!gesture())return done({ok:false,error:\"no_gesture\"});",
-  "if(!has(fr.open.ids,node)||typeof fr.open.base!==\"string\")return done({ok:false,error:\"not_openable\"});",
+  "if(!has(fr.open.ids,node)||typeof fr.open.base!==\"string\")return done(no());",
   // Top on another origin (the app embedded elsewhere) refuses; the page's
   // own window opens the row instead (PRD 4.4).
   "var url=fr.open.base+encodeURIComponent(node);try{top.location.assign(url);}catch(e){try{location.assign(url);}catch(e2){return done({ok:false,error:\"not_openable\"});}}",
