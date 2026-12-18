@@ -112,4 +112,30 @@ test.describe('Home — Chat plus a rail', { tag: ['@regression', '@area-nest-ho
     await expect(card).toHaveAttribute('data-focused', 'true');
     await expect(card).toBeInViewport();
   });
+
+  test('CN-HOME-005: the Chat nest selector finds a nest by part of its name', async ({ primary_user, commonFunction }) => {
+    test.slow();
+    await primary_user.initialize();
+    const page = primary_user.page;
+    const api = primary_user.myWorkApi;
+    const wanted = await api.createNest(commonFunction.generateEntityName('find-harbor'), 'Seeded by the Home suite');
+    cleanups.push(() => api.deleteNest(wanted.id));
+    const other = await api.createNest(commonFunction.generateEntityName('find-orchard'), 'Seeded by the Home suite');
+    cleanups.push(() => api.deleteNest(other.id));
+
+    // The chat summary is cached for 30 s per person: reload until both new nests are in it.
+    await page.goto('/chat');
+    await expect(async () => {
+      await page.reload();
+      await page.getByTestId('one-chat-scope').click({ timeout: 3_000 });
+      await expect(page.getByRole('option', { name: other.name })).toBeVisible({ timeout: 3_000 });
+    }).toPass({ timeout: 60_000 });
+    const search = page.getByTestId('one-chat-scope-search');
+    await expect(search).toBeFocused(SLOW);
+    await search.pressSequentially(wanted.name.slice(5).toUpperCase());
+    await expect(page.getByRole('option', { name: wanted.name })).toBeVisible(SLOW);
+    await expect(page.getByRole('option', { name: other.name })).toHaveCount(0);
+    await page.getByRole('option', { name: wanted.name }).click();
+    await expect(page.getByTestId('one-chat-scope')).toContainText(wanted.name);
+  });
 });
