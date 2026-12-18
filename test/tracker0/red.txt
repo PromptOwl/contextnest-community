@@ -852,3 +852,20 @@ AssertionError: create V (needs the engine's data {select} arm): 400 {"error":"I
 
 ⎯⎯⎯⎯⎯⎯⎯ Failed Tests 9 ⎯⎯⎯⎯⎯⎯⎯
       Tests  9 failed (9)
+
+## Review round 2 (2026-12-18T03:40Z), test/tracker0/review2.test.ts: 5 tests, 4 red, 1 green (R2-B3 control: with history, stale X-Base-Version still 409)
+# docker run --rm --user 1000:1000 -e HOME=/tmp --memory=2g -e NO_COLOR=1 -v <worktree>:/app -v t0-community-nm:/app/node_modules -w /app node:22 node_modules/.bin/vitest run test/tracker0/review2.test.ts --pool=forks --maxWorkers=1
+# R2-F: the bridge's POST body has no folder key (folder dropped)
+# R2-O REST: 200 with the board, wanted 400
+   × R2-B3 X-Base-Version and documents with no recorded history > R2-B3 a document with no recorded version history (its node_versions rows deleted) is saved by PATCH with X-Base-Version: 1 → 200, as before this branch 131ms
+     → X-Base-Version 1: {"error":"Version conflict","your_version":1,"current_version":0,"rejected_content":"edited"}: expected 409 to be 200 // Object.is equality
+   ✓ R2-B3 X-Base-Version and documents with no recorded history > R2-B3 control: a document WITH history and a stale X-Base-Version still gets 409 with your_version, current_version and rejected_content 154ms
+   × R2-F bridge create with a folder > R2-F editor ed: the frame posts {op:"create", set:{title:"Add SSO", body:"Okta first", tags:["tracker"], folder:"ops"}} → the POST carries folder:"ops", the result is ok, and the task is created in nodes/ops/ 1583ms
+     → expected { title: 'Add SSO', …(3) } to match object { title: 'Add SSO', …(3) }
+   × R2-O a rank move whose task is not in order > R2-O editor ed; board b-1: the frame posts {op:"move", task:T1, rank:{key:"tag:stage::todo", order:["nodes/hr/review-salaries"]}} (T1 not in order) → refused with 400, and b-1's ranks are unchanged 64ms
+     → expected { ok: true, block: 't', …(6) } to match object { ok: false, status: 400 }
+   × R2-O a rank move whose task is not in order > R2-O over REST: POST /nests/n1/boards/b-1/rank with X-CN-Via-View and {key:"tag:stage::todo", order:["nodes/hr/review-salaries"], task:T1, base_version:4} → 400, and b-1's ranks are unchanged 22ms
+     → {"board":{"id":"4a3b214a-e7a6-4ae0-a371-c8743c1e1501","nest_id":"4e603d2a-6594-479b-a096-8d95a9836a79","name":"Tracker board","private":false,"position":0,"created_by":"dca45177-1475-4005-8b09-59fc2f127975","created_by_email":"o@t.test","config":{"dimension":"tag","tagNamespace":"stage","ranks":{"tag:stage::todo":["nodes/tracker/fix-login","nodes/hr/review-salaries"]}},"created_at":"2026-12
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 4 ⎯⎯⎯⎯⎯⎯⎯
+      Tests  4 failed | 1 passed (5)
