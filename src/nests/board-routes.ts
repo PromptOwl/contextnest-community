@@ -17,7 +17,8 @@ import { listBoardItems } from "./board-items.js";
 import { permissionLevel } from "../shared/access.js";
 import { ValidationError } from "../shared/errors.js";
 import { callerCanReadNode } from "../governance/access-guard.js";
-import { headConflict } from "../governance/version-service.js";
+import { conflictMessage, headConflict } from "../governance/version-service.js";
+import { titleForNode } from "../governance/title-resolver.js";
 
 export const boardRoutes = new Hono<AuthEnv>();
 
@@ -91,7 +92,15 @@ boardRoutes.post("/:boardId/rank", async (c) => {
     if (!(await callerCanReadNode(nestId, task, c.get("userId")))) return c.json({ error: "Not found" }, 404);
     const current = await headConflict(nestId, task, body.base_version as number);
     if (current !== null) {
-      return c.json({ error: "Version conflict", your_version: body.base_version, current_version: current }, 409);
+      return c.json(
+        {
+          error: "Version conflict",
+          message: conflictMessage(await titleForNode(nestId, task), body.base_version as number, current),
+          your_version: body.base_version,
+          current_version: current,
+        },
+        409,
+      );
     }
   }
   const board = await rankColumn(

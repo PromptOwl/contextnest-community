@@ -4078,12 +4078,15 @@ export function createApp(): Hono<AuthEnv> {
       return deny(
         403,
         hint
-          ? `You don't have edit access here. Your permission: '${permission}'. You can request write access from the nest owner or an admin (POST /nests/${nestId}/access-requests).`
+          ? // Words a person reads: how to ask, not the route (the hint fields carry that for agents).
+            `You don't have edit access here. Your permission: '${permission}'. You can ask the nest owner or an admin for write access.`
           : `You don't have access to perform this action on this nest. Required permission: '${required}', your permission: '${permission}'. Ask the nest owner or a server admin to grant you ${required} access.`,
         {
           required_permission: required,
           your_permission: permission,
           ...hint,
+          // For agents and scripts: where the ask goes (people get the words above).
+          ...(hint ? { request_access: `POST /nests/${nestId}/access-requests` } : {}),
         },
       );
     }

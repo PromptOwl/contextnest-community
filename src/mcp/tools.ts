@@ -4378,7 +4378,7 @@ async function runTool(
       } catch (err) {
         if (err instanceof VersionConflictError) {
           return toolError(
-            `"${label}" changed since v${args.base_version}: it is now v${err.currentVersion}. Read it again and retry.`,
+            versions.conflictMessage(label, args.base_version, err.currentVersion),
             "VALIDATION_FAILED",
             { conflict: true, current_version: err.currentVersion },
           );

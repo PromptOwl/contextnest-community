@@ -20,6 +20,7 @@ import { attributeRequest, readClient } from "../shared/client-metadata.js";
 import { trackEvent } from "../telemetry/tracker.js";
 import { getDb } from "../db/client.js";
 import * as versions from "../governance/version-service.js";
+import { titleForNode } from "../governance/title-resolver.js";
 import { reconstructApproved } from "../governance/approved-body.js";
 import * as stewardship from "../governance/stewardship-service.js";
 import * as reviews from "../governance/review-service.js";
@@ -1040,6 +1041,7 @@ nodeRoutes.patch("/:nodeId{.+}", async (c) => {
       return c.json(
         {
           error: "Version conflict",
+          message: versions.conflictMessage(await titleForNode(nestId, nodeId), baseVersion, err.currentVersion),
           your_version: baseVersion,
           current_version: err.currentVersion,
           updated_by: last.updatedBy,

@@ -58,7 +58,7 @@ var me = meEl ? JSON.parse(meEl.textContent) : null;  // { id, email, name }
 - Table rows: read and write.
 - `list` blocks (documents that match a selector) and `md` blocks (one document's text): read only. A list gives `id, title, version, status, tags` only.
 - Each write is made as the person who uses the app, with their own permission. In a nest with review on, the change is a draft that goes to review.
-- The page gets data and may write only after the view and the page are approved. Until then it shows no rows (`withheld`) and has no write token.
+- The page gets data and may write only after the view and the page are approved. Until then its data entry is `withheld` and it has no write token: have the page say so in words, e.g. "This view and its page need approval before the data shows."
 
 ## Check it
 

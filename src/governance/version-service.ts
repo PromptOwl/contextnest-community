@@ -323,6 +323,12 @@ export async function headConflict(nestId: string, nodeId: string, expected: num
   return current !== 0 && current !== expected ? current : null;
 }
 
+/** The one sentence a version conflict is told in, wherever it surfaces
+ *  (MCP, PATCH, a view's rank move, so the app shows it too). */
+export function conflictMessage(label: string, yours: number | undefined, current: number): string {
+  return `"${label}" changed since v${yours}: it is now v${current}. Read it again and retry.`;
+}
+
 export async function getCurrentVersion(
   nestId: string,
   nodeId: string,
