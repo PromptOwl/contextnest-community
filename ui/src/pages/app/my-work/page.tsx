@@ -1,7 +1,7 @@
 /**
  * MyWorkPage — My Work (/my-work): tasks assigned to you, the cross-nest review inbox, what you are waiting on, and watcher notifications.
  */
-import { useState, useEffect, type ReactNode } from "react";
+import { useState, useEffect, useRef, type ReactNode } from "react";
 import { EmptyState } from "../../../components/EmptyState";
 import { cn } from "@/lib/utils";
 import * as api from "../../../lib/api";
@@ -40,7 +40,7 @@ import {
   type ReviewQueueKey,
 } from "../../../lib/review-queues";
 import { AssignedTasks } from "../../../components/my-work/AssignedTasks";
-import { emptyPageStepBack, mergeLiveWork } from "../../../lib/my-work-inbox";
+import { bulkReviewToast, emptyPageStepBack, mergeLiveWork } from "../../../lib/my-work-inbox";
 import { requesterName } from "../../../lib/person-name";
 import { refreshAfterDecision } from "../../../lib/decision-refresh";
 import { markDoneTags, openTasks, type TaskStatusFilter } from "../../../lib/my-work-tasks";
@@ -124,6 +124,11 @@ export default function MyWorkPage() {
   // list spans nests. Deletion rows are never selectable — they resolve
   // through their own flow and carry a different decision.
   const [workSelected, setWorkSelected] = useState<Set<string>>(new Set());
+  // Selected rows that left the list before the batch ran (decided elsewhere): the batch reports them as skipped (po-1798).
+  const leftSelection = useRef(new Map<string, string>());
+  useEffect(() => {
+    if (workSelected.size === 0) leftSelection.current.clear();
+  }, [workSelected]);
   const [workBulkAction, setWorkBulkAction] = useState<
     "approve" | "reject" | null
   >(null);
@@ -174,6 +179,10 @@ export default function MyWorkPage() {
   useEffect(() => {
     if (!liveWork) return;
     setWork((prev) => mergeLiveWork(prev, liveWork));
+    const live = new Set(liveWork.items.map((w) => `${w.nest_id}:${w.node_id}`));
+    for (const k of workSelected) {
+      if (!live.has(k)) leftSelection.current.set(k, work.items.find((w) => `${w.nest_id}:${w.node_id}` === k)?.title ?? "One document");
+    }
     pruneSelection(liveWork.items);
     const back = emptyPageStepBack(liveWork);
     if (back !== null) void goToWorkPage(back);
@@ -419,29 +428,25 @@ export default function MyWorkPage() {
       ),
     );
     const succeeded = outcomes.reduce((n, o) => n + o.succeeded, 0);
-    const failed = outcomes.reduce((n, o) => n + o.failed, 0);
     const stillFailing = new Set(
       outcomes.flatMap((o) =>
         o.results.filter((r) => !r.ok).map((r) => `${o.nestId}:${r.nodeId}`),
       ),
     );
     const verb = action === "approve" ? "published" : "rejected";
-    if (failed === 0) {
-      toast.success(`${succeeded} document${succeeded === 1 ? "" : "s"} ${verb}`);
-    } else {
-      // Items fail for different reasons ("not a steward", "already
-      // resolved"), so name each distinct one rather than whichever came first.
-      const titleOf = new Map(chosen.map((w) => [workKey(w), w.title]));
-      const reasons = outcomes.flatMap((o) =>
-        o.results
-          .filter((r) => !r.ok)
-          .map((r) => `${titleOf.get(`${o.nestId}:${r.nodeId}`) ?? "One document"}: ${r.error || "Unknown reason"}`),
-      );
-      toast.warning(`${succeeded} ${verb}, ${failed} could not be`, {
-        description: reasons.join(" "),
-        duration: 10000,
-      });
-    }
+    // Items fail for different reasons ("not a steward", "already
+    // resolved"), so name each distinct one rather than whichever came first.
+    const titleOf = new Map(chosen.map((w) => [workKey(w), w.title]));
+    const reasons = outcomes.flatMap((o) =>
+      o.results
+        .filter((r) => !r.ok)
+        .map((r) => `${titleOf.get(`${o.nestId}:${r.nodeId}`) ?? "One document"}: ${r.error || "Unknown reason"}`),
+    );
+    const skipped = [...leftSelection.current.values()];
+    leftSelection.current.clear();
+    const result = bulkReviewToast({ verb, succeeded, reasons, skipped });
+    if (result.level === "success") toast.success(result.title);
+    else toast.warning(result.title, { description: result.description, duration: 10000 });
     // The open change was just decided in the batch: move the pane to the next
     // change still waiting, as a decision in the pane does, instead of leaving
     // it on a "Not waiting for review" card about a row that is gone (W-4).
