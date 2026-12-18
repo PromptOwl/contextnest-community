@@ -72,6 +72,8 @@ export const keys = {
   // The nest's channel nodes (PO-1189): what the document surfaces leave out.
   // Under keys.nodes so creating or archiving a channel re-reads it.
   channelDocs: (nestId: string) => [...keys.nodes(nestId), "channel-docs"] as const,
+  // The whole-nest listing without channel nodes (po-1880): the document picker.
+  documentNodes: (nestId: string) => [...keys.nodes(nestId), "documents"] as const,
   // Experimental document pins (CU-wdqcq02crw). Under keys.nodes so every
   // document write (rename, move, delete) drops the strip with the listing.
   docPins: (nestId: string) => [...keys.nodes(nestId), "pins"] as const,
@@ -860,6 +862,12 @@ export const reads = {
     queryOptions({
       queryKey: keys.nodes(nestId),
       queryFn: () => api.listNodes(nestId),
+      staleTime: STALE.listing,
+    }),
+  documentNodes: (nestId: string) =>
+    queryOptions({
+      queryKey: keys.documentNodes(nestId),
+      queryFn: async () => asDocumentListing(nestId, await api.listNodes(nestId)),
       staleTime: STALE.listing,
     }),
   folderNodes: (nestId: string, folder: string) =>
