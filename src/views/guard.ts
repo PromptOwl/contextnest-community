@@ -18,7 +18,7 @@
  *
  * A server admin who was never added to the nest is answered 404, as on the
  * view page. Passing records the header (c.var.viaView) for the version's
- * client.via_view and the comment's viaView, and adds `row` to a successful
+ * and the annotation comment's client.via_view, and adds `row` to a successful
  * task write's answer: the task as that view's frame sees it.
  */
 import type { MiddlewareHandler } from "hono";

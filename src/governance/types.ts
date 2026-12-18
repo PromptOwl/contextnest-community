@@ -139,8 +139,6 @@ export interface Comment {
   createdAt: string;
   resolvedBy?: string; // email
   resolvedAt?: string;
-  /** Sent through a live view: its X-CN-Via-View (PO-1894). */
-  viaView?: string;
 }
 
 // One entry in the per-node / per-nest activity log. Aggregates "who did

@@ -55,7 +55,7 @@ export type AuthEnv = {
     clientMetadata?: Record<string, string | number | boolean | undefined>;
     /** The X-CN-Via-View header of a write a live view's bridge sent, once
      *  viewWriteGuard (src/views/guard.ts) has re-checked it. Recorded on the
-     *  version (client.via_view) and on a comment. */
+     *  version and on an annotation comment (client.via_view). */
     viaView?: string;
   };
 };

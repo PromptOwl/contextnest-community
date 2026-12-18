@@ -14,7 +14,7 @@ import { isChannelNode } from "../channels/channel-node.js";
 import { engineCache } from "../nodes/engine.js";
 import { createNode, updateNode, bodyOnly } from "../nodes/service.js";
 import { NotFoundError } from "../shared/errors.js";
-import { serializeClient, type ClientMetadata } from "../shared/client-metadata.js";
+import { deserializeClient, serializeClient, type ClientMetadata } from "../shared/client-metadata.js";
 import { clampAnchor, projectThreadsToMarkdown } from "./projection.js";
 import { unwrapHtmlFence } from "../nodes/html-artifact.js";
 import { ARTIFACT_NODE_TYPE } from "./types.js";
@@ -48,24 +48,37 @@ interface CommentRow {
   run_id: string | null;
   edited_at?: string | null;
   deleted_at?: string | null;
+  client_json?: string | null;
+}
+
+/** What a comment's stored `client` shows every reader: only `via_view`, the
+ *  view a live app's bridge posted it from (the rest of the attribution is
+ *  not returned on this list today, and stays that way). */
+function visibleClient(raw: string | null | undefined): { via_view: string } | undefined {
+  const via = (deserializeClient(raw) as { via_view?: unknown } | undefined)?.via_view;
+  return typeof via === "string" ? { via_view: via } : undefined;
 }
 
 async function loadComments(threadId: string): Promise<AnnotationComment[]> {
   const db = getDb();
   const rows = await db
     .all(
-      "SELECT id, author, body, created_at, run_id, edited_at, deleted_at FROM annotation_comments WHERE thread_id = ? ORDER BY created_at ASC, id ASC",
+      "SELECT id, author, body, created_at, run_id, edited_at, deleted_at, client_json FROM annotation_comments WHERE thread_id = ? ORDER BY created_at ASC, id ASC",
       [threadId],
     ) as Array<Omit<CommentRow, "thread_id">>;
-  return rows.map((r) => ({
-    id: r.id,
-    author: r.author,
-    body: r.body,
-    createdAt: r.created_at,
-    ...(r.run_id ? { runId: r.run_id } : {}),
-    ...(r.edited_at ? { editedAt: r.edited_at } : {}),
-    ...(r.deleted_at ? { deleted: true as const } : {}),
-  }));
+  return rows.map((r) => {
+    const client = visibleClient(r.client_json);
+    return {
+      id: r.id,
+      author: r.author,
+      body: r.body,
+      createdAt: r.created_at,
+      ...(client ? { client } : {}),
+      ...(r.run_id ? { runId: r.run_id } : {}),
+      ...(r.edited_at ? { editedAt: r.edited_at } : {}),
+      ...(r.deleted_at ? { deleted: true as const } : {}),
+    };
+  });
 }
 
 async function rowToThread(row: ThreadRow): Promise<AnnotationThread> {

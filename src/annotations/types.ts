@@ -36,6 +36,8 @@ export interface AnnotationComment {
   author: string; // email
   body: string;
   createdAt: string;
+  /** Only `via_view`: the live view whose app posted it (PO-1894). */
+  client?: { via_view: string };
   /** The agent run that posted it, when one did (migration 060). */
   runId?: string;
   /** When its author last edited it. */
