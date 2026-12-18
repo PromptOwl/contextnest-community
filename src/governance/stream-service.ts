@@ -37,7 +37,7 @@ import type { SqlParam } from "../db/adapter.js";
 import { filterAccessible, wholeNestRead } from "./access-guard.js";
 import { jsonTextValues } from "../db/sql.js";
 import { isPublicReader } from "../shared/access.js";
-import { ensureNodeIndex } from "../nodes/node-index.js";
+import { ensureNodeIndex, ARCHIVED_LIKE } from "../nodes/node-index.js";
 import { normalizeTag } from "./tag-index-service.js";
 import { canUserApproveMany } from "./stewardship-service.js";
 import { deserializeClient } from "../shared/client-metadata.js";
@@ -224,7 +224,7 @@ export function summarize(body: string, title?: string): string {
  *  archived document, so a document count does too (po-1796). A text match on
  *  the indexed frontmatter, as other node_index reads do; `v` is node_versions. */
 export const NOT_ARCHIVED_SQL = `NOT EXISTS (SELECT 1 FROM node_index arc
-  WHERE arc.nest_id = v.nest_id AND arc.node_id = v.node_id AND arc.frontmatter_json LIKE '%"archived":%')`;
+  WHERE arc.nest_id = v.nest_id AND arc.node_id = v.node_id AND arc.frontmatter_json LIKE '${ARCHIVED_LIKE}')`;
 
 /** Not a chat container: a conversation, or a #channel-tagged direct child of
  *  nodes/channels/ (a plain document filed under channels/ stays). */
