@@ -51,6 +51,7 @@ import {
   removeCollaboratorSuccessMessage,
 } from "../lib/collaborator-confirm";
 import { PersonCombobox } from "./PersonCombobox";
+import { useAuth } from "../auth/AuthContext";
 import { SearchableSelect } from "./SearchableSelect";
 import { ROLE_WORDS } from "../../../src/shared/glossary-words";
 import {
@@ -138,6 +139,7 @@ export function CollaboratorManager({
   teamRequest = 0,
   reviewers = false,
 }: CollaboratorManagerProps) {
+  const { welcomeEmailsPerSharerDay } = useAuth();
   const self = (currentUserEmail || "").toLowerCase();
   const callerRank = PERM_RANK[callerPermission] ?? PERM_RANK.read;
   // Admin/owner manage the roster (change role + remove); per the ticket,
@@ -243,7 +245,7 @@ export function CollaboratorManager({
     setNotice(null);
     try {
       const added = await api.addCollaborator(nestId, { email, permission: invitePermission, ...welcomeEmailFields(welcome) });
-      setNotice(shareEmailNotice(added?.email));
+      setNotice(shareEmailNotice(added?.email, welcomeEmailsPerSharerDay));
       if (reviewers && inviteReviewer) {
         try {
           await makeReviewer(email);
@@ -297,7 +299,7 @@ export function CollaboratorManager({
     setNotice(null);
     try {
       const shared = await api.shareNestWithTeam(nestId, selectedTeam, welcomeEmailFields(welcome));
-      setNotice(teamShareEmailNotice(shared?.email));
+      setNotice(teamShareEmailNotice(shared?.email, welcomeEmailsPerSharerDay));
       setWelcome(DEFAULT_WELCOME_CHOICE);
       setSelectedTeam("");
       toast.success("Team shared");

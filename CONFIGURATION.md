@@ -185,7 +185,7 @@ The server prints a loud warning at startup when `AUTH_MODE=open` is active.
 | `NOTIFY_EMAIL_FROM` | _(unset)_ | From address for notification emails. |
 | `NOTIFY_EMAIL_TO` | _(unset)_ | Comma-separated recipients for notification emails. |
 | `NOTIFY_DEBOUNCE_MS` | `15000` | Per-nest buffer window before notifications flush; bursts collapse into one digest message. |
-| `WELCOME_EMAILS_PER_SHARER_DAY` | `20` | Welcome emails one person's shares can send per UTC day (Email a nest). A share past it still adds the person; the response says `email: "not_sent_daily_limit"` and no welcome email goes out. Positive integer. |
+| `WELCOME_EMAILS_PER_SHARER_DAY` | `20` | Welcome emails one person's shares can send per UTC day (Email a nest). A share past it still adds the person; the response says `email: "not_sent_daily_limit"` and no welcome email goes out. Positive integer. Welcome emails also need `PUBLIC_BASE_URL` (their links never come from the request's Host); without it, none is sent (`email: "off"`). The UI reads this value from `/health` (`welcome_emails_per_sharer_day`). |
 | `EMAIL_UNSUB_SECRET` | _(unset — derived from the server's master key)_ | Signs the per-person unsubscribe links in nest emails (`/email/unsubscribe/<token>`). Set it to keep links valid across a change of `SECRETS_KEY`; changing it makes earlier links answer "This link isn't valid". |
 
 ---

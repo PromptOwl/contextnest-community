@@ -535,10 +535,20 @@ export function serverToolNeedsWrite(name: string): boolean {
  * grant read everything while its consent screen mentioned only writing.
  * Both directions are checked here so neither can be forgotten again.
  */
-export function scopeAllows(granted: string[], toolName: string): boolean {
+export function scopeAllows(granted: string[], toolName: string, args?: Record<string, unknown>): boolean {
   const canWrite = granted.includes("nests:write");
   const canRead = canWrite || granted.includes("nests:read");
-  return serverToolNeedsWrite(toolName) ? canWrite : canRead;
+  return serverCallNeedsWrite(toolName, args) ? canWrite : canRead;
+}
+
+/**
+ * Per call, for the one dual tool on the server surface whose read and write
+ * differ only by an argument: reading your nest email switch needs
+ * `nests:read`; setting it (`subscribed` given) needs `nests:write`.
+ */
+function serverCallNeedsWrite(toolName: string, args?: Record<string, unknown>): boolean {
+  if (toolName === NEST_EMAIL_TOOL) return args?.subscribed !== undefined && args?.subscribed !== null;
+  return serverToolNeedsWrite(toolName);
 }
 
 export async function handleServerToolCall(
@@ -907,9 +917,9 @@ function createServerMcp(
       // Scope check. Present only for OAuth callers; undefined means a key or
       // a ticket, which this must not restrict.
       const granted = c.get("oauthScope");
-      if (granted && !scopeAllows(granted, tool.name)) {
+      if (granted && !scopeAllows(granted, tool.name, args)) {
         if (tool.name === ASK_NEST_TOOL) return toCallToolResult(toolError(askReadOnlyRefusal("oauth"), "UNAUTHORIZED_ACTION"));
-        const needed = serverToolNeedsWrite(tool.name)
+        const needed = serverCallNeedsWrite(tool.name, args)
           ? "nests:write"
           : "nests:read";
         return toCallToolResult(
@@ -1198,7 +1208,7 @@ keys beyond \`agent\` and \`session_id\`.
 
 ## MCP (Model Context Protocol)
 
-Streamable HTTP, stateless. Two endpoints:
+Streamable HTTP, stateless. Three endpoints:
 
 - \`${B}/mcp\` — server-level, one connection for everything.
   Tools: \`nest_index\` (call first), then:
@@ -1216,6 +1226,12 @@ Streamable HTTP, stateless. Two endpoints:
   - Feed: \`context_stream\` (every document version across your nests, people and agents)
   - First run: \`context_onboarding\`, \`context_onboarding_update\`, \`context_distill\` (fill a nest from a public site or repo), \`context_recipes\` (what a new nest can start from; pass an id to \`nest_create\`)
   - Control room (workflow plane on): \`context_agent_ledger_org\`, \`context_agent_rollups_org\`
+  - Ask (assistant on): \`context_ask_nest\` (\`nest\`, \`question\`) — no thread or channel needed: answers as you from what you can read, cites documents, writes nothing; daily limits apply. Needs a read-write credential.
+  - Email: \`context_nest_email\` (\`nest\`; omit \`subscribed\` to read whether you get emails about it, pass it to set)
+- \`${B}/mcp/nests/<nest-id>\` — the same server-level tools, scoped to one
+  nest: \`nest\` defaults to it, so you can omit it. This is the address to
+  paste into a claude.ai or Claude Desktop custom connector (OAuth sign-in as
+  yourself); opened in a browser it goes to the nest's Connect panel.
 - \`${B}/nests/<nest-id>/mcp\` — per-nest, the full toolset. Same names as the
   server-level tools without the \`nest\` argument, plus:
   - read: \`context_init\` (operating instructions plus the nest's always-include documents — call first), \`context_instructions_history\`, \`context_export\`, \`context_table_query\`, \`context_versions\`
@@ -1228,7 +1244,8 @@ Streamable HTTP, stateless. Two endpoints:
   - your queue: \`context_my_work\` (reviews, tasks, mentions, saved; \`for_agent\` for threads that tag you), \`context_stream\`
   - memory: \`context_remember\` (a message or thread becomes a node, reviewed like any draft), \`context_correct\`, \`context_decisions\`
   - team chat (when \`TEAM_CHAT_ENABLED\` is on): \`context_channels\`, \`context_channel_read\` (\`since\` for only what is new), \`context_message\`, \`context_message_read\`, \`context_channel_search\`, \`context_channel_knowledge\`, \`context_channel_watch\`, \`context_conversations\`, \`context_conversation_read\`, \`context_channel_members\`, \`context_chat_preferences\`, \`context_presence\`
-  - agents in chat (same switch): \`context_ask_nest\`, \`context_agents\`, \`context_handoff\`, \`context_hire_catalog\`, \`context_hire_agent\`, \`context_hired_agents\`, \`context_agent_identity\`, \`context_agent_recommendations\`, \`context_agent_webhooks\`
+  - ask: \`context_ask_nest\` without \`thread\`/\`channel\` works whenever the assistant is on (read-only, cited); with them it answers inside team chat
+  - agents in chat (same switch): \`context_ask_nest\` (\`thread\`/\`channel\`, \`post\`), \`context_agents\`, \`context_handoff\`, \`context_hire_catalog\`, \`context_hire_agent\`, \`context_hired_agents\`, \`context_agent_identity\`, \`context_agent_recommendations\`, \`context_agent_webhooks\`
   - control room (workflow plane on): \`context_agent_register\`, \`context_agent_run_start\`, \`context_agent_run_step\`, \`context_agent_run_close\`, \`context_agent_ledger\`, \`context_agent_ledger_trace\`, \`context_agent_ledger_export\`, \`context_agent_rollups\`
   - admin: \`context_instructions_update\` (owner/admin: replace CONTEXT.md), \`context_deletion_queue\`, \`context_resolve_deletion\`, \`context_access_requests\`, \`context_resolve_access_request\`, \`context_unsynced_list\`, \`context_sync_folder\`
   - \`workflow_*\` (runs, edges, edge types) when the nest's workflow plane is on

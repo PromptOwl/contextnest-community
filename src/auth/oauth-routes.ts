@@ -53,6 +53,8 @@ const GRANTABLE = new Set([SCOPE_READ, SCOPE_WRITE, SCOPE_OFFLINE]);
 // Registration is open and unauthenticated, so cap it. Generous per IP:
 // hosted connectors (claude.ai) register from a few shared vendor addresses.
 const REGISTER_LIMIT = { max: 60, windowMs: 10 * 60_000 };
+/** Per IP across every redirect host (a client varying its host still stops here). */
+const REGISTER_IP_CEILING = { max: 600, windowMs: 10 * 60_000 };
 const MAX_REDIRECT_URIS = 10;
 const MAX_REDIRECT_URI_LENGTH = 2048;
 // The secrets are 256-bit, so these only bound cheap request floods.
@@ -197,17 +199,22 @@ function redirectUriAllowed(registered: string[], presented: string): boolean {
 }
 
 oauthRoutes.post("/register", async (c) => {
+  // One ceiling per IP, checked before the body is read, so varying the
+  // redirect host can't mint fresh buckets without limit.
+  if (!tryConsume(`oauth-register:ip:${clientIp(c)}`, REGISTER_IP_CEILING))
+    return oauthError(c, 429, "slow_down", "Too many registrations. Try again later.");
   const body = await c.req.json().catch(() => null);
   const uris: string[] =
     body && typeof body === "object" && Array.isArray(body.redirect_uris)
       ? body.redirect_uris.filter((u: unknown) => typeof u === "string")
       : [];
-  // Keyed by IP and the client's redirect host (Email a nest S15): a team
-  // behind one NAT connecting from a shared email doesn't exhaust one bucket,
-  // while one client registering in a loop still does.
+  // Keyed by IP and the client's redirect hostname (Email a nest S15): a
+  // team behind one NAT connecting from a shared email doesn't exhaust one
+  // bucket, while one client registering in a loop still does. The hostname
+  // has no port, so loopback ports share one bucket.
   let redirectHost = "";
   try {
-    redirectHost = uris[0] ? new URL(uris[0]).host : "";
+    redirectHost = uris[0] ? new URL(uris[0]).hostname : "";
   } catch {
     /* an invalid URI is refused below */
   }

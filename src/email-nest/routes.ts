@@ -5,6 +5,7 @@
  *   page. GET shows one button and writes nothing (link scanners GET every
  *   URL); POST — the button, or a mail client's one-click
  *   `List-Unsubscribe=One-Click` — writes the opt-out. A bad token is a 404.
+ *   Unauthenticated, so lightly rate limited per IP.
  * - `emailMeRoutes` (mounted at /nests/:nestId): `GET/PUT /email/me`
  *   `{ subscribed }`, a person's own switch for emails about the nest (the
  *   Connect modal's "Emails about this nest"; MCP `context_nest_email`).
@@ -16,6 +17,8 @@ import { escapeHtml } from "../notify/email-render.js";
 import { ValidationError } from "../shared/errors.js";
 import { parseUnsubscribeToken, verifyUnsubscribeMac } from "./address.js";
 import { isOptedOut, setOptOut } from "./share.js";
+import { tryConsume } from "../shared/rate-limit.js";
+import { clientIp } from "../shared/request-ip.js";
 
 export const BAD_LINK = "This link isn't valid. Change nest emails from the Connect panel in the nest.";
 
@@ -45,6 +48,17 @@ ${body}
 }
 
 export const emailPublicRoutes = new Hono();
+
+/** Per IP: generous for a person and a mail client's one-click, a bound on floods. */
+const UNSUBSCRIBE_LIMIT = { max: 60, windowMs: 10 * 60_000 };
+export const UNSUBSCRIBE_SLOW_DOWN = "Too many requests. Try again in a few minutes.";
+
+emailPublicRoutes.use("/unsubscribe/*", async (c, next) => {
+  if (!tryConsume(`email-unsubscribe:ip:${clientIp(c)}`, UNSUBSCRIBE_LIMIT)) {
+    return c.html(page("Try again later", `<p style="font-size:15px;line-height:1.6;">${escapeHtml(UNSUBSCRIBE_SLOW_DOWN)}</p>`), 429);
+  }
+  await next();
+});
 
 emailPublicRoutes.get("/unsubscribe/:token", async (c) => {
   const target = await resolveToken(c.req.param("token"));

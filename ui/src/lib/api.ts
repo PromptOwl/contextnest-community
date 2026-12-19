@@ -365,6 +365,7 @@ export async function getHealth() {
     posthog_host?: string;
     /** Mail transport is set up — email/invite publish gates need it. */
     email_configured?: boolean;
+    welcome_emails_per_sharer_day?: number;
     /** Who may create nests; "admins" hides the create CTAs from everyone else. */
     nest_creation?: "admins" | "everyone";
     /** Who may widen a nest to public / org; "admins" = server admins only. */

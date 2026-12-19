@@ -43,7 +43,7 @@ interface TeamShareManagerProps {
 }
 
 export function TeamShareManager({ nestId, onChanged }: TeamShareManagerProps) {
-  const { adminStatus } = useAuth();
+  const { adminStatus, welcomeEmailsPerSharerDay } = useAuth();
   const [shared, setShared] = useState<SharedTeam[]>([]);
   const [myTeams, setMyTeams] = useState<Team[]>([]);
   const [selected, setSelected] = useState<string>("");
@@ -88,7 +88,7 @@ export function TeamShareManager({ nestId, onChanged }: TeamShareManagerProps) {
     setNotice(null);
     try {
       const res = await api.shareNestWithTeam(nestId, selected, welcomeEmailFields(welcome));
-      setNotice(teamShareEmailNotice(res?.email));
+      setNotice(teamShareEmailNotice(res?.email, welcomeEmailsPerSharerDay));
       setWelcome(DEFAULT_WELCOME_CHOICE);
       setSelected("");
       toast.success("Team shared");

@@ -42,17 +42,17 @@ export function welcomeEmailFields(c: WelcomeEmailChoice): { welcome_email: bool
  * What the dialog says after an add, from the server's `email` outcome. Only
  * the two cases a person would not expect; every other outcome is silent.
  */
-export function shareEmailNotice(email: unknown): string | null {
+export function shareEmailNotice(email: unknown, limit = 20): string | null {
   if (email === "not_requested") return "Added. No welcome email was sent; they'll see the nest when they sign in.";
-  if (email === "not_sent_daily_limit") return "Added. We didn't send a welcome email: you've sent today's limit of 20.";
+  if (email === "not_sent_daily_limit") return `Added. We didn't send a welcome email: you've sent today's limit of ${limit}.`;
   return null;
 }
 
 /** A team share answers `{ email: { <userId>: outcome } }`: the first notice that applies. */
-export function teamShareEmailNotice(email: unknown): string | null {
+export function teamShareEmailNotice(email: unknown, limit = 20): string | null {
   if (!email || typeof email !== "object") return null;
   const outcomes = Object.values(email as Record<string, unknown>);
-  return shareEmailNotice(outcomes.find((o) => o === "not_sent_daily_limit") ?? outcomes.find((o) => o === "not_requested"));
+  return shareEmailNotice(outcomes.find((o) => o === "not_sent_daily_limit") ?? outcomes.find((o) => o === "not_requested"), limit);
 }
 
 interface WelcomeEmailOptionsProps {
