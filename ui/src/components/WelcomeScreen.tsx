@@ -933,7 +933,7 @@ export function WelcomeScreen({ state, logoUrl, userName, onOpenNest, onOpenDocu
                   <Check className="h-3.5 w-3.5" aria-hidden /> {uploaded} {uploaded === 1 ? "file is" : "files are"} in your nest.
                 </p>
               )}
-              <StepActions onNext={uploaded ? () => finish("sources") : undefined} onSkip={() => finish("sources", uploaded ? "done" : "skipped")} skipLabel={uploaded ? "Continue" : "Skip for now"} />
+              <StepActions onNext={uploaded ? () => finish("sources") : undefined} onSkip={uploaded ? undefined : () => finish("sources", "skipped")} testId="welcome-sources-next" />
             </div>
           </Step>
 
