@@ -83,6 +83,7 @@ import {
 } from "../lib/nest-tabs";
 import { NestViewSwitch } from "./nest/NestViewSwitch";
 import { NestOpensOnPicker } from "./nest/NestOpensOnPicker";
+import { NestEmailReplies } from "./nest/NestEmailReplies";
 import { NestSetupPage } from "./nest/NestSetupPage";
 import { copyTextWithToast } from "../lib/clipboard";
 import { MetacognitionPanel } from "./MetacognitionPanel";
@@ -2036,6 +2037,7 @@ export function NestView({
                   : null
               }
               onEditReview={() => setShowSettings(true)}
+              email={<NestEmailReplies nestId={nestId} canChange={!!setupRead.data?.access.can_change} />}
               moreParts={moreSettingsParts({
                 review: canManageGovernance && !isReadOnly,
                 chat: !!setupChatSettings.data,

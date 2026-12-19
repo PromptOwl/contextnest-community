@@ -73,7 +73,7 @@ import {
 } from "../lib/connect";
 import { useAuth } from "../auth/AuthContext";
 import { CONNECT_COPY, claudeCodeAddCommand, connectSlug, nestDeepLink } from "../../../src/shared/connect-copy";
-import { NestEmailSwitch } from "./NestEmailSwitch";
+import { NestEmailSelect } from "./NestEmailSelect";
 import { ConnectAgentSection } from "./ConnectAgentSection";
 
 interface ConnectModalProps {
@@ -286,7 +286,7 @@ export function ConnectModal({
               onUseKey={useKey}
             />
           )}
-          {authenticated && authMode !== "open" && emailConfigured && <NestEmailSwitch nestId={nestId} />}
+          {authenticated && authMode !== "open" && emailConfigured && <NestEmailSelect nestId={nestId} />}
 
           {error && (
             <div className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 p-2 text-xs text-red-900">

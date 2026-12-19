@@ -53,6 +53,7 @@ import { SettingsShell } from "./components/SettingsShell";
 import { AppNavProvider, type AppNav } from "./lib/app-nav";
 import { useBrowserAlerts } from "./components/useBrowserAlerts";
 import { useWorkEvents } from "./components/useWorkEvents";
+import { useEmailPresence } from "./components/useEmailPresence";
 import { tabTitleWithCount } from "./lib/browser-alerts";
 import { useBreadcrumbTail, crumbLabelClass, tabTitle, type Crumb } from "./lib/breadcrumb";
 import {
@@ -314,6 +315,7 @@ export default function App() {
     docStreamEnabled,
     agentStreamEnabled,
     surfacesEnabled,
+    emailConfigured,
     loading,
     error,
     logout,
@@ -1145,6 +1147,8 @@ export default function App() {
   const appNavRef = useRef<AppNav | null>(null);
   // One event path for every count that shows what waits on me (PO-1681).
   useWorkEvents(authenticated || authMode === "open", adminStatus?.me?.email ?? null);
+  // The email gate's "I'm here" and the browser's time zone (prd-s4 §5, §6).
+  useEmailPresence(authenticated && authMode !== "open" && emailConfigured);
   const alertCount = useBrowserAlerts({
     me: adminStatus?.me?.email ?? null,
     open: (t) => {
