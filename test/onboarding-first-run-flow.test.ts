@@ -139,6 +139,26 @@ describe("Pick what this nest is for: POST /onboarding/recipe", () => {
   });
 });
 
+describe("EX-7 the pick is guarded in the database", () => {
+  it("EX-7 a pick another server process already won is refused, before anything is applied", async () => {
+    const rex = await registerUser(app, "rex@firstrun.test", "Rex");
+    await jsonRequest(app, "POST", "/onboarding/nest", {}, rex.apiKey);
+    const { getDb } = await import("../src/db/client.js");
+    // Another process's pick landed first: its conditional UPDATE set the column.
+    await getDb().run("UPDATE user_onboarding SET recipe_pick = 'operations' WHERE user_id = ?", [rex.userId]);
+    const r = await jsonRequest(app, "POST", "/onboarding/recipe", { recipe: "ideation" }, rex.apiKey);
+    expect(r.status).toBe(409);
+    const nestId = ((await getDb().get("SELECT nest_id FROM user_onboarding WHERE user_id = ?", [rex.userId])) as { nest_id: string }).nest_id;
+    expect(await getDb().get("SELECT 1 AS x FROM surface_seed_applications WHERE nest_id = ?", [nestId])).toBeFalsy();
+  });
+
+  it("EX-7 records the pick it applied", async () => {
+    const { getDb } = await import("../src/db/client.js");
+    const row = (await getDb().get("SELECT recipe_pick FROM user_onboarding WHERE user_id = ?", [pia.userId])) as { recipe_pick: string | null };
+    expect(row.recipe_pick).toBe("operations");
+  });
+});
+
 describe("MCP parity: context_onboarding_update apply_recipe", () => {
   it("EX-15 applies a recipe to the caller's onboarding nest, once", async () => {
     await jsonRequest(app, "POST", "/onboarding/nest", {}, mia.apiKey);

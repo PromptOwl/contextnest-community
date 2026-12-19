@@ -387,9 +387,19 @@ async function applyMyNestRecipeOnce(
   if (!nest) throw new ValidationError("Create your nest first.");
   if (!recipe) return { nest, recipe: null };
   await assertRecipe(recipe, userId);
-  const seeded = await getDb().get("SELECT 1 AS x FROM surface_seed_applications WHERE nest_id = ?", [nest.id]);
+  const db = getDb();
+  // A nest seeded another way (a recipe at creation, a seed applied by hand) keeps it.
+  const seeded = await db.get("SELECT 1 AS x FROM surface_seed_applications WHERE nest_id = ?", [nest.id]);
   if (seeded) throw new ConflictError("This nest already has a recipe.");
-  return { nest, recipe: await applyRecipe(nest.id, recipe, userId, { keyId, agentSurface }) };
+  // The pick itself is the guard: one conditional UPDATE wins, across server
+  // processes too (the per-person chain above only orders calls in this one).
+  const pick = recipe.libraryNestId ? `${recipe.libraryNestId}:${recipe.seedId}` : recipe.seedId;
+  const won = await db.run("UPDATE user_onboarding SET recipe_pick = ? WHERE user_id = ? AND nest_id = ? AND recipe_pick IS NULL", [pick, userId, nest.id]);
+  if (!won.changes) throw new ConflictError("This nest already has a recipe.");
+  const applied = await applyRecipe(nest.id, recipe, userId, { keyId, agentSurface });
+  // A failed apply leaves nothing to keep: free the pick so the person can try again.
+  if (applied.status === "failed") await db.run("UPDATE user_onboarding SET recipe_pick = NULL WHERE user_id = ? AND recipe_pick = ?", [userId, pick]);
+  return { nest, recipe: applied };
 }
 
 /** The caller must be able to read the nest; one message for every miss. */

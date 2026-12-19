@@ -3111,6 +3111,16 @@ export function runMigrations(db: Database.Database): void {
     }
     recordMigration("119_hootie_home");
   }
+  // 125: the first run's "Pick what this nest is for" (PO-1977): which recipe
+  //   the person picked for the nest Create my nest made. Set by one
+  //   conditional UPDATE before the apply, so two picks from two server
+  //   processes cannot both pass and stack two recipes; cleared again when
+  //   the apply fails, so the person can retry.
+  if (!hasMigration("125_onboarding_recipe_pick")) {
+    const have = new Set((db.prepare("PRAGMA table_info(user_onboarding)").all() as Array<{ name: string }>).map((c) => c.name));
+    if (!have.has("recipe_pick")) db.exec("ALTER TABLE user_onboarding ADD COLUMN recipe_pick TEXT");
+    recordMigration("125_onboarding_recipe_pick");
+  }
   // 120: chat membership rows left behind by people removed from a private
   //   nest (rollup 4 walk-through W-2). They kept the nest in the removed
   //   person's list as a share; every removal path now drops them as it
