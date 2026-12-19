@@ -508,7 +508,9 @@ export function WelcomeScreen({ state, logoUrl, userName, onOpenNest, onOpenDocu
   // 5. recipe
   const recipes = useRecipes();
   const cards = useMemo(() => recipeCards(recipes.data?.recipes), [recipes.data]);
-  const [recipe, setRecipe] = useState<string | null>(null);
+  // The person's own pick; until they make one, the card for their role.
+  const [pickedRecipe, setRecipe] = useState<string | null>(null);
+  const recipe = pickedRecipe ?? suggestedRecipe(role, cards);
   const [applying, setApplying] = useState(false);
   const [applied, setApplied] = useState<{ result: RecipeApplied; name: string } | null>(null);
   // 6. sources
@@ -554,11 +556,6 @@ export function WelcomeScreen({ state, logoUrl, userName, onOpenNest, onOpenDocu
     window.history.replaceState(null, "", `${window.location.pathname}${r.clean}`);
     void qc.invalidateQueries({ queryKey: ONBOARDING_QUERY_KEY });
   }, [qc]);
-
-  // The role pre-picks a card, until the person picks one themselves.
-  useEffect(() => {
-    if (recipe === null && cards.length) setRecipe(suggestedRecipe(role, cards));
-  }, [cards, role, recipe]);
 
   const goTo = (id: FirstRunStepId) => {
     setReached((r) => new Set(r).add(id));
@@ -621,7 +618,7 @@ export function WelcomeScreen({ state, logoUrl, userName, onOpenNest, onOpenDocu
   };
 
   const pickRecipe = async () => {
-    const id = recipe ?? "blank";
+    const id = recipe;
     if (id === "blank") {
       finish("recipe");
       return;
