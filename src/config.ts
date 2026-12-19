@@ -88,6 +88,12 @@ if (!isTestRun) {
   );
 }
 
+/** A whole number ≥ 1 from the environment, else the default. */
+function positiveInt(raw: string | undefined, fallback: number): number {
+  const n = parseInt(raw || "", 10);
+  return Number.isFinite(n) && n >= 1 ? n : fallback;
+}
+
 function dataRoot() {
   return process.env.DATA_ROOT || join(process.cwd(), "data");
 }
@@ -830,6 +836,35 @@ export const config = {
    * asked. Superadmin-editable (hootie_proactive); each person can turn it
    * off for themselves from the briefing card.
    */
+  /**
+   * Email a nest (PRD §5.2, §5.4). Durable daily caps, counted in the
+   * database (nest_email_log / hootie_asks) so a restart doesn't reset them.
+   * WELCOME_EMAILS_PER_SHARER_DAY: welcome emails one person can trigger per
+   * UTC day (each team member counts as one); past it the add still succeeds.
+   * ASK_PER_*: placeless Hootie asks (MCP, REST) per person (a hired agent
+   * counts against its hirer), per nest and per server, per UTC day. Panel
+   * turns are not counted.
+   */
+  get WELCOME_EMAILS_PER_SHARER_DAY(): number {
+    return positiveInt(process.env.WELCOME_EMAILS_PER_SHARER_DAY, 20);
+  },
+  get ASK_PER_PERSON_DAY(): number {
+    return positiveInt(process.env.ASK_PER_PERSON_DAY, 100);
+  },
+  get ASK_PER_NEST_DAY(): number {
+    return positiveInt(process.env.ASK_PER_NEST_DAY, 500);
+  },
+  get ASK_PER_SERVER_DAY(): number {
+    return positiveInt(process.env.ASK_PER_SERVER_DAY, 2000);
+  },
+  /**
+   * Signs the stateless unsubscribe links in nest emails (PRD §5.3.3). Unset →
+   * a key derived from the server's secrets master key (src/shared/secret-box.ts),
+   * so links work with nothing to configure. Changing it invalidates old links.
+   */
+  get EMAIL_UNSUB_SECRET(): string {
+    return process.env.EMAIL_UNSUB_SECRET || "";
+  },
   get HOOTIE_PROACTIVE(): boolean {
     return process.env.HOOTIE_PROACTIVE !== "false";
   },
