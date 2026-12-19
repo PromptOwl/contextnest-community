@@ -25,6 +25,7 @@ import {
   waitFor,
   sleep,
   dbGet,
+  dbAll,
   callTool,
   type Mail,
 } from "./email-nest-r1-helpers.js";
@@ -203,21 +204,25 @@ describe("OAuth on but PUBLIC_BASE_URL unset", () => {
   });
   afterAll(async () => env.cleanup());
 
-  it("EX-131 a share made over MCP gets the without-OAuth block, built on the request base", async () => {
+  // Amendment A2 (§19): welcome links come only from PUBLIC_BASE_URL, never the request base
+  // (the Host header is client-controlled). The without-OAuth copy (key URL + connect page) is
+  // covered with OAuth off and PUBLIC_BASE_URL set by EX-16 in email-nest-r1-welcome.test.ts.
+  it("EX-131 (A2) a share made over MCP with OAuth on and PUBLIC_BASE_URL unset: email: off, no welcome email, logged skipped / no_base_url", async () => {
     const reqBase = "https://share.example.test";
     const n = await makeNest(app, priya, "No base nest", ["A"]);
     const dana = fresh("dana");
-    const res = await app.request(`${reqBase}/nests/${n.id}/mcp`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", Authorization: `Bearer ${priya.apiKey}` },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "context_share_nest", arguments: { email: dana } } }),
-    });
-    expect(res.status).toBe(200);
-    const m = await welcomeFor(dana, n.name);
-    expect(m.text).toContain("Your agent connects with an API key you make in the nest (Connect >");
-    expect(m.text).toContain(`  ${reqBase}/nests/${n.id}/mcp`);
-    expect(m.text).toContain(`  ${reqBase}/?nest=${n.id}&connect=1`);
-    expect(m.text).not.toContain("/mcp/nests/");
+    const r = await callTool(app, `${reqBase}/nests/${n.id}/mcp`, "context_share_nest", { email: dana }, priya.apiKey);
+    expect(r.status).toBe(200);
+    expect(r.isError, r.all).toBe(false);
+    expect(r.data?.email, r.all).toBe("off");
+    const roster = await jsonRequest(app, "GET", `/nests/${n.id}/collaborators`, undefined, priya.apiKey);
+    expect((roster.data.collaborators as any[]).some((c) => c.email === dana), "the person is still added").toBe(true);
+    await sleep(800);
+    expect(mailsTo(sendMail, dana).filter(isWelcome)).toHaveLength(0);
+    const all = sendMail.mock.calls.map((c) => JSON.stringify(c[0]));
+    expect(all.filter((t) => t.includes(dana) && / invited you to .+ on ContextNest/.test(t))).toHaveLength(0);
+    const log = await dbAll("SELECT verdict, reason FROM nest_email_log WHERE nest_id = ? AND kind = 'welcome'", [n.id]);
+    expect(log).toEqual([{ verdict: "skipped", reason: "no_base_url" }]);
   });
 });
 

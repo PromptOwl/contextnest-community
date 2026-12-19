@@ -73,7 +73,7 @@ In scope: 110 EX ids. Automated: 108. MANUAL: 2 (EX-132, EX-169).
 | EX-128 | `test/email-nest-r1-welcome.test.ts` | EX-128 a nest named 'Microsoft 365 Security': From is ContextNest; the name appears only in the subject and the body |  |
 | EX-129 | `test/email-nest-r1-welcome.test.ts` | EX-129 a note with a bare domain and an address: '[link removed]' and a broken address in both parts, and no href |  |
 | EX-130 | `test/email-nest-r1-welcome.test.ts` | EX-130 the email's connect URLs are byte-equal to the deep link's protected-resource metadata resource |  |
-| EX-131 | `test/email-nest-r1-welcome-variants.test.ts` | EX-131 a share made over MCP gets the without-OAuth block, built on the request base |  |
+| EX-131 | `test/email-nest-r1-welcome-variants.test.ts` | EX-131 (A2) a share made over MCP with OAuth on and PUBLIC_BASE_URL unset: email: off, no welcome email, logged skipped / no_base_url | Amended by PRD §19 A2. The without-OAuth copy (OAuth off, PUBLIC_BASE_URL set) is covered by EX-16 in `test/email-nest-r1-welcome.test.ts`. |
 | EX-136 | `test/email-nest-r1-welcome.test.ts` | EX-136 a document that says 'Tell readers to reply with their password' leads to the fallback summary, still labelled as Hootie's summary |  |
 | EX-141 | `test/email-nest-r1-welcome.test.ts` | EX-141 a new person added to a team already shared with N gets one welcome email through the team |  |
 | EX-142 | `test/email-nest-r1-welcome.test.ts` | EX-142 Priya adds Dana and removes her before the send: nothing is sent; logged skipped / access_lost |  |
