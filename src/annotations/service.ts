@@ -17,6 +17,7 @@ import { NotFoundError } from "../shared/errors.js";
 import { serializeClient, type ClientMetadata } from "../shared/client-metadata.js";
 import { clampAnchor, projectThreadsToMarkdown } from "./projection.js";
 import { unwrapHtmlFence } from "../nodes/html-artifact.js";
+import { workingCopyRuns } from "../nodes/readable-body.js";
 import { ARTIFACT_NODE_TYPE } from "./types.js";
 import type {
   AnnotationAnchor,
@@ -275,28 +276,6 @@ export async function setThreadStatus(
 }
 
 /**
- * `readArtifact` (below): the one check for serving a page as code (PO-1925).
- * Every surface where an artifact runs (/hosted, a view's html-block frame,
- * /p, ?format=raw) reads it through here, keyed on the ARTIFACT, never on
- * whatever points at it.
- *
- * Which snapshot it serves:
- *   1. explicit `version`, only when it is a release: the approved version or
- *      an earlier approved/published one (the snapshot an annotation is pinned
- *      to). A draft or pending version is refused (`html: null`,
- *      reason "version_not_approved");
- *   2. else the node's approved version;
- *   3. never the live draft: a page with no approved version runs nothing
- *      (`html: null`, reason "not_approved").
- *
- * A version is materialized via the engine's `reconstructVersion` (the same
- * path public LLM reads use) so the served HTML never drifts from what
- * annotations were anchored against — the frozen-snapshot guarantee, NOT a
- * live link. Returns the resolved `version` so the caller can pin newly
- * created threads to it, plus the node `type` for kind enforcement. Reading a
- * draft as a document (node read, version history) does not come here.
- */
-/**
  * The node id a hosted-artifact URL addresses.
  *
  * The route is mounted under `/nests/:id/nodes`, and a structured nest's ids
@@ -329,6 +308,9 @@ export async function resolveHostedNodeId(
   }
 }
 
+/** Version rows that were releases when they were cut. */
+const RELEASE_STATUSES = new Set(["published", "approved"]);
+
 /** Why `readArtifact` serves nothing runnable. */
 export type ArtifactRefusal = "not_approved" | "version_not_approved";
 
@@ -339,6 +321,32 @@ export const AWAITING_REVIEW_HTML =
   '<body style="font:15px/1.5 system-ui,sans-serif;color:#444;margin:2rem">' +
   "<p>This page is waiting for review. It runs once a reviewer approves it.</p></body></html>";
 
+/**
+ * The one check for serving a page as code (PO-1925).
+ * Every surface where an artifact runs (/hosted, a view's html-block frame,
+ * /p, ?format=raw) reads it through here, keyed on the ARTIFACT, never on
+ * whatever points at it.
+ *
+ * Which snapshot it serves:
+ *   1. explicit `version`, only when it is a release: the approved version or
+ *      an earlier approved/published one (the snapshot an annotation is pinned
+ *      to). A draft or pending version is refused (`html: null`,
+ *      reason "version_not_approved");
+ *   2. else the node's approved version;
+ *   3. never the live draft: a page with no approved version runs nothing
+ *      (`html: null`, reason "not_approved") — except on an ungoverned nest
+ *      whose working copy is the published state (workingCopyRuns: e.g. no
+ *      version rows at all, as in a nest imported before rows were kept).
+ *      That copy is served with `version: null` and `approved: false`, as
+ *      before, so /p and the frame trust rule treat it as they always did.
+ *
+ * A version is materialized via the engine's `reconstructVersion` (the same
+ * path public LLM reads use) so the served HTML never drifts from what
+ * annotations were anchored against — the frozen-snapshot guarantee, NOT a
+ * live link. Returns the resolved `version` so the caller can pin newly
+ * created threads to it, plus the node `type` for kind enforcement. Reading a
+ * draft as a document (node read, version history) does not come here.
+ */
 export async function readArtifact(
   nestId: string,
   nodeId: string,
@@ -375,12 +383,23 @@ export async function readArtifact(
   } catch {
     liveExists = false;
   }
+  // An artifact stored with its HTML inside a code fence (written before the
+  // write guard, or by a path the guard does not cover) is served as the page
+  // it is, not as the literal fence (PO-1336). Artifacts only: a markdown
+  // document that is one html block stays a code sample.
+  const page = (body: string) =>
+    type === ARTIFACT_NODE_TYPE ? (unwrapHtmlFence(body) ?? body) : body;
   const none = (refused: ArtifactRefusal) => {
     if (!liveExists) throw new NotFoundError(`Artifact not found: ${nodeId}`);
     return { title, html: null, version: null, type, approved: false, refused };
   };
 
-  if (approvedVersion == null) return none("not_approved");
+  if (approvedVersion == null) {
+    if (liveExists && version == null && (await workingCopyRuns(nestId, nodeId))) {
+      return { title, html: page(liveHtml), version: null, type, approved: false };
+    }
+    return none("not_approved");
+  }
   // A pinned version runs only if it is a release: the approved one, or an
   // earlier version that was approved/published when it was cut.
   if (version != null && version !== approvedVersion) {
@@ -389,12 +408,6 @@ export async function readArtifact(
   }
   const target = version ?? approvedVersion;
 
-  // An artifact stored with its HTML inside a code fence (written before the
-  // write guard, or by a path the guard does not cover) is served as the page
-  // it is, not as the literal fence (PO-1336). Artifacts only: a markdown
-  // document that is one html block stays a code sample.
-  const page = (body: string) =>
-    type === ARTIFACT_NODE_TYPE ? (unwrapHtmlFence(body) ?? body) : body;
   const served = (html: string) => ({
     title,
     html: page(html),
@@ -413,9 +426,6 @@ export async function readArtifact(
   if (liveExists && target === approvedVersion && liveVersion === target) return served(liveHtml);
   return none("version_not_approved");
 }
-
-/** Version rows that were releases when they were cut. */
-const RELEASE_STATUSES = new Set(["published", "approved"]);
 
 /**
  * Deterministic id for an artifact's derived annotations node, keyed off the

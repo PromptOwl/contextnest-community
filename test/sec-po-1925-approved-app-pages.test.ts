@@ -12,7 +12,7 @@
  * whose edits land as drafts.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setupTestEnv, createTestApp, registerUser, jsonRequest, authed, resetAuthRateLimit } from "./helpers.js";
 
@@ -157,13 +157,28 @@ describe("PO-1925 app pages only run their approved version", () => {
     }
   });
 
-  it("SEC-3 ?format=raw never serves the draft as a page", async () => {
+  it("SEC-3 ?format=raw of a page with a newer draft serves the approved HTML (200), never the draft", async () => {
     for (const who of [ed, owner]) {
       const res = await get(`/nodes/${appPage}?format=raw`, who);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toContain("text/html");
       const body = await res.text();
+      expect(body).toContain("APPROVED-CODE");
       expect(body).not.toContain("DRAFT-CODE");
-      if (res.status === 200) expect(body).toContain("APPROVED-CODE");
+      // frontmatter=1 must not label the approved body with the draft's block.
+      const fm = await (await get(`/nodes/${appPage}?format=raw&frontmatter=1`, who)).text();
+      expect(fm).toContain("APPROVED-CODE");
+      expect(fm).not.toMatch(new RegExp(`version: ${draftV}\\b`));
     }
+  });
+
+  it("SEC-3 ?format=raw&v= follows /hosted?v=: a draft v is 404, the approved v is served", async () => {
+    const draft = await get(`/nodes/${appPage}?format=raw&v=${draftV}`, ed);
+    expect(draft.status).toBe(404);
+    expect(await draft.text()).not.toContain("DRAFT-CODE");
+    const ok = await get(`/nodes/${appPage}?format=raw&v=${approvedV}`, ed);
+    expect(ok.status).toBe(200);
+    expect(await ok.text()).toContain("APPROVED-CODE");
   });
 
   it("SEC-3 /p serves the approved version, never the draft", async () => {
@@ -183,5 +198,167 @@ describe("PO-1925 app pages only run their approved version", () => {
     expect(JSON.stringify(v.data)).toContain("DRAFT-CODE");
     const never = await req("GET", `/nodes/${neverPage}`, undefined, ed.apiKey);
     expect(never.data.node.content).toContain("NEVER-APPROVED-CODE");
+  });
+});
+
+// ── Review round 1 ──────────────────────────────────────────────────────────
+
+const db = async () => (await import("../src/db/client.js")).getDb();
+
+/** Delete a node's version chain on disk (history files), keeping the doc. */
+function dropHistory(nest: string, slug: string) {
+  const nestDir = join(env.dataDir, "nests", nest);
+  const victims: string[] = [];
+  const walk = (dir: string) => {
+    for (const f of readdirSync(dir)) {
+      const p = join(dir, f);
+      if (statSync(p).isDirectory()) {
+        if (f.includes(slug)) victims.push(p);
+        else walk(p);
+      } else if (f.includes(slug) && !p.endsWith(join("nodes", `${slug}.md`))) {
+        victims.push(p);
+      }
+    }
+  };
+  walk(nestDir);
+  expect(victims.length, `${slug} history on disk`).toBeGreaterThan(0);
+  for (const v of victims) if (existsSync(v)) rmSync(v, { recursive: true, force: true });
+}
+
+describe("PO-1925 review round 1: callers of a page that runs nothing", () => {
+  it("annotating a never-approved page works and pins no version", async () => {
+    const r = await req("POST", `/nodes/${neverPage}/annotations`, { body: "looks good" }, ed.apiKey);
+    expect(r.status, JSON.stringify(r.data)).toBeLessThan(300);
+    expect(r.data.thread.snapshotVersion ?? null).toBeNull();
+    const list = await req("GET", `/nodes/${neverPage}/annotations`, undefined, ed.apiKey);
+    expect(list.status).toBe(200);
+    expect(list.data.threads.some((t: any) => t.comments?.[0]?.body === "looks good")).toBe(true);
+  });
+
+  it("/p: a never-approved page cannot be published, and a page that loses its approval runs nothing", async () => {
+    const refused = await req("POST", "/publications", { node_id: neverPage, access_mode: "public" }, owner.apiKey);
+    expect(refused.status).toBe(400);
+    const id = await createAsEd({ title: "Unapproved later", type: "artifact", content: "<p>LOST-APPROVAL-CODE</p>" });
+    expect((await req("POST", `/nodes/${id}/submit-review`, {}, ed.apiKey)).status).toBe(201);
+    expect((await req("POST", `/nodes/${id}/approve`, {}, owner.apiKey)).status).toBe(200);
+    const pub = await req("POST", "/publications", { node_id: id, access_mode: "public" }, owner.apiKey);
+    expect(pub.status, JSON.stringify(pub.data)).toBe(201);
+    expect(await (await app.request(`/p/${pub.data.publish.slug}/view`)).text()).toContain("LOST-APPROVAL-CODE");
+    // readArtifact returns html: null — /p shows its unavailable page.
+    await (await db()).run("DELETE FROM approved_versions WHERE nest_id = ? AND node_id = ?", [nestId, id]);
+    const view = await app.request(`/p/${pub.data.publish.slug}/view`);
+    expect(view.status).toBe(404);
+    expect(await view.text()).not.toContain("LOST-APPROVAL-CODE");
+    const page = await app.request(`/p/${pub.data.publish.slug}`);
+    expect(await page.text()).not.toContain("LOST-APPROVAL-CODE");
+  });
+});
+
+describe("PO-1925 review round 1: ?v= and the ungoverned nest", () => {
+  let open: string; // ungoverned nest
+  const oreq = (method: string, path: string, body: any) => jsonRequest(app, method, `/nests/${open}${path}`, body, owner.apiKey);
+  const oget = (path: string) => app.request(`/nests/${open}${path}`, { headers: authed(owner.apiKey) });
+
+  beforeAll(async () => {
+    const n = await jsonRequest(app, "POST", "/nests", { name: "Open 1925" }, owner.apiKey);
+    open = n.data.nest.id;
+  });
+
+  async function openArtifact(title: string, content: string) {
+    const r = await oreq("POST", "/nodes", { title, type: "artifact", content });
+    expect(r.status, JSON.stringify(r.data)).toBe(201);
+    return r.data.node.id as string;
+  }
+
+  it("an earlier approved/published ?v= is served (frozen snapshot), on /hosted and raw", async () => {
+    const id = await openArtifact("Two releases", "<p>RELEASE-ONE</p>");
+    const v1 = Number((await oget(`/nodes/${id}/hosted`)).headers.get("x-artifact-snapshot"));
+    expect((await oreq("PATCH", `/nodes/${id}`, { content: "<p>RELEASE-TWO</p>" })).status).toBe(200);
+    for (const path of [`/nodes/${id}/hosted?v=${v1}`, `/nodes/${id}?format=raw&v=${v1}`]) {
+      const res = await oget(path);
+      expect(res.status, path).toBe(200);
+      const html = await res.text();
+      expect(html).toContain("RELEASE-ONE");
+      expect(html).not.toContain("RELEASE-TWO");
+    }
+  });
+
+  it("?v= above the approved version, or one with no row, is refused", async () => {
+    const id = await openArtifact("Gaps", "<p>GAP-ONE</p>");
+    const v1 = Number((await oget(`/nodes/${id}/hosted`)).headers.get("x-artifact-snapshot"));
+    expect((await oreq("PATCH", `/nodes/${id}`, { content: "<p>GAP-TWO</p>" })).status).toBe(200);
+    for (const q of ["?v=999", `?format=raw&v=999`]) {
+      const path = q.startsWith("?format") ? `/nodes/${id}${q}` : `/nodes/${id}/hosted${q}`;
+      expect((await oget(path)).status, path).toBe(404);
+    }
+    // v1 is below the approved version, but its row is gone: not a known release.
+    await (await db()).run("DELETE FROM node_versions WHERE nest_id = ? AND node_id = ? AND version = ?", [open, id, v1]);
+    const res = await oget(`/nodes/${id}/hosted?v=${v1}`);
+    expect(res.status).toBe(404);
+    expect(await res.text()).not.toContain("GAP-ONE");
+  });
+
+  it("an ungoverned nest's page with no version rows still runs (imported before rows were kept)", async () => {
+    const id = await openArtifact("Imported page", "<p>IMPORTED-CODE</p>");
+    const d = await db();
+    await d.run("DELETE FROM node_versions WHERE nest_id = ? AND node_id = ?", [open, id]);
+    await d.run("DELETE FROM approved_versions WHERE nest_id = ? AND node_id = ?", [open, id]);
+    const hosted = await oget(`/nodes/${id}/hosted`);
+    expect(hosted.status).toBe(200);
+    expect(await hosted.text()).toContain("IMPORTED-CODE");
+    const raw = await oget(`/nodes/${id}?format=raw`);
+    expect(raw.status).toBe(200);
+    expect(await raw.text()).toContain("IMPORTED-CODE");
+    const view = await oreq("POST", "/nodes", {
+      title: "Imported view",
+      type: "view",
+      content: "x",
+      view: { blocks: [{ id: "h", html: { ref: id } }] },
+    });
+    expect(view.status).toBe(201);
+    const f = await app.request(`/nests/${open}/nodes/${view.data.node.id}/view/blocks/h/hosted`, {
+      headers: { ...authed(owner.apiKey), "Sec-Fetch-Dest": "iframe" },
+    });
+    expect(f.status).toBe(200);
+    expect(await f.text()).toContain("IMPORTED-CODE");
+  });
+
+  it("reconstruct failure: the on-disk copy stands in only when it IS the approved version", async () => {
+    const id = await openArtifact("Fragile release", "<p>FRAGILE-RELEASE</p>");
+    dropHistory(open, id.replace(/^nodes\//, ""));
+    const res = await oget(`/nodes/${id}/hosted`);
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain("FRAGILE-RELEASE");
+  });
+});
+
+describe("PO-1925 review round 1: governed ?v= and reconstruct failure", () => {
+  it("a pending ?v= is refused on /hosted and raw", async () => {
+    const id = await createAsEd({ title: "Pending page", type: "artifact", content: "<p>PEND-APPROVED</p>" });
+    expect((await req("POST", `/nodes/${id}/submit-review`, {}, ed.apiKey)).status).toBe(201);
+    expect((await req("POST", `/nodes/${id}/approve`, {}, owner.apiKey)).status).toBe(200);
+    const d = await req("PATCH", `/nodes/${id}`, { content: "<p>PEND-DRAFT</p>" }, ed.apiKey);
+    const pv = Number(d.data.node.version);
+    expect((await req("POST", `/nodes/${id}/submit-review`, {}, ed.apiKey)).status).toBe(201);
+    const versionsList = await req("GET", `/nodes/${id}/versions`, undefined, owner.apiKey);
+    const row = versionsList.data.versions.find((v: any) => Number(v.version) === pv);
+    expect(row?.status).toBe("pending_review");
+    for (const path of [`/nodes/${id}/hosted?v=${pv}`, `/nodes/${id}?format=raw&v=${pv}`]) {
+      const res = await get(path, owner);
+      expect(res.status, path).toBe(404);
+      expect(await res.text()).not.toContain("PEND-DRAFT");
+    }
+  });
+
+  it("reconstruct failure with a newer draft on disk serves nothing, not the draft", async () => {
+    const id = await createAsEd({ title: "Fragile app", type: "artifact", content: "<p>FRAG-APPROVED</p>" });
+    expect((await req("POST", `/nodes/${id}/submit-review`, {}, ed.apiKey)).status).toBe(201);
+    expect((await req("POST", `/nodes/${id}/approve`, {}, owner.apiKey)).status).toBe(200);
+    expect((await req("PATCH", `/nodes/${id}`, { content: "<p>FRAG-DRAFT</p>" }, ed.apiKey)).status).toBe(200);
+    dropHistory(nestId, id.replace(/^nodes\//, ""));
+    for (const path of [`/nodes/${id}/hosted`, `/nodes/${id}?format=raw`]) {
+      const res = await get(path, owner);
+      expect(await res.text(), path).not.toContain("FRAG-DRAFT");
+    }
   });
 });
