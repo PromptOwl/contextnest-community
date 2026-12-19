@@ -7,11 +7,12 @@
  * live `npm audit` check is the manual half of EX-1 (see the ticket).
  *
  * Each row names the GitHub advisories (GHSA ids, from `npm audit --json` on
- * the tree before the upgrade) whose fixed version is the row's floor. Rows
- * list only advisories PO-1811 closes. Left out on purpose, as out of scope
- * (each is a follow-up ticket): nodemailer's ten advisories fixed only in 10.x,
- * @hono/node-server GHSA-rmxm-3fg6-px4f (fixed in 2.x), esbuild, the vitest,
- * katex and typography chains, and express (flagged only through qs).
+ * the tree before the upgrade, and on the upgraded tree for semver) whose fixed
+ * version is the row's floor. Rows list only advisories PO-1811 closes. Left
+ * out on purpose, as out of scope (each is a follow-up ticket): nodemailer's
+ * ten advisories fixed only in 10.x, @hono/node-server GHSA-rmxm-3fg6-px4f
+ * (fixed in 2.x), esbuild, the vitest, katex and typography chains, and express
+ * (flagged only through qs).
  *
  * Versions are compared with a small x.y.z comparator: `semver` is not a
  * direct dependency, and adding one would change package.json (EX-2).
@@ -92,10 +93,14 @@ const ROWS: Row[] = [
     ],
   },
   // Build, dev and release tooling.
+  // GHSA-p4f5-76q4-ffq7 (critical, >=4.0.0 <6.4.6) sets the floor.
   {
     name: "vite",
-    vulnerable: [{ lt: "6.4.4" }],
-    advisories: ["GHSA-698v-4r3x-3vcv", "GHSA-r825-w8mm-5pxw", "GHSA-587h-7wmj-h5pm", "GHSA-9jrq-w75r-8gcw", "GHSA-rq7h-c2jc-7f22"],
+    vulnerable: [{ lt: "6.4.6" }],
+    advisories: [
+      "GHSA-698v-4r3x-3vcv", "GHSA-r825-w8mm-5pxw", "GHSA-587h-7wmj-h5pm", "GHSA-9jrq-w75r-8gcw", "GHSA-rq7h-c2jc-7f22",
+      "GHSA-p4f5-76q4-ffq7",
+    ],
   },
   { name: "postcss", vulnerable: [{ lt: "8.5.23" }], advisories: ["GHSA-fxqj-rqcc-2cmp", "GHSA-r28c-9q8g-f849"] },
   // concurrently has no advisory of its own: npm audit flags 9.2.1-9.2.3 and
@@ -125,6 +130,16 @@ const ROWS: Row[] = [
     name: "js-yaml",
     vulnerable: [{ lt: "3.15.2" }],
     advisories: ["GHSA-h67p-54hq-rp68", "GHSA-52cp-r559-cp3m", "GHSA-5p4m-2wfm-xmqj", "GHSA-2883-xcg3-v3hh"],
+  },
+  // Published after the 2026-12-15 audit. Both the 6.x copy (under @babel) and
+  // the 7.x copies (changesets, make-dir, node-abi) have an in-range fix.
+  {
+    name: "semver",
+    vulnerable: [
+      { gte: "6.0.0", lt: "6.3.2" },
+      { gte: "7.0.0", lt: "7.8.6" },
+    ],
+    advisories: ["GHSA-rfgr-cjwv-66j6"],
   },
 ];
 
