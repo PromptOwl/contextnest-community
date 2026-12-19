@@ -193,7 +193,12 @@ test.describe('First-run onboarding: the final flow', { tag: ['@regression', '@a
       await isOpen(page, 'invite');
       await page.getByTestId('welcome-reviewer').fill(seeded.reviewer.email);
       await page.getByTestId('welcome-invite').click();
-      await expect(page.getByTestId('welcome-invited')).toBeVisible(SLOW);
+      // An editor can take a paid seat: the app's billing confirm asks first.
+      const billing = page.getByTestId('billing-confirm-dialog');
+      const invited = page.getByTestId('welcome-invited');
+      await expect(billing.or(invited)).toBeVisible(SLOW);
+      if (await billing.isVisible()) await page.getByTestId('billing-confirm').click();
+      await expect(invited).toBeVisible(SLOW);
 
       const state = await ctx.request.get('/onboarding');
       nestId = (await state.json()).nest?.id ?? null;
