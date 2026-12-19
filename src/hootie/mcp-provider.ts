@@ -117,7 +117,9 @@ export function mcpRegistry(): RegistryEntry[] {
       ...(view ? { write_schema: t.inputSchema as Record<string, unknown> } : {}),
     });
   };
-  for (const t of SERVER_TOOL_DEFINITIONS) add(t);
+  // My Work is also a server tool on /mcp; here it comes from the nest list
+  // below, wrapped with an optional nest, so a nest's own turn keeps it.
+  for (const t of SERVER_TOOL_DEFINITIONS) if (!isMyWorkTool(t.name)) add(t);
   for (const t of nestToolDefinitions()) {
     if (out.has(t.name)) continue;
     // My Work spans every nest the person reads when no nest is named, as

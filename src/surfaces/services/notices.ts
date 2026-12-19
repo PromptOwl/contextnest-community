@@ -55,7 +55,7 @@ export async function recordNotice(n: NoticeInput): Promise<string> {
       }
       outcome = "queued";
     } catch (err) {
-      logCaught("notice", err, { kind: n.kind, binding: n.bindingId, call: "inbox" }, "warn");
+      logCaught("notice", err, { kind: n.kind, binding: n.bindingId, call: "notify" }, "warn");
       outcome = "failed";
     }
   }

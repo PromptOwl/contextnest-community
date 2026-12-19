@@ -202,7 +202,7 @@ async function deliverMentionMessages(params: {
  * read-tier and unthrottled, so only the post that leaves the server is
  * rationed. Keyed per nest: a heavy day in one shouldn't ration another.
  */
-const MENTION_CHANNEL_BUDGET = { max: 25, windowMs: 5 * 60_000 };
+export const MENTION_CHANNEL_BUDGET = { max: 25, windowMs: 5 * 60_000 };
 
 function canPostToChannel(nestId: string, actorEmail: string): boolean {
   return tryConsume(`mention-channel:${nestId}:${actorEmail.toLowerCase()}`, MENTION_CHANNEL_BUDGET);

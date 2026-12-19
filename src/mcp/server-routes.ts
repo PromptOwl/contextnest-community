@@ -922,13 +922,17 @@ function createServerMcp(
     if (listed.name === ASK_NEST_TOOL && !config.HOOTIE_ENABLED) continue;
     if (scoped && listed.name === "nest_create") continue;
     // A read-only key sees a dual tool's read part (routes.ts readKeyToolView).
-    const view = capability === "read" && SERVER_NEST_TOOLS.includes(listed.name) ? readKeyToolView(listed.name) : undefined;
-    const base = view
+    // Your email settings are an account tool with an optional nest: its read view keeps that `nest`.
+    const accountView = capability === "read" && listed.name === EMAIL_SETTINGS_TOOL ? readKeyToolView(listed.name) : undefined;
+    const view = accountView ?? (capability === "read" && SERVER_NEST_TOOLS.includes(listed.name) ? readKeyToolView(listed.name) : undefined);
+    const base = accountView
+      ? undefined
+      : view
       ? { name: listed.name, description: view.description, inputSchema: view.schema }
       : scoped && SERVER_NEST_TOOLS.includes(listed.name)
         ? PER_NEST_DEFINITIONS.find((t) => t.name === listed.name)
         : undefined;
-    const tool = base ? withNestArg(base, scoped) : listed;
+    const tool = base ? withNestArg(base, scoped) : accountView ? withAccountView(listed, accountView) : listed;
     const shape = toolShape(tool.name, tool.inputSchema);
     const meta = view
       ? { title: view.annotations.title, description: tool.description, inputSchema: shape, annotations: view.annotations }
@@ -1343,3 +1347,14 @@ llmsTxtRoutes.get("/", (c) => {
   const md = renderLlmsTxt(requestBaseUrl(c.req.url));
   return c.text(md, 200, { "Content-Type": "text/markdown; charset=utf-8" });
 });
+
+/** A read-only key's view of an account tool, keeping the tool's optional `nest`. */
+function withAccountView<T extends { description: string; inputSchema: unknown }>(
+  listed: T,
+  view: { description: string; schema: { properties: Record<string, unknown> } },
+): T {
+  const nest = (listed.inputSchema as { properties?: Record<string, unknown> }).properties?.nest;
+  const properties = { ...(nest ? { nest } : {}), ...view.schema.properties };
+  const inputSchema = { ...view.schema, properties };
+  return { ...listed, description: view.description, inputSchema };
+}
