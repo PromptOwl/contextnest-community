@@ -446,6 +446,7 @@ describe("credentials that are not the person's own full credential", () => {
     ["POST", "/onboarding/dismiss", {}],
     ["POST", "/onboarding/reopen", {}],
     ["POST", "/onboarding/nest", {}],
+    ["POST", "/onboarding/recipe", { recipe: "ideation" }],
     ["GET", "/onboarding/connection?nest_id=NEST"],
     ["POST", "/onboarding/distill", { nest_id: "NEST", url: "https://acme.test/" }],
     ["GET", "/onboarding/distill/00000000-0000-0000-0000-000000000000"],

@@ -29,7 +29,7 @@ export function useOnboarding() {
 }
 
 export function WelcomeGate({ children }: { children: ReactNode }) {
-  const { openNest, manageKeys } = useAppNav();
+  const { openNest, openReview, manageKeys } = useAppNav();
   const { adminStatus, authMode, logoUrl } = useAuth();
   const qc = useQueryClient();
   const { data: onboarding, isLoading } = useOnboarding();
@@ -41,6 +41,7 @@ export function WelcomeGate({ children }: { children: ReactNode }) {
         logoUrl={logoUrl ?? hootieIcon}
         userName={adminStatus?.me?.name}
         onOpenNest={(n) => openNest(n.id, n.name, true, false)}
+        onOpenDocument={(n, nodeId) => openReview(n.id, n.name, nodeId)}
         onManageKeys={manageKeys}
         onClosed={() => void qc.invalidateQueries({ queryKey: reads.nestList().queryKey })}
       />

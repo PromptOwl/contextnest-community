@@ -6818,6 +6818,12 @@ export const createMyNest = (name?: string, recipe?: string) =>
     method: "POST",
     body: JSON.stringify({ ...(name ? { name } : {}), ...(recipe ? { recipe } : {}) }),
   });
+/** The first run's "Pick what this nest is for": a recipe on the nest Create my nest made, once. Blank applies nothing. */
+export const applyMyNestRecipe = (recipe: string) =>
+  request<{ nest: { id: string; name: string }; recipe: RecipeApplied | null; state: OnboardingState }>("/onboarding/recipe", {
+    method: "POST",
+    body: JSON.stringify({ recipe }),
+  });
 export const getConnectionEvidence = (nestId: string, since: string) =>
   request<ConnectionEvidence>(`/onboarding/connection?nest_id=${encodeURIComponent(nestId)}&since=${encodeURIComponent(since)}`);
 /** A distill of one URL (a site, a GitHub repository or a Google Drive link) into a nest: POST /onboarding/distill. */

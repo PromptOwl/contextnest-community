@@ -32,7 +32,7 @@ import { hostedEnabled } from "../surfaces/flags.js";
 import { surfacesEnabled } from "../surfaces/flags.js";
 import { distillCredential } from "../shared/model-credential.js";
 import { storedEnvValues } from "../workflow/env-routes.js";
-import { ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
+import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
 
 const iso = () => new Date().toISOString();
 
@@ -46,6 +46,10 @@ interface OnboardingRow {
 interface NestRef {
   id: string;
   name: string;
+}
+
+interface OwnedNest extends NestRef {
+  created_at: string;
 }
 
 export interface SlackConnectorState {
@@ -83,7 +87,7 @@ export interface OnboardingState {
   shared_nests: number;
   dismissed: boolean;
   /** The nest the screen works on: the one it created, else the newest owned. */
-  nest: (NestRef & { mcp_url: string; server_mcp_url: string }) | null;
+  nest: (NestRef & { mcp_url: string; server_mcp_url: string; created_at: string }) | null;
   can_create_nest: boolean;
   suggested_nest_name: string;
   server_url: string;
@@ -92,6 +96,11 @@ export interface OnboardingState {
   hootie_enabled: boolean;
   distill: { enabled: boolean; model_available: boolean; mode: "server" | "agent" };
   connectors: { slack: SlackConnectorState };
+  /**
+   * The extra buttons of the "Add more sources" step (ONBOARDING_SOURCE_BUTTONS).
+   * Upload files and Skip always show; these show only once switched on.
+   */
+  sources: { github: boolean; gdrive: boolean };
 }
 
 async function row(userId: string): Promise<OnboardingRow | null> {
@@ -119,16 +128,29 @@ async function upsert(userId: string, patch: Partial<Omit<OnboardingRow, "user_i
   ]);
 }
 
-async function ownedNests(userId: string): Promise<NestRef[]> {
+async function ownedNests(userId: string): Promise<OwnedNest[]> {
   return (await getDb().all(
     // A private channel's own nest (PO-1555) is the channel's, not a nest the
     // person set up: Getting started never points at it.
-    `SELECT id, name FROM nests
+    `SELECT id, name, created_at FROM nests
       WHERE user_id = ? AND archived_at IS NULL
         AND NOT EXISTS (SELECT 1 FROM container_nests cn WHERE cn.nest_id = nests.id)
       ORDER BY created_at DESC`,
     [userId],
-  )) as NestRef[];
+  )) as OwnedNest[];
+}
+
+/**
+ * The extra source buttons of the first run's "Add more sources" step. GitHub
+ * waits for the switch alone (public repositories need no app); Google Drive
+ * also needs this server's Drive client, or the button would lead nowhere.
+ */
+export function onboardingSources(): { github: boolean; gdrive: boolean } {
+  const on = new Set(config.ONBOARDING_SOURCE_BUTTONS);
+  return {
+    github: on.has("github"),
+    gdrive: on.has("gdrive") && !!config.GOOGLE_DRIVE_CLIENT_ID && !!config.GOOGLE_DRIVE_CLIENT_SECRET,
+  };
 }
 
 /** "<Name>'s nest", from the person's name, else their email's local part. */
@@ -212,7 +234,7 @@ export async function getOnboardingState(userId: string, baseUrl: string): Promi
   const enabled = config.ONBOARDING_ENABLED && config.AUTH_MODE !== "open" && userId !== ANON_USER_ID;
   const r = await row(userId);
   const owned = await ownedNests(userId);
-  let nest: NestRef | null = null;
+  let nest: OwnedNest | null = null;
   if (r?.nest_id) nest = owned.find((n) => n.id === r.nest_id) ?? null;
   if (!nest) nest = owned[0] ?? null;
   const sharedNests = (await listNestsGrantedTo(userId)).length;
@@ -231,7 +253,9 @@ export async function getOnboardingState(userId: string, baseUrl: string): Promi
     first_run: firstRun,
     shared_nests: sharedNests,
     dismissed,
-    nest: nest ? { ...nest, mcp_url: nestMcpUrl(base, nest.id), server_mcp_url: `${base}/mcp` } : null,
+    nest: nest
+      ? { id: nest.id, name: nest.name, created_at: nest.created_at, mcp_url: nestMcpUrl(base, nest.id), server_mcp_url: `${base}/mcp` }
+      : null,
     can_create_nest: await canCreateNests(userId),
     suggested_nest_name: await suggestedNestName(userId),
     server_url: base,
@@ -240,6 +264,7 @@ export async function getOnboardingState(userId: string, baseUrl: string): Promi
     hootie_enabled: config.HOOTIE_ENABLED,
     distill: { enabled: distillOn, model_available: modelAvailable, mode: distillOn && modelAvailable ? "server" : "agent" },
     connectors: { slack: await slackState(userId, nest?.id ?? null) },
+    sources: onboardingSources(),
   };
 }
 
@@ -319,6 +344,52 @@ async function createMyNestOnce(userId: string, name: string | undefined, recipe
   await upsert(userId, { nest_id: nest.id });
   if (!recipe) return { id: nest.id, name: nest.name, created: true };
   return { id: nest.id, name: nest.name, created: true, recipe: await applyRecipe(nest.id, recipe, userId, { keyId, agentSurface }) };
+}
+
+/**
+ * "Pick what this nest is for" (the first run's recipe step): apply a recipe
+ * to the nest "Create my nest" made for the caller, after it already holds
+ * their website's drafts. Only that nest, only by its owner, and only once: a
+ * nest that already has a recipe (or any seed) is refused, so a second pick
+ * cannot stack two recipes. Blank applies nothing. Serialized per person with
+ * "Create my nest", so a double click cannot apply twice.
+ */
+export function applyMyNestRecipe(
+  userId: string,
+  recipe: RecipeRef | null,
+  keyId: string | null = null,
+  agentSurface = false,
+): Promise<{ nest: NestRef; recipe: RecipeApplied | null }> {
+  const prev = (createMyNestChains.get(userId) ?? Promise.resolve()).catch(() => {});
+  const run = prev.then(() => applyMyNestRecipeOnce(userId, recipe, keyId, agentSurface));
+  createMyNestChains.set(userId, run);
+  void run
+    .catch(() => {})
+    .finally(() => {
+      if (createMyNestChains.get(userId) === run) createMyNestChains.delete(userId);
+    });
+  return run;
+}
+
+async function applyMyNestRecipeOnce(
+  userId: string,
+  recipe: RecipeRef | null,
+  keyId: string | null,
+  agentSurface: boolean,
+): Promise<{ nest: NestRef; recipe: RecipeApplied | null }> {
+  if (userId === ANON_USER_ID) throw new ForbiddenError("Sign in to set up a nest of your own.");
+  const r = await row(userId);
+  const nest = r?.nest_id
+    ? ((await getDb().get("SELECT id, name FROM nests WHERE id = ? AND user_id = ? AND archived_at IS NULL", [r.nest_id, userId])) as
+        | NestRef
+        | undefined)
+    : undefined;
+  if (!nest) throw new ValidationError("Create your nest first.");
+  if (!recipe) return { nest, recipe: null };
+  await assertRecipe(recipe, userId);
+  const seeded = await getDb().get("SELECT 1 AS x FROM surface_seed_applications WHERE nest_id = ?", [nest.id]);
+  if (seeded) throw new ConflictError("This nest already has a recipe.");
+  return { nest, recipe: await applyRecipe(nest.id, recipe, userId, { keyId, agentSurface }) };
 }
 
 /** The caller must be able to read the nest; one message for every miss. */

@@ -24,6 +24,8 @@ export interface OnboardingNest {
   name: string;
   mcp_url: string;
   server_mcp_url: string;
+  /** When the nest was made (the first run's "Later, not now" waits on it). Absent from an older server. */
+  created_at?: string;
 }
 
 export interface SlackConnectorState {
@@ -54,6 +56,8 @@ export interface OnboardingState {
   hootie_enabled: boolean;
   distill: { enabled: boolean; model_available: boolean; mode: "server" | "agent" };
   connectors: { slack: SlackConnectorState };
+  /** The extra buttons of the first run's "Add more sources" step. Absent from an older server: none. */
+  sources?: { github: boolean; gdrive: boolean };
 }
 
 /**
