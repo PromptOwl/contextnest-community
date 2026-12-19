@@ -12,6 +12,7 @@
 import { getDb } from "../db/client.js";
 import { insertOrReplace } from "../db/sql.js";
 import { isTimeZone } from "../workflow/schedule-time.js";
+import { currentZoneName } from "../shared/time-zones.js";
 import { emailPolicy, EMAIL_MODES, type EmailMode } from "./email-policy.js";
 
 export type NestEmailMode = EmailMode | "inherit";
@@ -74,43 +75,12 @@ export async function setOptOut(nestId: string, userId: string, optedOut: boolea
   await setNestMode(userId, nestId, optedOut ? "off" : "inherit");
 }
 
-/** The canonical IANA name of a zone (Asia/Calcutta → Asia/Kolkata), or null when it isn't one. */
-/**
- * IANA renames that Node's ICU still reports under the old name
- * (resolvedOptions() says "Asia/Calcutta"). Stored zones use the current
- * IANA name; Intl accepts both, so the gate's time math is unchanged.
- */
-const RENAMED_ZONES: Record<string, string> = {
-  "Asia/Calcutta": "Asia/Kolkata",
-  "Asia/Saigon": "Asia/Ho_Chi_Minh",
-  "Asia/Katmandu": "Asia/Kathmandu",
-  "Asia/Rangoon": "Asia/Yangon",
-  "Asia/Dacca": "Asia/Dhaka",
-  "Asia/Thimbu": "Asia/Thimphu",
-  "Asia/Ulan_Bator": "Asia/Ulaanbaatar",
-  "Asia/Macao": "Asia/Macau",
-  "Asia/Ujung_Pandang": "Asia/Makassar",
-  "Europe/Kiev": "Europe/Kyiv",
-  "Atlantic/Faeroe": "Atlantic/Faroe",
-  "America/Godthab": "America/Nuuk",
-  "Pacific/Enderbury": "Pacific/Kanton",
-  "Pacific/Truk": "Pacific/Chuuk",
-  "Pacific/Ponape": "Pacific/Pohnpei",
-  "America/Buenos_Aires": "America/Argentina/Buenos_Aires",
-  "America/Catamarca": "America/Argentina/Catamarca",
-  "America/Cordoba": "America/Argentina/Cordoba",
-  "America/Jujuy": "America/Argentina/Jujuy",
-  "America/Mendoza": "America/Argentina/Mendoza",
-  "America/Indianapolis": "America/Indiana/Indianapolis",
-  "America/Louisville": "America/Kentucky/Louisville",
-};
-
 /** The zone's canonical IANA name (aliases resolved), or null when it isn't a zone. */
 export function canonicalZone(tz: unknown): string | null {
   if (typeof tz !== "string" || !tz.trim() || !isTimeZone(tz.trim())) return null;
   try {
     const resolved = new Intl.DateTimeFormat("en-US", { timeZone: tz.trim() }).resolvedOptions().timeZone;
-    return RENAMED_ZONES[resolved] ?? resolved;
+    return currentZoneName(resolved);
   } catch {
     return null;
   }

@@ -11,11 +11,16 @@ import { Check } from "lucide-react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import * as api from "../lib/api";
 import { EMAIL_LIMITS_LINE, EMAIL_MODES, SAVE_FAILED } from "./email-modes";
+import { currentZoneNames } from "../../../src/shared/time-zones";
 
-/** Every IANA zone the browser knows (Intl.supportedValuesOf, typed here for older lib targets). */
-function allZones(current: string): string[] {
+/**
+ * Every IANA zone the browser knows (Intl.supportedValuesOf, typed here for
+ * older lib targets), under its current name: the browser lists
+ * "Asia/Calcutta", the server stores "Asia/Kolkata" (EX-301).
+ */
+export function allZones(current: string): string[] {
   const supported = (Intl as unknown as { supportedValuesOf?: (key: "timeZone") => string[] }).supportedValuesOf;
-  const list = typeof supported === "function" ? supported("timeZone") : [];
+  const list = currentZoneNames(typeof supported === "function" ? supported("timeZone") : []);
   return list.includes(current) ? list : [current, ...list];
 }
 

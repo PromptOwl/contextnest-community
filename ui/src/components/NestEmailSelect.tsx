@@ -57,7 +57,7 @@ export function NestEmailSelect({ nestId }: { nestId: string }) {
           Emails about this nest
         </Label>
         <Select value={mode} onValueChange={(v) => void change(v as api.NestEmailMode)} disabled={saving}>
-          <SelectTrigger id={`nest-email-${nestId}`} className="h-9 w-72">
+          <SelectTrigger id={`nest-email-${nestId}`} className="h-9 w-auto min-w-72 max-w-[24rem] gap-2 whitespace-nowrap">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
