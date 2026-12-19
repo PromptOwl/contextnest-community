@@ -24,7 +24,7 @@ import { ORG_ID } from "../flags.js";
 import { getInstall, homeTenant, installRef, type InstallRow } from "./install-store.js";
 import { safeMembers } from "./members.js";
 import { effectiveReaders } from "./readers.js";
-import { evaluateAutoMatch, getProfile, resolveIdentity } from "./identity-service.js";
+import { evaluateAutoMatch, getProfile, profilesWarming, resolveIdentity } from "./identity-service.js";
 import { runPauseHooks, runSurfaceOkLostHooks, type PauseReason } from "./pause-hooks.js";
 import { recordNotice } from "./notices.js";
 import { logCaught } from "../log.js";
@@ -102,6 +102,7 @@ export const BOOT_CAS_ATTEMPTS = 5;
 
 /** Uniform "not found" for conversations the caller may not inspect (M5). */
 const CONVERSATION_NOT_FOUND = "Conversation not found.";
+const PROFILES_WARMING = "Nest is reading this workspace's member profiles. Try again in a few minutes.";
 const SLACK_BUSY = "Nest is making too many Slack calls for this workspace right now. Try again in a minute.";
 
 const nowIso = () => new Date().toISOString();
@@ -337,10 +338,13 @@ export interface BindInput {
  * including a conversation whose members can't be read — is a uniform 404,
  * so the guard can't be used to probe conversations.
  */
-async function assertMayInspect(actorUserId: string, ev: Evaluation): Promise<void> {
+async function assertMayInspect(actorUserId: string, ev: Evaluation, installId: string): Promise<void> {
   if (await isOrgAdmin(actorUserId)) return;
   // po-1599: Nest's own per-workspace Slack budget is full. That says nothing about the conversation.
   if (!ev.members.known && ev.members.reason === "ratelimited") throw new ConflictError(SLACK_BUSY);
+  // po-1810: while the workspace's profile read runs, every bind waits, whatever the conversation,
+  // so the answer reveals nothing about one (M5).
+  if (profilesWarming(installId)) throw new ConflictError(PROFILES_WARMING);
   if (!ev.members.known || !ev.conversation) throw new NotFoundError(CONVERSATION_NOT_FOUND);
   if (!ev.conversation.is_private && ev.conversation.kind !== "dm") return;
   if (ev.mapped.some((m) => !m.is_bot && m.community_user_id === actorUserId)) return;
@@ -376,7 +380,7 @@ export async function previewBinding(input: BindInput) {
     bindingId: "new",
     fallbackKind: "private_channel",
   });
-  await assertMayInspect(input.actorUserId, ev);
+  await assertMayInspect(input.actorUserId, ev, input.installId);
   assertApplicable(ev.conversation, !!input.explicitPublicBind);
   // §13 / AC-SEED-09: an unseeded nest proposes nowhere — say so and offer seeds.
   const { seedPreview } = await import("./seed-service.js");
@@ -493,7 +497,7 @@ export async function createBinding(input: BindInput) {
     bindingId: "new",
     fallbackKind: "private_channel",
   });
-  await assertMayInspect(input.actorUserId, ev);
+  await assertMayInspect(input.actorUserId, ev, input.installId);
   assertApplicable(ev.conversation, explicitPublicBind);
   if (explicitPublicBind) await assertMayPublicBind(input.actorUserId);
   if (!ev.guard.capture_ok) {
@@ -502,7 +506,7 @@ export async function createBinding(input: BindInput) {
       dm
         ? DM_REFUSED
         : !ev.members.known && ev.members.reason === "warming"
-          ? "Nest is reading this workspace's member profiles. Try again in a few minutes."
+          ? PROFILES_WARMING
           : !ev.guard.members_known
             ? "The conversation's members couldn't be read, so it can't be bound."
             : ev.conversation?.is_ext_shared && !extCaptureEnabled

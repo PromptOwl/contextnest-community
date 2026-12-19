@@ -54,9 +54,11 @@ export function QueueRow({
       {action && (
         <span
           className={cn(
-            "absolute right-2.5 top-2",
-            // Hover-only on desktop; touch screens below lg have no hover.
-            !selected && "lg:opacity-0 lg:focus-within:opacity-100 lg:group-hover:opacity-100",
+            // In the row's flow, so the title truncates before it, not under it.
+            "shrink-0 self-start",
+            // Desktop: only the hovered row, never the open one too (po-1809). Opacity, not display:
+            // the button stays clickable and reachable by Tab. Touch below lg has no hover.
+            "lg:opacity-0 lg:group-focus-within:opacity-100 lg:group-hover:opacity-100",
           )}
         >
           {action}

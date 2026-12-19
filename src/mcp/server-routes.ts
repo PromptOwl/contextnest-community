@@ -28,7 +28,7 @@
  * the per-nest endpoint only.
  */
 import { Hono } from "hono";
-import { DOCUMENTS_ONLY_SQL } from "../governance/stream-service.js";
+import { DOCUMENTS_ONLY_SQL, NOT_ARCHIVED_SQL } from "../governance/stream-service.js";
 import { mcpNoStream } from "./routes.js";
 import { credentialMayContribute } from "../governance/org-contribution.js";
 import type { Context } from "hono";
@@ -262,6 +262,7 @@ export async function buildNestIndex(
                 COUNT(DISTINCT CASE
                   WHEN ${suffixOf(db, "v.node_id", DERIVED_ANNOTATIONS_SUFFIX.length)} <> ?
                    AND ${DOCUMENTS_ONLY_SQL}
+                   AND ${NOT_ARCHIVED_SQL}
                   THEN v.node_id END) AS c
            FROM node_versions v
           WHERE v.nest_id IN (${rows.map(() => "?").join(", ")})

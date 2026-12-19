@@ -212,7 +212,7 @@ describe("a batch", () => {
     const card = await propose("u1", "add", ran);
     const out = await confirmBatch({ who: as("u1"), batch: card.batch, approve: [{ id: "a1" }, { id: "a1" }, { id: "a1", edits: { title: "again" } }], strong: false, stillInScope: all });
     expect(out.status === "done" && out.results).toHaveLength(1);
-    expect(ran).toHaveLength(1);
+    expect(ran).toEqual(["T"]); // first entry wins: the later edit "again" is ignored
   });
 
   it("expires", async () => {

@@ -100,6 +100,11 @@ export interface NestAccess {
   archived: boolean;
   /** Reaches the nest ONLY because it is public (approved content only). */
   isPublicReader: boolean;
+  /** po-1568: a member whose standing here is read only (viewer collaborator,
+   *  team viewer, viewer steward, read share grantee). Served approved content
+   *  wherever the working copy is an unpublished draft. Unlike isPublicReader
+   *  it changes no outsider rule (chat, emails, watchers). */
+  viewOnly?: boolean;
   /** The caller is a headless access key's service identity for this nest
    *  (CU-wdqcq0314u) — approved-content-only 'read' while the nest is
    *  published headless, nothing when it isn't. */
@@ -259,6 +264,11 @@ async function resolveNestAccessRaw(
             (SELECT 1 FROM grants g
                WHERE g.nest_id = n.id AND g.user_id = ?
                LIMIT 1) AS grant_hit,
+            (SELECT 1 FROM stewards s
+               WHERE s.nest_id = n.id AND s.is_active = 1 AND s.scope = 'nest'
+                 AND s.role IN ('editor', 'reviewer')
+                 AND LOWER(s.user_email) = LOWER(u.email)
+               LIMIT 1) AS steward_edit_hit,
             n.headless     AS headless,
             n.org_contributions AS org_contributions,
             n.org_domains  AS org_domains,
@@ -288,6 +298,7 @@ async function resolveNestAccessRaw(
         /** 2 = a nest-scope row, 1 = document/tag rows only, null = none. */
         steward_hit: number | string | null;
         grant_hit: number | boolean | null;
+        steward_edit_hit: number | boolean | null;
         headless: number | null;
         headless_hit: number | boolean | null;
         org_contributions: string | null;
@@ -428,7 +439,7 @@ async function resolveNestAccessRaw(
     // Reaching the nest through a team is a membership path, not public
     // visibility — such a caller sees drafts like any collaborator.
     if (teamRoles.length > 0) {
-      return { ...base, permission: best, isPublicReader: false };
+      return { ...base, permission: best, isPublicReader: false, viewOnly: viewOnlyAt(best, row) };
     }
   }
   if (best === "admin") {
@@ -479,7 +490,13 @@ async function resolveNestAccessRaw(
       emailVerified: !!row.caller_email_verified_at,
     });
 
-  return { ...base, permission: best, isPublicReader, orgContributor };
+  return { ...base, permission: best, isPublicReader, orgContributor, viewOnly: !isPublicReader && viewOnlyAt(best, row) };
+}
+
+/** po-1568: read at most, before the archive cap, and no nest-scope editor or
+ *  reviewer steward row (which may see drafts while holding only read). */
+function viewOnlyAt(best: NestPermission, row: { steward_edit_hit: number | boolean | null }): boolean {
+  return config.AUTH_MODE !== "open" && PERMISSION_LEVELS[best] <= PERMISSION_LEVELS.read && !row.steward_edit_hit;
 }
 
 /**
@@ -582,4 +599,11 @@ export function permissionLevel(p: NestPermission): number {
  */
 export async function isPublicReader(nestId: string, userId: string): Promise<boolean> {
   return (await resolveNestAccess(nestId, userId)).isPublicReader;
+}
+
+/** po-1568: never served a draft at nest level — a visibility-only reader or a
+ *  view-only member. For whole-nest choices (the bundle's includeDrafts). */
+export async function readsApprovedOnly(nestId: string, userId: string): Promise<boolean> {
+  const a = await resolveNestAccess(nestId, userId);
+  return a.isPublicReader || !!a.viewOnly;
 }

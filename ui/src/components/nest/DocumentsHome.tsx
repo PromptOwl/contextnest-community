@@ -154,11 +154,11 @@ function FeedItem({
  * last edit as a Documents row, a grid card and a feed item all show it
  * (po-1213). No separator when only one half is there.
  */
-export function LastEditText({ edit }: { edit: { editor: string | null; at: string | null } }) {
+export function LastEditText({ edit, wrap }: { edit: { editor: string | null; at: string | null }; wrap?: boolean }) {
   return (
     <>
       {edit.editor && (
-        <span className="truncate" data-testid="last-editor">
+        <span className={wrap ? "min-w-0 break-words" : "truncate"} data-testid="last-editor">
           {edit.editor}
         </span>
       )}

@@ -120,11 +120,16 @@ export function DocStream({ pinnedNestId, onOpen }: DocStreamProps) {
   // so the same /me/events signal that moves Home and My Work re-reads it.
   // Only while a post shown is in review; it patches those posts in place.
   const anyInReview = items.some((i) => i.status === "pending_review");
+  const EMPTY_STREAM_PAGE: api.StreamPage = { items: [], total: 0, counts: null, limit: PAGE_SIZE, offset: 0, has_more: false };
   const liveReviews = useQuery({
     queryKey: [...keys.myWorkAll(), "doc-stream", pinnedNestId ?? null, filters, source ?? null],
     queryFn: () => api.getDocStream({ ...filters, source, limit: PAGE_SIZE, facets: false }, pinnedNestId),
     enabled: anyInReview,
     staleTime: Infinity,
+    // load(0) just read this page, so no fetch of its own. A first fetch still in
+    // flight would swallow a signal (React Query joins it, not refetches), and
+    // its answer from before the change would stand (CN-LIVE-005).
+    initialData: EMPTY_STREAM_PAGE,
   });
   useEffect(() => {
     const fresh = liveReviews.data?.items;

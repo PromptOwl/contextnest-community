@@ -10,7 +10,7 @@
 import { useEffect, useMemo, useState } from "react";
 import * as api from "../lib/api";
 import { useQueryClient } from "@tanstack/react-query";
-import { reads } from "../lib/queries";
+import { asDocumentListing, reads } from "../lib/queries";
 import {
   Dialog,
   DialogContent,
@@ -72,7 +72,7 @@ export function DocumentPickerModal({
     (async () => {
       setLoading(true);
       try {
-        const { nodes: list } = await qc.fetchQuery(reads.nodes(nestId));
+        const { nodes: list } = await qc.fetchQuery(reads.documentNodes(nestId));
         if (!cancelled) setNodes(list as PickerNode[]);
       } catch (err: any) {
         if (!cancelled) setError(err.message);
@@ -97,7 +97,8 @@ export function DocumentPickerModal({
     const t = setTimeout(async () => {
       setLoading(true);
       try {
-        const { nodes: list } = await api.searchNodes(nestId, query.trim());
+        // Chat channels are not documents to link to (po-1880).
+        const { nodes: list } = await asDocumentListing(nestId, await api.searchNodes(nestId, query.trim()));
         if (!cancelled) setSearchResults(list as PickerNode[]);
       } catch (err: any) {
         if (!cancelled) setError(err.message);

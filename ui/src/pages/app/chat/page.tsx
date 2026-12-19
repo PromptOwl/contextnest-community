@@ -6,19 +6,20 @@
  * Stream view, the same name on purpose), Hootie its own panel drawn in place, and My
  * agents what the agents that write under my login have said.
  */
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { EmptyState } from "../../../components/EmptyState";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlignLeft, AtSign, Bot, ListTodo, MessageSquare, PanelLeft, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import * as api from "../../../lib/api";
 import { useAuth } from "../../../auth/AuthContext";
 import { useAppNav } from "../../../lib/app-nav";
 import { chatHomeLayout } from "../../../lib/chat-layout";
 import { keyOfConversationId } from "../../../lib/chat-live";
-import { chatRows, type ChatPlace, type ChatRow } from "../../../lib/one-chat";
+import { chatRows, nestsMatching, type ChatPlace, type ChatRow } from "../../../lib/one-chat";
 import { addableNests } from "../../../lib/register-agent";
 import { keys, reads } from "../../../lib/queries";
 import { useChatSummary } from "../../../components/chat/ChatEntry";
@@ -59,6 +60,8 @@ function Row({ icon, label, sub, count, active, onClick, testId }: { icon: React
       onClick={onClick}
       aria-current={active ? "page" : undefined}
       data-testid={testId}
+      // po-1589: the full name (and nest) on hover; the nest shrinks before the name.
+      title={sub ? `${label} · ${sub}` : label}
       className={cn(
         "flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
         active && "bg-primary/10 font-medium text-primary hover:bg-primary/10",
@@ -66,8 +69,8 @@ function Row({ icon, label, sub, count, active, onClick, testId }: { icon: React
       )}
     >
       <span className="flex h-4 w-4 shrink-0 items-center justify-center text-muted-foreground">{icon}</span>
-      <span className="truncate">{label}</span>
-      {sub && <span className="truncate text-xs font-normal text-muted-foreground">{sub}</span>}
+      <span className="min-w-0 truncate">{label}</span>
+      {sub && <span className="min-w-0 shrink-[3] truncate text-xs font-normal text-muted-foreground">{sub}</span>}
       {/* What is open is being read: its count would only lag behind. */}
       <UnreadBadge count={active ? 0 : (count ?? 0)} className="ml-auto" />
     </button>
@@ -150,6 +153,9 @@ export function ChatHome({ home = false, rail, railCount }: { home?: boolean; ra
       body
     );
   const [query, setQuery] = useState("");
+  // po-1590: the nest selector's own search, cleared when it closes.
+  const [nestQuery, setNestQuery] = useState("");
+  const nestSearch = useRef<HTMLInputElement>(null);
   // Conversations carry the other members' names, which the summary does not.
   const convReads = useQueries({
     queries: nests.filter((n) => n.conversations.length > 0).map((n) => ({ ...reads.conversations(n.nest_id), refetchInterval: 30_000, retry: false })),
@@ -209,14 +215,42 @@ export function ChatHome({ home = false, rail, railCount }: { home?: boolean; ra
     <nav className="flex h-full min-h-0 flex-col" aria-label="Chat" data-testid="one-chat-list">
       <div className="space-y-2 px-3 pt-3">
         {nests.length > 1 && (
-          <select value={scoped} onChange={(e) => setScope(e.target.value)} aria-label="Nests shown" data-testid="one-chat-scope" className="h-8 w-full rounded-md border border-input bg-background px-2 text-sm">
-            <option value="all">All nests</option>
-            {nests.map((n) => (
-              <option key={n.nest_id} value={n.nest_id}>
-                {n.nest_name}
-              </option>
-            ))}
-          </select>
+          // po-1591: the app's dropdown, as wide as its box, not the browser's (as wide as the longest name).
+          <Select
+            value={scoped}
+            onValueChange={setScope}
+            onOpenChange={(open) => {
+              setNestQuery("");
+              // After the menu has focused its chosen row, so typing lands in the box.
+              if (open) setTimeout(() => nestSearch.current?.focus(), 0);
+            }}
+          >
+            <SelectTrigger aria-label="Nests shown" data-testid="one-chat-scope" className="h-8 px-2">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent className="max-w-[var(--radix-select-trigger-width)]">
+              <div className="sticky top-0 z-10 bg-popover p-1">
+                <input
+                  ref={nestSearch}
+                  value={nestQuery}
+                  onChange={(e) => setNestQuery(e.target.value)}
+                  // The menu's typeahead would take the keys: typing stays in the box.
+                  onKeyDown={(e) => e.stopPropagation()}
+                  placeholder="Search nests"
+                  aria-label="Search nests"
+                  data-testid="one-chat-scope-search"
+                  className="h-8 w-full rounded-md border border-input bg-background px-2.5 text-sm placeholder:text-muted-foreground"
+                />
+              </div>
+              <SelectItem value="all">All nests</SelectItem>
+              {nestsMatching(nests, nestQuery, scoped).map((n) => (
+                // po-1759: a long name ends in "…" (full name on hover), one line per nest.
+                <SelectItem key={n.nest_id} value={n.nest_id} title={n.nest_name} className="[&>span:last-child]:min-w-0 [&>span:last-child]:truncate">
+                  {n.nest_name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         )}
         <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Find a channel or person" aria-label="Find a channel or person" data-testid="one-chat-find" className="h-8 w-full rounded-md border border-input bg-background px-2.5 text-sm placeholder:text-muted-foreground" />
       </div>

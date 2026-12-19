@@ -28,6 +28,12 @@ A **steward** is a person (identified by email) who governs a subset of the nest
 
 A reviewer approves or rejects; editing needs the editor role or write access too. Someone who holds both can **Edit & approve** a pending submission (below).
 
+### What a view-only member reads
+
+A member whose access is read only (a `read` collaborator, a team viewer, a nest-scope viewer steward, or a `read` share grantee) reads the **approved version** of each document in a governed nest. This applies to the reader, search, lists, the census, version history, `/context`, bundle exports, PDFs, tables, the graph, Hootie and MCP. A document that was never approved is hidden from them, and it answers as a document that does not exist. They still see watchers, steward emails and channels.
+
+They see the draft when they can edit the document (a `write` grant, or an editor or reviewer steward row on it), or when the draft is their own proposal. An ungoverned nest has no approval, so a view-only member reads the working copy there.
+
 > **Authors can't approve their own work.** Even a reviewer-level steward can't approve a version they themselves authored. Separation of duties, enforced server-side. The one exception is the nest owner while `allow_self_approve` is on (below).
 
 > **The nest owner always approves other people's work.** With no delegated stewards the owner is the implicit reviewer, so a governed nest works the day review is turned on. `allow_self_approve` only decides whether the owner may also approve their **own** submissions.

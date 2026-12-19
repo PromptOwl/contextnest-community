@@ -1,7 +1,7 @@
 /** AC-C3-08 (PO-1200): My Work's mentions grouped by nest, newest nest first. */
 import { describe, expect, it } from "vitest";
 import type { MentionItem } from "./api";
-import { emptyPageStepBack, groupMentionsByNest, mentionPlace, mergeLiveWork } from "./my-work-inbox";
+import { bulkReviewToast, emptyPageStepBack, groupMentionsByNest, mentionPlace, mergeLiveWork } from "./my-work-inbox";
 
 const m = (nest_id: string, thread_id: string, over: Partial<MentionItem> = {}): MentionItem => ({
   type: "mention",
@@ -65,5 +65,23 @@ describe("PO-1639 a private channel is named without a #", () => {
     expect(mentionPlace(m("a", "1", { channel: "leadership", channel_private: true }))).toBe("leadership");
     expect(mentionPlace(m("a", "1", { channel: "general", channel_private: false }))).toBe("#general");
     expect(mentionPlace(m("a", "1", { channel: "general" }))).toBe("#general");
+  });
+});
+
+describe("po-1798: the bulk review toast reports every selected document", () => {
+  it("all published: one success line", () => {
+    expect(bulkReviewToast({ verb: "published", succeeded: 2, reasons: [], skipped: [] })).toEqual({ level: "success", title: "2 documents published" });
+  });
+  it("a row decided elsewhere before the batch ran is reported as skipped, with why", () => {
+    const t = bulkReviewToast({ verb: "published", succeeded: 1, reasons: [], skipped: ["Pricing"] });
+    expect(t.level).toBe("warning");
+    expect(t.title).toBe("1 published, 1 skipped");
+    expect(t.description).toBe("Pricing: already decided, no longer waiting for review.");
+  });
+  it("a server refusal and a skip are both named", () => {
+    const t = bulkReviewToast({ verb: "published", succeeded: 0, reasons: ["Plan: Not in review"], skipped: ["Pricing"] });
+    expect(t.title).toBe("0 published, 1 could not be, 1 skipped");
+    expect(t.description).toContain("Plan: Not in review");
+    expect(t.description).toContain("Pricing: already decided");
   });
 });

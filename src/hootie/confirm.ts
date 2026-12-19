@@ -288,8 +288,9 @@ export async function confirmBatch(params: {
   // Someone else's batch reads exactly like a lost one.
   if (!row || row.user_id !== params.who.userId || Number(row.expires_at) <= (params.now ?? Date.now())) return { status: "expired" };
   const items = new Map((JSON.parse(row.items_json) as Pending[]).map((p) => [p.action.id, p]));
-  // Each action once, however often the request names it.
-  const once = [...new Map(params.approve.map((a) => [a.id, a])).values()];
+  // Each action once, however often the request names it; the first entry wins.
+  const seen = new Set<string>();
+  const once = params.approve.filter((a) => !seen.has(a.id) && !!seen.add(a.id));
   const chosen = once
     .map((a) => ({ a, p: items.get(a.id) }))
     .filter((x): x is { a: (typeof params.approve)[number]; p: Pending } => !!x.p)

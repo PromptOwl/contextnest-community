@@ -429,3 +429,40 @@ describe("mentionable lists only who is on the nest", () => {
     expect((await assign()).status).toBe(200);
   });
 });
+
+// po-1801: the chat @ picker asks for the directory people a sent `@name`
+// reaches — only while the toggle is on, whoever asks (a server admin too).
+describe("people suggestions for the chat @ picker (po-1801)", () => {
+  let app: any;
+  let admin: { apiKey: string; email: string };
+  let stranger: { apiKey: string; email: string };
+  const mention = async (q: string) =>
+    (await jsonRequest(app, "GET", `/people/suggest?for=mention&q=${encodeURIComponent(q)}`, undefined, admin.apiKey)).data
+      .people as Array<{ email: string; source: string }>;
+
+  beforeAll(async () => {
+    setupTestEnv();
+    app = await createTestApp("key");
+    admin = await registerUser(app, "admin@acme.com", "Ada Admin");
+    await resetAuthRateLimit();
+    stranger = await registerUser(app, "gil@globex.test", "Gil");
+    await resetAuthRateLimit();
+  });
+
+  afterAll(() => {
+    delete process.env.PEOPLE_SUGGEST_ALL_USERS;
+  });
+
+  it("offers nobody while the directory toggle is off, even to a server admin", async () => {
+    expect(await mention("gil")).toEqual([]);
+  });
+
+  it("offers the directory person, by name or full address, when the toggle is on", async () => {
+    process.env.PEOPLE_SUGGEST_ALL_USERS = "true";
+    for (const q of ["gil", "gil@globex.test"]) {
+      const people = await mention(q);
+      expect(people.map((p) => p.email.toLowerCase())).toEqual([stranger.email]);
+      expect(people.every((p) => p.source === "directory")).toBe(true);
+    }
+  });
+});
