@@ -239,27 +239,30 @@ async function settlePerson(email: string, now: number, since: string, policy: E
   const slots = slotTimes(policy, modes);
 
   // Orphan sweep: a waiting "now" row with no open window opens one (when a window may open now).
-  if (live.some((r) => r.email_state === "pending" && windowable(r.email_class, effectiveModeFrom(prefs, r.nest_id)))) {
-    await openWindow(user.id, now);
-  }
+  // Not at a digest slot this tick makes: that digest takes the row, and the
+  // window would only end skipped/empty (eval note, s14).
+  const sweep = async () => {
+    if (live.some((r) => r.email_state === "pending" && windowable(r.email_class, effectiveModeFrom(prefs, r.nest_id)))) await openWindow(user.id, now);
+  };
 
   // A due digest slot: the latest slot of today that has passed (within the grace).
   const l = localAt(now, zone);
-  if (policy.digest.weekdays_only && isWeekend(l)) return;
-  if (live.length === 0 && account === "off") return;
+  if (policy.digest.weekdays_only && isWeekend(l)) return sweep();
+  if (live.length === 0 && account === "off") return sweep();
   let slot = -1;
   slots.forEach((t, i) => {
     const at = slotInstant(l, t, zone);
     if (at <= now && now < at + SLOT_GRACE_MS) slot = i;
   });
-  if (slot < 0) return;
-  if (await db.get("SELECT id FROM email_batches WHERE user_id = ? AND kind = 'digest' AND local_day = ? AND slot = ?", [user.id, l.day, slot])) return;
-  if (live.length === 0 && !(await mayHaveDueTasks(user, l.day))) return;
-  await db.run(
+  if (slot < 0) return sweep();
+  if (await db.get("SELECT id FROM email_batches WHERE user_id = ? AND kind = 'digest' AND local_day = ? AND slot = ?", [user.id, l.day, slot])) return sweep();
+  if (live.length === 0 && !(await mayHaveDueTasks(user, l.day))) return sweep();
+  const made = await db.run(
     `INSERT INTO email_batches (id, user_id, kind, local_day, slot, window_start, due_at, status, attempts, policy_hash, created_at)
      VALUES (?, ?, 'digest', ?, ?, NULL, ?, 'open', 0, ?, ?) ON CONFLICT DO NOTHING`,
     [randomUUID(), user.id, l.day, slot, new Date(slotInstant(l, slots[slot], zone)).toISOString(), policy.hash, new Date(now).toISOString()],
   );
+  if (made.changes === 0) await sweep();
 }
 
 /** Whether the person has an open task due by `day` (assigned to them), without building their briefing. */
@@ -740,6 +743,8 @@ function linesFor(g: Group, items: Item[], c: LineCtx): Line[] {
     const url = first.row.kind === "assigned" ? workUrl : sameDoc ? docUrl(first.nodeId) : nestUrl;
     const times = (verb: string) => (n === 1 ? `${verb}` : `${verb} ${n} times`);
     let text: string;
+    /** The one-item "needs you" subject's short form, when the actor-less line doesn't read as one (§7.3). */
+    let shortForm: string | null = null;
     switch (first.row.kind) {
       case "assigned":
         text = a ? (n === 1 ? `${a} assigned you ${q(first.title)}` : `${a} assigned you ${n} tasks`) : n === 1 ? `${q(first.title)} was assigned to you` : `${n} tasks were assigned to you`;
@@ -749,6 +754,8 @@ function linesFor(g: Group, items: Item[], c: LineCtx): Line[] {
         break;
       case "mention":
         text = `${a ?? "Someone"} ${times("mentioned you")}${t ? ` in ${q(t)}` : ""}`;
+        // "Priya Shah needs you: see the mention in "Tier names"", like §7.3's `review "…"`.
+        shortForm = `${n === 1 ? "see the mention" : `see ${n} mentions`}${t ? ` in ${q(t)}` : ""}`;
         break;
       case "comment_reply":
         text = `${a ?? "Someone"} ${times("replied")}${t ? ` in ${q(t)}` : ""}`;
@@ -798,7 +805,7 @@ function linesFor(g: Group, items: Item[], c: LineCtx): Line[] {
       default:
         text = `${n === 1 ? "An update" : `${n} updates`}`;
     }
-    const short = a && text.startsWith(`${a} `) ? text.slice(a.length + 1) : text.charAt(0).toLowerCase() + text.slice(1);
+    const short = shortForm ?? (a && text.startsWith(`${a} `) ? text.slice(a.length + 1) : text.charAt(0).toLowerCase() + text.slice(1));
     out.push(line(text, short, a, first.row.kind === "nest_invite" ? nestUrl : url));
   }
   return out;
