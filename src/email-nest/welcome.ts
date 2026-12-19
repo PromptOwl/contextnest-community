@@ -10,7 +10,7 @@
  */
 import { escapeHtml } from "../notify/email-render.js";
 import { inertLine } from "../hootie/inert.js";
-import { connectLines, connectParts, type ConnectOptions } from "../shared/connect-copy.js";
+import { CONNECT_COPY, connectLines, connectParts, type ConnectOptions } from "../shared/connect-copy.js";
 
 export interface WelcomeInput {
   nestName: string;
@@ -32,10 +32,11 @@ export interface WelcomeInput {
   unsubscribeUrl: string;
 }
 
-const ROLE_LINE: Record<string, string> = {
-  read: "Viewer (read only)",
-  write: "Editor (read and edit)",
-  admin: "Admin (read, edit and manage people)",
+/** The role as a badge word and what it allows (PRD §7.1: "Editor (read and edit)" in plain text). */
+const ROLE: Record<string, { badge: string; allows: string }> = {
+  read: { badge: "Viewer", allows: "read only" },
+  write: { badge: "Editor", allows: "read and edit" },
+  admin: { badge: "Admin", allows: "read, edit and manage people" },
 };
 
 const one = (s: string) => s.replace(/[\r\n]+/g, " ").trim();
@@ -61,7 +62,8 @@ export function welcomeSubject(sharerName: string, nestName: string): string {
 export function renderWelcome(w: WelcomeInput): { subject: string; text: string; html: string } {
   const nest = inertLine(w.nestName);
   const sharer = one(w.sharerName);
-  const role = ROLE_LINE[w.permission] ?? ROLE_LINE.read;
+  const roleParts = ROLE[w.permission] ?? ROLE.read;
+  const role = `${roleParts.badge} (${roleParts.allows})`;
   const team = w.viaTeam ? inertLine(w.viaTeam) : null;
   const name = one(w.assistantName);
   const subject = welcomeSubject(sharer, one(w.nestName));
@@ -92,56 +94,62 @@ export function renderWelcome(w: WelcomeInput): { subject: string; text: string;
   t.push(why, "Stop emails about this nest:", `  ${w.unsubscribeUrl}`, "ContextNest");
   const text = t.join("\n");
 
-  // ── HTML ──
+  // ── HTML (mock screen 2, "Rollup 1") ──
   const e = escapeHtml;
   const mono = (s: string) =>
     `<div style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.5;color:#111827;background:#f3f4f6;border-radius:6px;padding:8px 10px;word-break:break-all;">${e(s)}</div>`;
-  const link = (url: string, label: string) => `<a href="${e(url)}" target="_blank" style="color:#2563eb;word-break:break-all;">${e(label)}</a>`;
+  const link = (url: string, label: string) => `<a href="${e(url)}" target="_blank" style="color:#1e3a8a;text-decoration:underline;">${e(label)}</a>`;
   const section = (body: string, top = 20) => `<tr><td style="padding:${top}px 28px 0;font-size:14px;line-height:1.6;color:#374151;">${body}</td></tr>`;
-  const label = (s: string) => `<div style="font-size:11px;font-weight:700;color:#6b7280;letter-spacing:0.06em;text-transform:uppercase;padding-bottom:6px;">${s}</div>`;
+  const heading = (s: string) => `<div style="font-size:13px;font-weight:700;color:#111827;padding-bottom:6px;">${s}</div>`;
+  const sub = (s: string) => `<p style="margin:14px 0 4px;font-size:13px;font-weight:700;color:#111827;">${e(s)}</p>`;
   const p = connectParts(w.connect);
-  const askHtml = p.ask.length ? `<p style="margin:12px 0 0;">${e(p.ask.join(" "))}</p>` : "";
+  const askHtml = p.ask.length
+    ? `<p style="margin:14px 0 0;padding-top:12px;border-top:1px solid #e5e7eb;">${e(CONNECT_COPY.askLead(name))} <code>${e(CONNECT_COPY.askTool)}</code> with <code>${e(CONNECT_COPY.askArgs)}</code>.</p>`
+    : "";
   const connectHtml =
     p.kind === "oauth"
-      ? `<p style="margin:0 0 8px;">One address connects your agent to this nest. You sign in as yourself; there is no key or password in this email.</p>
-        <p style="margin:12px 0 4px;"><strong>Claude Code</strong></p>${mono(p.claudeCode)}
-        <p style="margin:4px 0 0;font-size:13px;">Then run /mcp and choose Authenticate.</p>
-        <p style="margin:12px 0 4px;"><strong>claude.ai and Claude Desktop</strong>: Customize &gt; Connectors &gt; Add custom connector, paste this address, click Add, then Connect, and sign in:</p>${mono(p.deepLink)}
-        <p style="margin:12px 0 0;">${link(p.connectPage, "Step-by-step for Cursor, ChatGPT and others")}<br><span style="font-size:12px;color:#6b7280;word-break:break-all;">${e(p.connectPage)}</span></p>`
+      ? `<p style="margin:0;">${e(CONNECT_COPY.oauthLead)} There is no key or password in this email.</p>
+        ${sub(CONNECT_COPY.claudeCode)}${mono(p.claudeCode)}
+        <p style="margin:4px 0 0;font-size:12px;color:#6b7280;">${e(CONNECT_COPY.claudeCodeThen)}</p>
+        ${sub(CONNECT_COPY.claudeAi)}<p style="margin:0 0 6px;">${e(CONNECT_COPY.claudeAiSteps)}</p>${mono(p.deepLink)}
+        <p style="margin:14px 0 0;">${link(p.connectPage, "Step-by-step for Cursor, ChatGPT and others")}</p>`
       : `<p style="margin:0 0 8px;">${
           p.kind === "open"
             ? "Your agent connects without signing in:"
             : "Your agent connects with an API key you make in the nest (Connect &gt; API key). Never put a key in email. The address is:"
         }</p>${mono(p.keyUrl)}
-        <p style="margin:12px 0 0;">${link(p.connectPage, "Steps for Claude, Cursor, ChatGPT and others")}<br><span style="font-size:12px;color:#6b7280;word-break:break-all;">${e(p.connectPage)}</span></p>`;
+        <p style="margin:14px 0 0;">${link(p.connectPage, "Steps for Claude, Cursor, ChatGPT and others")}</p>`;
+  const startHtml = w.startLinks
+    .map((l, i) => `<div style="padding:8px 0;${i ? "border-top:1px solid #e5e7eb;" : ""}">${link(l.url, inertLine(l.title))}</div>`)
+    .join("");
   const html = `<div style="margin:0;padding:24px;background:#f6f8fa;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#111827;">
   <table role="presentation" width="560" cellpadding="0" cellspacing="0" border="0" align="center" style="width:100%;max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #e5e7eb;border-radius:12px;">
-    <tr><td style="padding:22px 28px 0;"><div style="font-size:12px;font-weight:700;color:#6b7280;letter-spacing:0.06em;text-transform:uppercase;">ContextNest</div></td></tr>
-    <tr><td style="padding:10px 28px 0;">
-      <h1 style="margin:0;font-size:20px;line-height:1.35;font-weight:700;color:#111827;">${e(sharer)} invited you to ${e(nest)}</h1>
+    <tr><td style="padding:20px 28px 14px;border-bottom:1px solid #f0f0f0;"><div style="font-size:13px;font-weight:600;color:#6b7280;">ContextNest</div></td></tr>
+    <tr><td style="padding:22px 28px 0;">
+      <h1 style="margin:0;font-size:21px;line-height:1.35;font-weight:700;color:#111827;">${e(sharer)} invited you to ${e(nest)}</h1>
       ${team ? `<div style="margin-top:4px;font-size:14px;color:#6b7280;">Through your team ${e(team)}</div>` : ""}
     </td></tr>
-    ${section(`Your access: <span style="display:inline-block;padding:2px 9px;border-radius:9999px;background:#f3f4f6;color:#111827;font-size:12px;font-weight:600;">${e(role)}</span>`, 14)}
-    ${w.note ? section(`<div style="background:#f3f4f6;border-radius:8px;padding:12px 14px;">${label(`Note from ${e(sharer)} (${e(w.sharerEmail)})`)}<div style="white-space:pre-wrap;">${e(w.note)}</div></div>`) : ""}
-    ${w.summary !== null ? section(`${label(`${e(name)}'s summary <span style="font-weight:400;text-transform:none;letter-spacing:0;">AI, from documents you can read</span>`)}<p style="margin:0;">${e(w.summary)}</p>`) : ""}
+    ${section(`Your access: <span style="display:inline-block;padding:1px 8px;border:1px solid #e5e7eb;border-radius:9999px;background:#f9fafb;color:#111827;font-size:12px;font-weight:600;">${e(roleParts.badge)}</span> <span style="color:#6b7280;">${e(roleParts.allows)}</span>`, 12)}
     ${
-      w.summary !== null && w.startLinks.length
-        ? section(`${label("Start here")}<ul style="margin:0;padding-left:18px;">${w.startLinks.map((l) => `<li style="margin:0 0 4px;">${link(l.url, inertLine(l.title))}<br><span style="font-size:12px;color:#6b7280;word-break:break-all;">${e(l.url)}</span></li>`).join("")}</ul>`)
+      w.note
+        ? section(`<div style="background:#f3f4f6;border-left:3px solid #d1d5db;padding:12px 16px;"><div style="font-size:12px;color:#6b7280;padding-bottom:4px;">Note from ${e(sharer)} (${e(w.sharerEmail)})</div><div style="white-space:pre-wrap;color:#111827;">&ldquo;${e(w.note)}&rdquo;</div></div>`)
         : ""
     }
+    ${w.summary !== null ? section(`${heading(`${e(name)}'s summary <span style="font-weight:400;color:#6b7280;">AI, from documents you can read</span>`)}<p style="margin:0;font-size:15px;line-height:1.6;color:#111827;">${e(w.summary)}</p>`) : ""}
+    ${w.summary !== null && w.startLinks.length ? section(`${heading("Start here")}${startHtml}`) : ""}
     <tr><td style="padding:22px 28px 0;">
       <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
-        <td bgcolor="#111827" style="border-radius:6px;"><a href="${e(w.openUrl)}" target="_blank" style="display:inline-block;padding:10px 20px;font-size:14px;font-weight:600;color:#ffffff;text-decoration:none;">Open the nest</a></td>
+        <td bgcolor="#1e3a8a" style="border-radius:6px;"><a href="${e(w.openUrl)}" target="_blank" style="display:inline-block;padding:10px 18px;font-size:14px;font-weight:600;color:#ffffff;text-decoration:none;">Open the nest</a></td>
       </tr></table>
-      <div style="margin-top:6px;font-size:12px;color:#6b7280;">${
+      <div style="margin-top:8px;font-size:12px;color:#6b7280;">${
         w.openVariant === "earlier"
           ? "Sign in with the details from your earlier sign-in email, or reset your password."
           : "You'll sign in with the details in your sign-in email."
-      }<br><span style="word-break:break-all;">${e(w.openUrl)}</span></div>
+      }</div>
     </td></tr>
-    ${section(`${label("Connect your agent")}${connectHtml}${askHtml}`, 24)}
-    <tr><td style="padding:24px 28px 24px;font-size:12px;line-height:1.6;color:#6b7280;border-top:1px solid #f0f0f0;">
-      ${e(why)}<br>${link(w.unsubscribeUrl, "Stop emails about this nest")}<br><span style="word-break:break-all;">${e(w.unsubscribeUrl)}</span><br>ContextNest
+    ${section(`<div style="border:1px solid #e5e7eb;border-radius:8px;padding:16px 20px;">${heading(e(CONNECT_COPY.title))}${connectHtml}${askHtml}</div>`, 24)}
+    <tr><td style="padding:20px 28px 24px;font-size:12px;line-height:1.6;color:#6b7280;">
+      ${e(why)}<br>${link(w.unsubscribeUrl, "Stop emails about this nest")}<br>ContextNest
     </td></tr>
   </table>
 </div>`;

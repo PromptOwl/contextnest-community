@@ -99,6 +99,8 @@ export function postCheck(text: string): boolean {
   return true;
 }
 
+const documents = (n: number) => `${n} ${n === 1 ? "document" : "documents"}`;
+
 const listTitles = (titles: string[]) =>
   titles.length <= 1 ? titles.join("") : `${titles.slice(0, -1).join(", ")} and ${titles[titles.length - 1]}`;
 
@@ -110,8 +112,8 @@ export function fallbackText(nestName: string, description: string, candidates: 
   const name = inertLine(nestName);
   const head =
     total <= 3
-      ? `${name} holds ${total} documents you can read: ${listTitles(titles)}.`
-      : `${name} holds ${total} documents you can read, including ${listTitles(titles)}.`;
+      ? `${name} holds ${documents(total)} you can read: ${listTitles(titles)}.`
+      : `${name} holds ${documents(total)} you can read, including ${listTitles(titles)}.`;
   const desc = inertLine(description);
   return desc ? `${head} ${desc}` : head;
 }
