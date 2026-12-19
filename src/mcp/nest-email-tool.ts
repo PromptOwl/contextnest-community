@@ -23,7 +23,7 @@ import { isNestEmailMode, nestMode, NEST_MODE_REFUSAL, setNestMode, type NestEma
 import { emailSettingsText, emailSettingsView, findMemberNest, SCOPED_KEY_ACCOUNT_REFUSAL, updateEmailSettings } from "../notify/email-settings.js";
 import { nestEmailReplies, repliesAvailable, setNestEmailReplies } from "../email-nest/replies.js";
 import { READ_ONLY_KEY_REFUSAL } from "./channel-tools.js";
-import { mayManageNestEmail, NEST_EMAIL_NOT_MEMBER } from "../email-nest/member.js";
+import { mayChangeNestEmailReplies, mayManageNestEmail, NEST_EMAIL_NOT_MEMBER } from "../email-nest/member.js";
 import { toolError, type McpToolContext, type ToolResult } from "./tools.js";
 
 export const NEST_EMAIL_TOOL = "context_nest_email";
@@ -144,11 +144,7 @@ export async function runNestEmailTool(args: Record<string, any>, ctx: McpToolCo
   if (ctx.capability === "read") return toolError(READ_ONLY_KEY_REFUSAL, "UNAUTHORIZED_ACTION");
   if (given(args.email_replies)) {
     // The same rule as PATCH /nests/:id/settings: the owner, an admin, or the license-admin.
-    const { resolveNestPermission } = await import("../shared/access.js");
-    const { isLicenseAdminUserId } = await import("../auth/license.js");
-    const permission = await resolveNestPermission(ctx.nestId, ctx.userId).catch(() => "none");
-    const admin = permission === "owner" || permission === "admin" || (await isLicenseAdminUserId(ctx.userId));
-    if (!admin) return toolError(ONLY_ADMIN, "UNAUTHORIZED_ACTION");
+    if (!(await mayChangeNestEmailReplies(ctx.nestId, ctx.userId))) return toolError(ONLY_ADMIN, "UNAUTHORIZED_ACTION");
   }
   if (given(args.mode) || given(args.subscribed)) {
     const { agentPrincipalOf } = await import("../agents/principals.js");

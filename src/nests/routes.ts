@@ -910,6 +910,14 @@ nestRoutes.patch("/:nestId/settings", async (c) => {
     opens_on?: unknown;
   }>();
 
+  // Email to the nest (prd.md §5, §12, EX-72): the owner, an admin, or the
+  // license-admin; another superadmin's override doesn't count. Checked before
+  // anything in the body is written.
+  if (body.email_replies !== undefined) {
+    const { mayChangeNestEmailReplies, NEST_SETTINGS_NOT_ADMIN } = await import("../email-nest/member.js");
+    if (!(await mayChangeNestEmailReplies(nestId, userId))) return c.json({ error: NEST_SETTINGS_NOT_ADMIN }, 403);
+  }
+
   // What a Slack account link does to nest access (PO-1624). Checked before
   // anything in the body is written, like the SLA below.
   const slackLinkAccess =

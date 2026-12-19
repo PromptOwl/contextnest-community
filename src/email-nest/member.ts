@@ -20,3 +20,19 @@ export async function mayManageNestEmail(nestId: string, userId: string): Promis
 export async function requireNestEmailMember(nestId: string, userId: string): Promise<void> {
   if (!(await mayManageNestEmail(nestId, userId))) throw new ForbiddenError(NEST_EMAIL_NOT_MEMBER);
 }
+
+/** EX-72's refusal, shared with PATCH /nests/:id/settings. */
+export const NEST_SETTINGS_NOT_ADMIN = "Only a nest admin, the nest owner, or the server license-admin can update nest settings.";
+
+/**
+ * Who may turn email to the nest on or off (`email_replies`, prd.md §5, §12,
+ * EX-72): the owner, an admin collaborator, or the license-admin. Another
+ * server superadmin's override doesn't count.
+ */
+export async function mayChangeNestEmailReplies(nestId: string, userId: string): Promise<boolean> {
+  const { isLicenseAdminUserId } = await import("../auth/license.js");
+  if (await isLicenseAdminUserId(userId)) return true;
+  const { resolveNestAccess } = await import("../shared/access.js");
+  const access = await resolveNestAccess(nestId, userId).catch(() => null);
+  return !!access && !access.serverAdmin && (access.permission === "owner" || access.permission === "admin");
+}
