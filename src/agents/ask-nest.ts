@@ -77,7 +77,7 @@ import { emitChatEvent } from "../chat/events.js";
 import type { ConfirmAction } from "../hootie/cards.js";
 import { storedSteps, type RunHandle } from "./runs.js";
 import { ThreadAnswer, markAnswered, wasAnswered } from "./thread-answer.js";
-import { askCapRefusal, countedUserOf, recordAsk } from "./ask-caps.js";
+import { countedUserOf, dropAsk, finishAsk, reserveAsk } from "./ask-caps.js";
 import { docLink } from "../governance/title-resolver.js";
 
 /** Thread messages quoted to the model, newest MAX_THREAD_MESSAGES. */
@@ -534,22 +534,29 @@ export async function askNest(caller: AskCaller & { surface?: "mcp" | "rest" }, 
     const refusal = await channelPostRefusal(caller.nestId, place.nodeId, caller.userId, caller.userEmail);
     if (refusal) throw refusal.status === 409 ? new ConflictError(refusal.error) : new ForbiddenError(refusal.error);
   }
-  // Placeless: the durable caps first, then the slot (§5.8 order).
-  const counted = place ? null : await countedUserOf(caller.userId);
-  if (counted) {
-    const capped = await askCapRefusal(counted, caller.nestId);
-    if (capped) throw new AppError(429, capped);
+  // Placeless: the durable caps first (reserved atomically), then the slot (§5.8 order).
+  let askId: string | null = null;
+  if (!place) {
+    const counted = await countedUserOf(caller.userId);
+    const r = await reserveAsk({ surface: caller.surface ?? "rest", userId: caller.userId, countedUserId: counted, nestId: caller.nestId });
+    if ("refusal" in r) throw new AppError(429, r.refusal);
+    askId = r.id;
   }
   // Slot first: a BUSY refusal doesn't spend the asker's budget.
-  if (!reserveSlot(caller.nestId)) throw new AppError(429, BUSY);
+  const refuse = async (message: string) => {
+    if (askId) await dropAsk(askId);
+    throw new AppError(429, message);
+  };
+  if (!reserveSlot(caller.nestId)) return refuse(BUSY);
   if (!tryConsume(`hootie:${caller.userId}`, CHAT_BUDGET)) {
     releaseSlot(caller.nestId);
-    throw new AppError(429, "Too many questions in a short time — give it a few minutes.");
+    return refuse("Too many questions in a short time — give it a few minutes.");
   }
   if (place) {
     const at = place;
     return track((signal) => answerAndMaybePost(caller, at, question, null, input.post === true, signal).finally(() => releaseSlot(caller.nestId)));
   }
+  const reserved = askId!;
   return track(async (signal) => {
     let status = "failed";
     try {
@@ -558,7 +565,7 @@ export async function askNest(caller: AskCaller & { surface?: "mcp" | "rest" }, 
       return r;
     } finally {
       releaseSlot(caller.nestId);
-      await recordAsk({ surface: caller.surface ?? "rest", userId: caller.userId, countedUserId: counted, nestId: caller.nestId, status });
+      await finishAsk(reserved, status);
     }
   });
 }
