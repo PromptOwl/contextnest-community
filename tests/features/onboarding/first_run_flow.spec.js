@@ -200,8 +200,10 @@ test.describe('First-run onboarding: the final flow', { tag: ['@regression', '@a
       for (let asked = 0; asked < 3; asked++) {
         await expect(billing.or(invited)).toBeVisible(SLOW);
         if (!(await billing.isVisible())) break;
+        // A yes resends the same request with the confirm header; wait for it.
+        const resent = page.waitForResponse((r) => r.request().headers()['x-confirm-billing'] === 'true', SLOW);
         await page.getByTestId('billing-confirm').click();
-        await expect(billing).toBeHidden(SLOW);
+        await resent;
       }
       await expect(invited).toBeVisible(SLOW);
 
