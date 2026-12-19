@@ -198,8 +198,8 @@ test.describe('First-run onboarding: the final flow', { tag: ['@regression', '@a
       const billing = page.getByTestId('billing-confirm-dialog');
       const invited = page.getByTestId('welcome-invited');
       for (let asked = 0; asked < 3; asked++) {
-        await expect(billing.or(invited)).toBeVisible(SLOW);
-        if (!(await billing.isVisible())) break;
+        await expect(billing.or(invited).first()).toBeVisible(SLOW);
+        if (await invited.isVisible()) break;
         // A yes resends the same request with the confirm header; wait for it.
         const resent = page.waitForResponse((r) => r.request().headers()['x-confirm-billing'] === 'true', SLOW);
         await page.getByTestId('billing-confirm').click();
