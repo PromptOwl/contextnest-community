@@ -21,6 +21,15 @@ import { reads } from "../lib/queries";
 import type { Team, TeamMember } from "../lib/api";
 import { TeamCreateInline } from "./TeamCreateInline";
 import { useAuth } from "../auth/AuthContext";
+import {
+  DEFAULT_WELCOME_CHOICE,
+  TEAM_WELCOME_HELPER,
+  WelcomeEmailOptions,
+  teamShareEmailNotice,
+  welcomeChoiceValid,
+  welcomeEmailFields,
+  type WelcomeEmailChoice,
+} from "./WelcomeEmailOptions";
 
 interface SharedTeam {
   teamId: string;
@@ -42,6 +51,9 @@ export function TeamShareManager({ nestId, onChanged }: TeamShareManagerProps) {
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The welcome email for members new to ContextNest (Email a nest).
+  const [welcome, setWelcome] = useState<WelcomeEmailChoice>(DEFAULT_WELCOME_CHOICE);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const fetchAll = async () => {
     setLoading(true);
@@ -71,10 +83,13 @@ export function TeamShareManager({ nestId, onChanged }: TeamShareManagerProps) {
   const shareable = myTeams.filter((t) => !sharedIds.has(t.id));
 
   const share = async () => {
-    if (!selected) return;
+    if (!selected || !welcomeChoiceValid(welcome)) return;
     setBusy(true);
+    setNotice(null);
     try {
-      await api.shareNestWithTeam(nestId, selected);
+      const res = await api.shareNestWithTeam(nestId, selected, welcomeEmailFields(welcome));
+      setNotice(teamShareEmailNotice(res?.email));
+      setWelcome(DEFAULT_WELCOME_CHOICE);
       setSelected("");
       toast.success("Team shared");
       await fetchAll();
@@ -117,6 +132,13 @@ export function TeamShareManager({ nestId, onChanged }: TeamShareManagerProps) {
           <AlertCircle className="h-4 w-4" />
           <AlertDescription>{error}</AlertDescription>
         </Alert>
+      )}
+
+      <WelcomeEmailOptions value={welcome} onChange={setWelcome} helper={TEAM_WELCOME_HELPER} disabled={busy} idPrefix="team-share" />
+      {notice && (
+        <p className="text-xs text-muted-foreground" role="status" data-testid="team-share-email-notice">
+          {notice}
+        </p>
       )}
 
       {loading ? (
@@ -176,7 +198,7 @@ export function TeamShareManager({ nestId, onChanged }: TeamShareManagerProps) {
                 testId="team-share-select"
               />
             </div>
-            <Button size="sm" onClick={share} disabled={busy || !selected}>
+            <Button size="sm" onClick={share} disabled={busy || !selected || !welcomeChoiceValid(welcome)}>
               <Share2 className="h-4 w-4 mr-1" />
               Share
             </Button>

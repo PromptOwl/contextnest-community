@@ -72,6 +72,8 @@ import {
   serverMcpUrl,
 } from "../lib/connect";
 import { useAuth } from "../auth/AuthContext";
+import { nestDeepLink } from "../../../src/shared/connect-copy";
+import { NestEmailSwitch } from "./NestEmailSwitch";
 
 interface ConnectModalProps {
   isOpen: boolean;
@@ -90,7 +92,7 @@ export function ConnectModal({
   nestName,
   onManageKeys,
 }: ConnectModalProps) {
-  const { authenticated, authMode, mcpOauthEnabled } = useAuth();
+  const { authenticated, authMode, mcpOauthEnabled, emailConfigured } = useAuth();
   const serverUrl =
     typeof window !== "undefined"
       ? window.location.origin
@@ -499,13 +501,15 @@ export function ConnectModal({
                     or Cowork): <em>Settings → Connectors → Add custom
                     connector</em>, and paste this URL.
                   </p>
-                  <Snippet label="Connector URL" value={serverMcpUrl(serverUrl)} />
+                  {/* With sign-in on, the nest's deep link (Email a nest §5.9):
+                      the same address the welcome email gives. */}
+                  <Snippet label="Connector URL" value={mcpOauthEnabled ? nestDeepLink(serverUrl, nestId) : serverMcpUrl(serverUrl)} />
                   {mcpOauthEnabled ? (
                     <p className="text-xs text-muted-foreground">
-                      Claude sends you here to sign in, then reads as{" "}
-                      <strong>you</strong> — every nest you can see, this one
-                      included, with your permissions. No key to paste or
-                      share: everyone who adds it signs in as themselves.
+                      Claude sends you here to sign in, then opens on this
+                      nest and reads as <strong>you</strong>, with your
+                      permissions. No key to paste or share: everyone who adds
+                      it signs in as themselves.
                     </p>
                   ) : (
                     <div className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">
@@ -880,6 +884,8 @@ export function ConnectModal({
                 </div>
               </div>
             )}
+
+          {authenticated && authMode !== "open" && emailConfigured && <NestEmailSwitch nestId={nestId} />}
 
           <button
             type="button"

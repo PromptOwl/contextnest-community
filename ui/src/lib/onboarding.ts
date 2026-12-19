@@ -15,6 +15,7 @@
  * says so and shows the general MCP steps instead of guessing a menu path.
  */
 import { harnessById, type ConnectDocsContext } from "./agent-connect-docs";
+import { nestDeepLink } from "../../../src/shared/connect-copy";
 import { meta as nestListPage } from "../pages/app/nests/meta";
 
 export type HarnessAuth = "native" | "oauth" | "key";
@@ -121,7 +122,7 @@ export function generalMcpSteps(name: string, ctx: TileContext): string {
   if (ctx.openMode) lines.push("3. Choose no authentication. This server needs no credential.");
   else if (ctx.mcpOauthEnabled)
     lines.push(
-      `3. If ${name} offers to sign in (OAuth), use \`${ctx.nest.server_mcp_url}\` instead and sign in as yourself. It reads this nest and every other nest you can see. Otherwise send the header \`Authorization: Bearer ${KEY}\`.`,
+      `3. If ${name} offers to sign in (OAuth), use \`${nestDeepLink(ctx.serverUrl, ctx.nest.id)}\` instead and sign in as yourself. It opens on this nest, with your permissions. Otherwise send the header \`Authorization: Bearer ${KEY}\`.`,
     );
   else lines.push(`3. Send the header \`Authorization: Bearer ${KEY}\`. Create a key under API keys.`);
   lines.push(`4. Ask ${name} to list the documents in "${ctx.nest.name}". This screen shows when it really did.`);
@@ -138,7 +139,9 @@ function existingBody(id: string, ctx: TileContext, url: string): { steps: strin
 /** The tiles, in display order, for one nest. */
 export function harnessTiles(ctx: TileContext): HarnessTile[] {
   const nestUrl = ctx.nest.mcp_url;
-  const serverUrl = ctx.nest.server_mcp_url;
+  // Sign-in clients get the nest's deep link (Email a nest §5.9): one URL
+  // that signs the person in and lands on this nest.
+  const serverUrl = nestDeepLink(ctx.serverUrl, ctx.nest.id);
   const tiles: HarnessTile[] = [];
 
   // Hootie: zero setup in the app; the desktop app takes the server URL.
@@ -172,7 +175,7 @@ export function harnessTiles(ctx: TileContext): HarnessTile[] {
           "**claude.ai and Claude Desktop**",
           "",
           "1. Open **Customize → Connectors** and click **Add custom connector**.",
-          `2. Paste \`${serverUrl}\`. Sign-in connectors use the server URL; it reads this nest and every other nest you can see.`,
+          `2. Paste \`${serverUrl}\`. It opens on this nest, and you sign in as yourself, so it reads with your permissions.`,
           "3. Click **Add**, then **Connect**, and sign in here as yourself. No key to paste.",
         ].join("\n")
       : ["**claude.ai and Claude Desktop**", "", existingBody("claude-desktop", ctx, nestUrl).steps].join("\n");

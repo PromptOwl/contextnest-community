@@ -618,6 +618,9 @@ export default function App() {
           nestId: nest.id,
           nestName: nest.name,
         });
+        // ?connect=1 (the welcome email's Connect link, and a browser that
+        // opened the nest's MCP deep link): the nest opens with Connect showing.
+        if (params.get("connect") === "1") setShowConnect(true);
         // ?doc=<nodeId> → open that document directly (the doc view's own
         // load surfaces a not-found error if the id is stale).
         const docId = params.get("doc");

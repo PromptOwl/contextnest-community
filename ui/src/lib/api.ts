@@ -4679,11 +4679,12 @@ export async function suggestPeople(q = "", forMention = false) {
 
 export async function addCollaborator(
   nestId: string,
-  data: { email?: string; user_id?: string; permission: string },
+  /** welcome_email / note: the welcome email for someone new (Email a nest). */
+  data: { email?: string; user_id?: string; permission: string; welcome_email?: boolean; note?: string },
   names?: Record<string, string>,
 ) {
   return tracked(
-    request(`/nests/${nestId}/collaborators`, {
+    request<{ collaborator: unknown; email?: string }>(`/nests/${nestId}/collaborators`, {
       method: "POST",
       body: JSON.stringify(data),
       names,
@@ -4934,10 +4935,27 @@ export async function listNestTeams(nestId: string) {
   }>(`/nests/${nestId}/teams`);
 }
 
-export async function shareNestWithTeam(nestId: string, teamId: string) {
-  return request(`/nests/${nestId}/teams`, {
+/** Your own switch for emails about a nest (Email a nest): GET/PUT /nests/:id/email/me. */
+export async function getNestEmailMe(nestId: string) {
+  return request<{ subscribed: boolean }>(`/nests/${nestId}/email/me`);
+}
+
+export async function setNestEmailMe(nestId: string, subscribed: boolean) {
+  return request<{ subscribed: boolean }>(`/nests/${nestId}/email/me`, {
+    method: "PUT",
+    body: JSON.stringify({ subscribed }),
+  });
+}
+
+export async function shareNestWithTeam(
+  nestId: string,
+  teamId: string,
+  /** The welcome email for members new to ContextNest (Email a nest). */
+  email?: { welcome_email: boolean; note?: string },
+) {
+  return request<{ teams: unknown; email?: Record<string, string> }>(`/nests/${nestId}/teams`, {
     method: "POST",
-    body: JSON.stringify({ team_id: teamId }),
+    body: JSON.stringify({ team_id: teamId, ...email }),
   });
 }
 
