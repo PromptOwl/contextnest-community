@@ -9,8 +9,7 @@ import { v4 as uuid } from "uuid";
 import { getDb } from "../db/client.js";
 import { isSuperAdmin } from "./access-service.js";
 import { ConflictError, ValidationError } from "../shared/errors.js";
-import { buildTitleMap, nestName, docLink } from "./title-resolver.js";
-import { sendEmailToRecipient } from "../notify/email.js";
+import { buildTitleMap } from "./title-resolver.js";
 import { resolveNestAccess, resolveNestPermission } from "../shared/access.js";
 import { resolveTeamRolesForUser } from "./teams-service.js";
 import { nestAllowsSelfApprove } from "../nests/service.js";
@@ -415,9 +414,11 @@ export async function createStewardRecord(params: {
     [params.nestId],
   );
 
-  // Email each newly-assigned steward that they now hold the role — best-effort
-  // (a dead SMTP must never fail the assignment; skips silently when the email
-  // connector is unconfigured). Resolve the nest name + link once for the batch.
+  // Tell each newly-assigned steward they now hold the role: an inbox row
+  // (`steward`), which the email gate puts in their digest (prd-s4 §3.1).
+  // subject_id is the document for a document-scope role, so the row links
+  // to it and drops if they lose it; empty for a tag or the whole nest.
+  // Best-effort: a failed notice never fails the assignment.
   if (results.length > 0) {
     let scopeLabel: string;
     if (params.scope === "document") {
@@ -430,18 +431,18 @@ export async function createStewardRecord(params: {
     } else {
       scopeLabel = "the whole nest";
     }
-    const shareNestName = await nestName(params.nestId);
-    const link = docLink(params.nestId, undefined, params.baseUrl);
+    const { insertNotification } = await import("../notify/inbox.js");
     for (const s of results) {
-      void sendEmailToRecipient(s.userEmail, {
-        status: "steward",
-        docTitle: shareNestName,
-        path: shareNestName,
-        permission: s.role,
-        scopeLabel,
-        by: params.assignedBy || undefined,
-        link,
-      }, { nestId: params.nestId });
+      await insertNotification(
+        {
+          nestId: params.nestId,
+          userEmail: s.userEmail,
+          kind: "steward",
+          subjectId: params.scope === "document" ? nodePattern! : "",
+          message: `You are now a ${s.role} for ${scopeLabel}.`,
+        },
+        { from: params.assignedBy || null },
+      ).catch((err) => console.error("[stewards] steward notice failed", params.nestId, err));
     }
   }
 

@@ -13,6 +13,8 @@
  *      (channels/approve-always.ts), telling them why (an account-level
  *      notice when the nest itself is gone, W-1),
  *   4. tells their open screens that their chat changed,
+ *   5. revokes their reply address for the nest (Email a nest, reason
+ *      lost_access), only when they are no longer a member at all,
  * and then lets the nest's channel nests follow (PO-1555).
  *
  * Each step checks "still reaches the nest another way" itself, so calling
@@ -35,6 +37,7 @@ export async function settleLostAccess(nestId: string, userIds: Iterable<string>
     forgetHearing(userId); // their cached "may hear" answers are stale now (PO-1681)
     announceWork(userId, "chat");
   }
+  await (await import("../email-nest/replies.js")).revokeLostReplyAddresses(nestId, people).catch(() => {});
   await (await import("../chat/chat-nests.js")).syncChatNestsOfParent(nestId);
 }
 

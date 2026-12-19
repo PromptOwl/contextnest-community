@@ -32,7 +32,6 @@ import { isChannelId } from "../channels/channel-node.js";
 import { isConversationId } from "../chat/containers.js";
 import { resolveNodeGrant } from "./grants-service.js";
 import { dispatchEvent, hasAnyConnector } from "../notify/dispatch.js";
-import { isEmailConfigured, sendEmailToRecipient } from "../notify/email.js";
 import { tryConsume } from "../shared/rate-limit.js";
 import { insertNotification, personLabel } from "../notify/inbox.js";
 import { listWatchers } from "./notify-service.js";
@@ -163,18 +162,17 @@ async function insertInboxRows(params: {
 
 /**
  * The outbound half: the configured connectors (server-wide Slack/Teams webhook
- * or a per-nest connector row) plus a direct email to each person named, when
- * SMTP is set up. Both are fire-and-forget by their own contract — `void`, not
- * awaited, so a mention never waits on a mail server.
+ * or a per-nest connector row). Fire-and-forget by their own contract.
  *
- * The email goes to the person named, not the NOTIFY_EMAIL_TO team inbox: a
- * mention is addressed to one human, and only someone who can open the document
- * gets one. The connector message is the team-channel half, so it is written in
- * the third person and names its recipients — but carries no comment text: a
- * channel's audience is configured per nest, not derived from who can read the
- * document, and commenting is deliberately read-tier. Titles and actor emails
- * it already receives for every review event; arbitrary comment prose it does
- * not, and a mention is a poor place to start.
+ * The person named hears through their inbox row, which the email gate puts in
+ * a grouped "needs you" email or their digest (prd-s4 §3.1): there is no
+ * direct email here any more, so no per-actor email budget either; the gate's
+ * window and daily cap bound what a comment loop can send.
+ *
+ * The connector message is the team-channel half, so it is written in the
+ * third person and names its recipients — but carries no comment text: a
+ * channel's audience is configured per nest, not derived from who can read
+ * the document, and commenting is deliberately read-tier.
  */
 async function deliverMentionMessages(params: {
   nestId: string;
@@ -184,105 +182,30 @@ async function deliverMentionMessages(params: {
    *  where the inbox row's "mentioned you" would address the wrong reader. */
   channelMessage: string;
   actorEmail: string;
-  excerpt: string;
-  ctx: { docTitle: string; path: string; link: string };
 }): Promise<void> {
-  const { nestId, nodeId, recipients, channelMessage, actorEmail, excerpt, ctx } =
-    params;
-  let throttled = 0;
+  const { nestId, nodeId, channelMessage, actorEmail } = params;
   // Asked before the token is spent: on a nest with no connector there is
-  // nothing to post, so charging the channel budget would bill a no-op and
-  // then warn about "skipped" messages that had nowhere to go.
-  const channelReachable = await hasAnyConnector(nestId, "mention");
-  if (channelReachable && canDeliver("channel", nestId, actorEmail)) {
-    void dispatchEvent({
-      kind: "mention",
-      nestId,
-      subjectId: nodeId,
-      actor: actorEmail,
-      message: channelMessage,
-    });
-  } else if (channelReachable) {
-    throttled++;
-  }
-  // Same rule as the channel: no SMTP means no email to ration.
-  for (const r of isEmailConfigured() ? recipients : []) {
-    if (!canDeliver("email", nestId, actorEmail)) {
-      throttled++;
-      continue;
-    }
-    void sendEmailToRecipient(r.email, {
-      status: "mention",
-      docTitle: ctx.docTitle,
-      path: ctx.path,
-      link: ctx.link,
-      actor: actorEmail,
-      note: excerpt || null,
-    }, { nestId });
-  }
-  if (throttled > 0) {
+  // nothing to post, so charging the channel budget would bill a no-op.
+  if (!(await hasAnyConnector(nestId, "mention"))) return;
+  if (!canPostToChannel(nestId, actorEmail)) {
     // Logged, not silent: the inbox rows landed, so nobody lost the mention —
     // but an operator seeing this repeatedly is looking at someone hammering
     // the fan-out, which is worth knowing.
-    console.warn(
-      `[notify] mention delivery budget exhausted for ${actorEmail} in ${nestId} — ${throttled} outbound message(s) skipped; inbox rows unaffected`,
-    );
+    console.warn(`[notify] mention channel budget exhausted for ${actorEmail} in ${nestId} — 1 outbound message skipped; inbox rows unaffected`);
+    return;
   }
+  void dispatchEvent({ kind: "mention", nestId, subjectId: nodeId, actor: actorEmail, message: channelMessage });
 }
 
 /**
- * Outbound mention deliveries one person may cause in one nest per window.
- *
- * MAX_MENTION_RECIPIENTS bounds a single comment; this bounds the stream of
- * them. Commenting is read-tier and unthrottled — deliberately, so a reviewer
- * can comment freely — which before this feature cost nothing, because a
- * comment had no side effects worth abusing. Now each one can send mail and
- * post to a team channel, so a read-tier caller looping comments is an
- * amplifier with no ceiling.
- *
- * Budgeted here rather than on comment creation, and that placement is the
- * whole design: throttling the WRITE would break a legitimate agent working
- * through a review, posting a comment per finding (which context_comment now
- * makes ordinary). So the comment always lands, and the inbox row always
- * lands — the queue is the recipient's own record, it is local, and it costs
- * one insert. Only the EXTERNAL fan-out is rationed: one token per email and
- * one per connector post, the parts that leave the server.
- *
- * A budget this size is invisible to a person tagging colleagues all day and
- * caps a loop at tens of messages instead of thousands.
- */
-export const MENTION_DELIVERY_BUDGET = { max: 50, windowMs: 5 * 60_000 };
-
-/**
- * The channel post draws on its OWN budget rather than the email one.
- *
- * They are different shapes of cost: emails scale with the number of people
- * named, the channel post is one message per comment however many were named.
- * Sharing a pool also made the email allowance depend on something invisible —
- * dispatchEvent is a no-op on a nest with no connector configured, but the
- * token was spent before it could say so, quietly halving the documented email
- * budget on the deployments least likely to have a connector at all.
+ * Channel posts one person may cause in one nest per window. Commenting is
+ * read-tier and unthrottled, so only the post that leaves the server is
+ * rationed. Keyed per nest: a heavy day in one shouldn't ration another.
  */
 const MENTION_CHANNEL_BUDGET = { max: 25, windowMs: 5 * 60_000 };
 
-/**
- * True while this actor still has outbound budget of this kind in this nest.
- *
- * Keyed per NEST, not globally per actor: a nest is the unit of collaboration,
- * and a heavy day in one shouldn't ration a mention in another. Spreading a
- * burst across nests does multiply the total — but only across nests the actor
- * already has access to, which is separately gated, and each nest's own
- * audience stays bounded, which is what the budget is protecting.
- */
-function canDeliver(
-  kind: "email" | "channel",
-  nestId: string,
-  actorEmail: string,
-): boolean {
-  return tryConsume(
-    `mention-${kind}:${nestId}:${actorEmail.toLowerCase()}`,
-    kind === "email" ? MENTION_DELIVERY_BUDGET : MENTION_CHANNEL_BUDGET,
-  );
+function canPostToChannel(nestId: string, actorEmail: string): boolean {
+  return tryConsume(`mention-channel:${nestId}:${actorEmail.toLowerCase()}`, MENTION_CHANNEL_BUDGET);
 }
 
 /** "X mentioned A and B in *Doc*" — the channel's third-person form of the
@@ -296,12 +219,6 @@ function channelSentence(
 ): string {
   const names = recipients.map((r) => r.email).join(", ");
   return `${actorEmail} mentioned ${names} ${where}`;
-}
-
-/** A comment trimmed to a line that fits a notification. */
-function excerptOf(body: string, max = 140): string {
-  const s = (body || "").replace(/\s+/g, " ").trim();
-  return s.length > max ? s.slice(0, max - 1) + "…" : s;
 }
 
 /**
@@ -339,8 +256,6 @@ export async function notifyMentions(params: {
         `in *${ctx.label}*`,
       ),
       actorEmail,
-      excerpt: "",
-      ctx,
     });
     return created;
   } catch (err) {
@@ -395,7 +310,6 @@ async function commentMentionFanOut(params: {
     if (recipients.length === 0) return [];
 
     const ctx = await buildDocContext(nestId, nodeId, baseUrl);
-    const excerpt = excerptOf(body);
     const message = `${await personLabel(actorEmail)} ${COMMENT_MENTION_TEXT} "${ctx.label}"`;
     await insertInboxRows({ nestId, nodeId, recipients, message, actorEmail });
     await deliverMentionMessages({
@@ -408,8 +322,6 @@ async function commentMentionFanOut(params: {
         `in a comment on *${ctx.label}*`,
       ),
       actorEmail,
-      excerpt,
-      ctx,
     });
     return recipients;
   } catch (err) {
@@ -502,7 +414,6 @@ async function notifyThreadParticipants(params: {
     if (recipients.length === 0) return [];
 
     const ctx = await buildDocContext(nestId, nodeId, baseUrl);
-    const excerpt = excerptOf(body);
     const message = `${await personLabel(actorEmail)} replied to a comment thread on "${ctx.label}"`;
     await insertInboxRows({
       nestId,
@@ -512,26 +423,6 @@ async function notifyThreadParticipants(params: {
       kind: "comment_reply",
       actorEmail,
     });
-    let throttled = 0;
-    for (const r of isEmailConfigured() ? recipients : []) {
-      if (!canDeliver("email", nestId, actorEmail)) {
-        throttled++;
-        continue;
-      }
-      void sendEmailToRecipient(r.email, {
-        status: "comment_reply",
-        docTitle: ctx.docTitle,
-        path: ctx.path,
-        link: ctx.link,
-        actor: actorEmail,
-        note: excerpt || null,
-      }, { nestId });
-    }
-    if (throttled > 0) {
-      console.warn(
-        `[notify] reply delivery budget exhausted for ${actorEmail} in ${nestId} — ${throttled} email(s) skipped; inbox rows unaffected`,
-      );
-    }
     return recipients;
   } catch (err) {
     console.error("[notify] comment reply fan-out failed", nestId, nodeId, err);
@@ -551,16 +442,15 @@ export const MAX_COMMENT_FOLLOWERS = 50;
  * before) AND the people who follow the document — its watchers and its
  * reviewer stewards (document, tag and nest scope).
  *
- * Followers get a plain "X commented on Doc" row (kind `comment`) and, with
- * SMTP configured, an email carrying the excerpt. Never the comment's author,
+ * Followers get a plain "X commented on Doc" row (kind `comment`), which the
+ * email gate puts in their digest. Never the comment's author,
  * never someone the comment already reached as a mention (one comment, one
  * notification each), never anyone who can't open the document, never an
  * address with no account.
  *
  * No team-channel post: a comment is read-tier and frequent, and the channel
  * rule above (no comment prose to a channel whose audience isn't derived from
- * who can read the document) applies to followers too. Outbound email draws
- * on the same per-actor budget mentions do.
+ * who can read the document) applies to followers too.
  *
  * Best-effort like every fan-out: never throws, never fails the comment.
  */
@@ -665,29 +555,9 @@ async function notifyCommentFollowers(params: {
       recipients,
       message: `${actorEmail} commented on "${ctx.label}"`,
       kind: "comment",
+      actorEmail,
     });
 
-    let throttled = 0;
-    const excerpt = excerptOf(body);
-    for (const r of isEmailConfigured() ? recipients : []) {
-      if (!canDeliver("email", nestId, actorEmail)) {
-        throttled++;
-        continue;
-      }
-      void sendEmailToRecipient(r.email, {
-        status: "comment",
-        docTitle: ctx.docTitle,
-        path: ctx.path,
-        link: ctx.link,
-        actor: actorEmail,
-        note: excerpt || null,
-      }, { nestId });
-    }
-    if (throttled > 0) {
-      console.warn(
-        `[notify] comment delivery budget exhausted for ${actorEmail} in ${nestId} — ${throttled} email(s) skipped; inbox rows unaffected`,
-      );
-    }
     return recipients.length;
   } catch (err) {
     console.error("[notify] comment follower fan-out failed", nestId, nodeId, err);

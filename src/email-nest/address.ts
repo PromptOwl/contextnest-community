@@ -7,7 +7,7 @@
  *
  *   utoken = base32(nest[0:8] ∥ user[0:8]) ∥ base32(HMAC(secret, "unsub|nest|user")[0:10])
  */
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { config } from "../config.js";
 import { derivedKey } from "../shared/secret-box.js";
 
@@ -84,6 +84,76 @@ export function parseUnsubscribeToken(token: string): { nestPrefix: string; user
 /** Whether `macPart` signs (nest, person), in constant time. */
 export async function verifyUnsubscribeMac(nestId: string, userId: string, macPart: string): Promise<boolean> {
   const want = Buffer.from(await mac(nestId, userId));
+  const got = Buffer.from(macPart);
+  return want.length === got.length && timingSafeEqual(want, got);
+}
+
+// ─── Account-level unsubscribe (prd-s4 §3.8) ──────────────────────────────
+//
+// Digests and "needs you" emails carry an account token: one click turns all
+// of a person's gated email off. It also names one nest (the email's main
+// nest), so the page can offer "Only stop emails about <Nest>" as well.
+//
+//   atoken = "a" ∥ base32(nest[0:8] ∥ user[0:8]) ∥ base32(HMAC(secret, "unsub|acct|nest|user")[0:10])
+
+const ACCOUNT_PREFIX = "a";
+
+async function accountMac(nestId: string, userId: string): Promise<string> {
+  const h = createHmac("sha256", await secret()).update(`unsub|acct|${nestId}|${userId}`).digest();
+  return base32(h.subarray(0, 10));
+}
+
+/** The account token for a person, naming `nestId` as the email's main nest; null when either id is not a UUID. */
+export async function accountUnsubscribeToken(nestId: string, userId: string): Promise<string | null> {
+  if (!UUID.test(nestId) || !UUID.test(userId)) return null;
+  return ACCOUNT_PREFIX + base32(Buffer.concat([head(nestId), head(userId)])) + (await accountMac(nestId, userId));
+}
+
+/** Either kind of unsubscribe token, parsed before any lookup. */
+export function parseAnyUnsubscribeToken(token: string): { account: boolean; nestPrefix: string; userPrefix: string; mac: string } | null {
+  const account = token.length === 1 + PREFIX_LEN + MAC_LEN && token.startsWith(ACCOUNT_PREFIX);
+  const p = parseUnsubscribeToken(account ? token.slice(1) : token);
+  return p ? { account, ...p } : null;
+}
+
+export async function verifyAnyUnsubscribeMac(account: boolean, nestId: string, userId: string, macPart: string): Promise<boolean> {
+  if (!account) return verifyUnsubscribeMac(nestId, userId, macPart);
+  const want = Buffer.from(await accountMac(nestId, userId));
+  const got = Buffer.from(macPart);
+  return want.length === got.length && timingSafeEqual(want, got);
+}
+
+// ─── Reply addresses (PRD §5.3.2) ─────────────────────────────────────────
+//
+//   n ∥ base32(row id: 8 random bytes) ∥ base32(HMAC-SHA256(EMAIL_REPLY_SECRET, "reply|rowId|nestId|userId")[0:10])
+//
+// 30 lowercase characters. The row id is stored as its base32 (13 chars).
+
+const REPLY_ID_LEN = 13;
+
+export function newReplyRowId(): string {
+  return base32(randomBytes(8));
+}
+
+function replyMac(rowId: string, nestId: string, userId: string): string {
+  return base32(createHmac("sha256", config.EMAIL_REPLY_SECRET).update(`reply|${rowId}|${nestId}|${userId}`).digest().subarray(0, 10));
+}
+
+/** The local part of a reply address for an address row. */
+export function replyToken(rowId: string, nestId: string, userId: string): string {
+  return `n${rowId}${replyMac(rowId, nestId, userId)}`;
+}
+
+/** The row id a local part names, before any lookup; null when it can't be one of ours. */
+export function parseReplyToken(local: string): { rowId: string; mac: string } | null {
+  const t = local.toLowerCase();
+  if (!/^n[a-z2-7]{29}$/.test(t)) return null;
+  return { rowId: t.slice(1, 1 + REPLY_ID_LEN), mac: t.slice(1 + REPLY_ID_LEN) };
+}
+
+/** Whether `macPart` signs (row, nest, person), in constant time. */
+export function verifyReplyMac(rowId: string, nestId: string, userId: string, macPart: string): boolean {
+  const want = Buffer.from(replyMac(rowId, nestId, userId));
   const got = Buffer.from(macPart);
   return want.length === got.length && timingSafeEqual(want, got);
 }

@@ -15,25 +15,27 @@ import type { AuthEnv } from "../auth/middleware.js";
 import { getDb } from "../db/client.js";
 import { escapeHtml } from "../notify/email-render.js";
 import { ValidationError } from "../shared/errors.js";
-import { parseUnsubscribeToken, verifyUnsubscribeMac } from "./address.js";
-import { isOptedOut, setOptOut } from "./share.js";
+import { parseAnyUnsubscribeToken, verifyAnyUnsubscribeMac } from "./address.js";
+import { isNestEmailMode, nestMode, setAccountMode, setNestMode, NEST_MODE_REFUSAL } from "../notify/email-prefs.js";
 import { tryConsume } from "../shared/rate-limit.js";
 import { config } from "../config.js";
 import { connectPageUrl } from "../shared/connect-copy.js";
 import { clientIp } from "../shared/request-ip.js";
+import { emailSettingsView, updateEmailSettings } from "../notify/email-settings.js";
+import { getSessionIdFromRequest } from "../auth/sessions.js";
 
 export const BAD_LINK = "This link isn't valid. Change nest emails from the Connect panel in the nest.";
 
-/** The (nest, person) a token names, or null. */
-async function resolveToken(token: string): Promise<{ nestId: string; nestName: string; userId: string } | null> {
-  const parsed = parseUnsubscribeToken(token);
+/** The (nest, person) a token names, or null. An account token (digests) also names the email's main nest. */
+async function resolveToken(token: string): Promise<{ nestId: string; nestName: string; userId: string; account: boolean } | null> {
+  const parsed = parseAnyUnsubscribeToken(token);
   if (!parsed) return null;
   const db = getDb();
   const nests = (await db.all("SELECT id, name FROM nests WHERE id LIKE ?", [`${parsed.nestPrefix}%`])) as Array<{ id: string; name: string }>;
   const users = (await db.all("SELECT id FROM users WHERE id LIKE ? AND is_service = 0", [`${parsed.userPrefix}%`])) as Array<{ id: string }>;
   for (const n of nests) {
     for (const u of users) {
-      if (await verifyUnsubscribeMac(n.id, u.id, parsed.mac)) return { nestId: n.id, nestName: n.name, userId: u.id };
+      if (await verifyAnyUnsubscribeMac(parsed.account, n.id, u.id, parsed.mac)) return { nestId: n.id, nestName: n.name, userId: u.id, account: parsed.account };
     }
   }
   return null;
@@ -74,10 +76,26 @@ emailPublicRoutes.use("/unsubscribe/*", async (c, next) => {
   await next();
 });
 
+const BUTTON = "width:100%;padding:11px 18px;font-size:14px;font-weight:500;border-radius:6px;cursor:pointer;";
+const ACCOUNT_DONE = "Done. You'll only see these in the app. Change it any time on Your Account.";
+
 emailPublicRoutes.get("/unsubscribe/:token", async (c) => {
   const target = await resolveToken(c.req.param("token"));
   if (!target) return c.html(page("Link not valid", `<p style="font-size:15px;line-height:1.6;">${escapeHtml(BAD_LINK)}</p>`), 404);
   const nest = escapeHtml(target.nestName);
+  if (target.account) {
+    // A digest's link (prd-s4 §3.8, §7.4): all ContextNest emails, or only this nest's.
+    return c.html(
+      page(
+        "Stop emails from ContextNest?",
+        `<h1 style="font-size:20px;line-height:1.35;margin:0 0 12px;">Stop emails from ContextNest?</h1>
+<p style="font-size:14px;line-height:1.6;margin:0;">You'll still see everything in the app, and answers to questions you email still arrive.</p>
+<form method="post" style="margin:20px 0 0;"><input type="hidden" name="scope" value="all"><button type="submit" style="${BUTTON}color:#fff;background:#1e3a8a;border:0;">Stop all ContextNest emails</button></form>
+<form method="post" style="margin:10px 0 0;"><input type="hidden" name="scope" value="nest"><button type="submit" style="${BUTTON}color:#111827;background:#fff;border:1px solid #d4d4d8;">Only stop emails about ${nest}</button></form>
+<p style="margin:16px 0 0;font-size:13px;color:#6b7280;">Nothing changes until you press a button.</p>`,
+      ),
+    );
+  }
   return c.html(
     page(
       "Stop emails",
@@ -93,7 +111,21 @@ ${nextLinks(target.nestId, false)}`,
 emailPublicRoutes.post("/unsubscribe/:token", async (c) => {
   const target = await resolveToken(c.req.param("token"));
   if (!target) return c.html(page("Link not valid", `<p style="font-size:15px;line-height:1.6;">${escapeHtml(BAD_LINK)}</p>`), 404);
-  await setOptOut(target.nestId, target.userId, true);
+  if (target.account) {
+    // One click (List-Unsubscribe=One-Click) or "Stop all": the account mode goes off.
+    const form = await c.req.parseBody().catch(() => ({}) as Record<string, unknown>);
+    if (form.scope === "nest") await setNestMode(target.userId, target.nestId, "off");
+    else await setAccountMode(target.userId, "off");
+    return c.html(
+      page(
+        "Emails stopped",
+        `<p style="margin:0 0 8px;font-size:13px;color:#15803d;">&#10003; Done</p>
+<h1 style="font-size:20px;line-height:1.35;margin:0 0 12px;">${escapeHtml(ACCOUNT_DONE)}</h1>
+${nextLinks(target.nestId, true)}`,
+      ),
+    );
+  }
+  await setNestMode(target.userId, target.nestId, "off");
   return c.html(
     page(
       "Emails stopped",
@@ -107,14 +139,53 @@ ${nextLinks(target.nestId, true)}`,
 
 export const emailMeRoutes = new Hono<AuthEnv>();
 
+/** `{ mode, subscribed }`: the nest's override (or inherit), and rollup 1's shorthand (not off). */
 emailMeRoutes.get("/email/me", async (c) => {
-  return c.json({ subscribed: !(await isOptedOut(c.req.param("nestId")!, c.get("userId"))) });
+  const mode = await nestMode(c.get("userId"), c.req.param("nestId")!);
+  return c.json({ mode, subscribed: mode !== "off" });
 });
 
+/** `{ mode }` (digest, digest_twice, now, off or inherit), or rollup 1's `{ subscribed }` (false → off, true → inherit). */
 emailMeRoutes.put("/email/me", async (c) => {
-  const body = await c.req.json<{ subscribed?: unknown }>().catch(() => ({}) as { subscribed?: unknown });
-  if (typeof body.subscribed !== "boolean") throw new ValidationError("subscribed must be true or false.");
+  const body = await c.req.json<{ subscribed?: unknown; mode?: unknown }>().catch(() => ({}) as { subscribed?: unknown; mode?: unknown });
   const nestId = c.req.param("nestId")!;
-  await setOptOut(nestId, c.get("userId"), !body.subscribed);
-  return c.json({ subscribed: body.subscribed });
+  let mode: string;
+  if (body.mode !== undefined) {
+    if (!isNestEmailMode(body.mode)) throw new ValidationError(NEST_MODE_REFUSAL);
+    mode = body.mode;
+  } else if (typeof body.subscribed === "boolean") {
+    mode = body.subscribed ? "inherit" : "off";
+  } else throw new ValidationError("Send mode (or subscribed: true or false).");
+  await setNestMode(c.get("userId"), nestId, mode as never);
+  return c.json({ mode, subscribed: mode !== "off" });
+});
+
+/**
+ * A person's email settings (prd-s4 §3.7, §6): `GET/PATCH /me/email-settings`
+ * `{ mode, time_zone, source }`, and `POST /me/seen`, the app's "I'm here"
+ * beacon (§5). Mounted at /me.
+ */
+export const emailAccountRoutes = new Hono<AuthEnv>();
+
+emailAccountRoutes.get("/email-settings", async (c) => {
+  return c.json(await emailSettingsView(c.get("userId"), c.get("nestScope") ?? null));
+});
+
+emailAccountRoutes.patch("/email-settings", async (c) => {
+  const body = await c.req.json<{ mode?: unknown; time_zone?: unknown; source?: unknown }>().catch(() => ({}) as Record<string, unknown>);
+  const r = await updateEmailSettings(c.get("userId"), { mode: body.mode, time_zone: body.time_zone, source: body.source === "browser" ? "browser" : "manual" });
+  if ("error" in r) throw new ValidationError(r.error);
+  return c.json(await emailSettingsView(c.get("userId"), c.get("nestScope") ?? null));
+});
+
+/**
+ * The app is open and focused (§5): sets this browser session's
+ * last_active_at, so a "needs you" window closing now is held for the
+ * digest. Browser sessions only: a key or token is an agent, never "here".
+ */
+emailAccountRoutes.post("/seen", async (c) => {
+  const sessionId = getSessionIdFromRequest(c);
+  if (!sessionId || c.get("apiKeyId")) return c.json({ error: "Only the app, signed in in a browser, can say you're here." }, 403);
+  await getDb().run("UPDATE sessions SET last_active_at = ? WHERE id = ? AND user_id = ?", [new Date().toISOString(), sessionId, c.get("userId")]);
+  return c.json({ ok: true });
 });

@@ -30,6 +30,7 @@ import { startSurfacesGuardLoop } from "./surfaces/services/guard-runner.js";
 import { startSurfacesIngestLoops } from "./surfaces/services/lifecycle-service.js";
 import { startRunRetention } from "./workflow/run-retention.js";
 import { startReviewSlaLoop } from "./governance/review-sla.js";
+import { startEmailGateLoop } from "./notify/email-gate.js";
 import { sweepStale } from "./shared/rate-limit.js";
 import { purgeExpired as purgeExpiredOAuth } from "./auth/oauth-store.js";
 import { bannerHeading } from "./shared/startup-banner.js";
@@ -333,6 +334,11 @@ ${config.AUTH_MODE === "key" ? `
   // workflow plane — that loop above is a no-op unless its flag is on, and
   // review governance isn't. Inert while no nest sets an SLA.
   startReviewSlaLoop();
+
+  // The email gate (digests and "needs you" emails). Loads and validates the
+  // email policy file first: an invalid policy refuses to boot. Inert while
+  // email isn't configured.
+  startEmailGateLoop();
 
   // Writes defer their checkpoint and index update to the seal queue; seal
   // what a previous process queued and never got to.

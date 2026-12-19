@@ -367,7 +367,17 @@ export function deliverableRecipients(to: string | string[]): string[] {
 
 /** What a send came to: "off" = no transport/sender configured. Callers that
  *  fire and forget can ignore it; an agent's notify reports it honestly. */
-export type EmailOutcome = "sent" | "failed" | "skipped" | "off";
+export type EmailOutcome = "sent" | "failed" | "skipped" | "off" | "deferred";
+
+/**
+ * A failed send worth trying again later (prd-s4 §8 Retry): a connection
+ * error (no SMTP reply code) or a 4xx reply. A 5xx reply is permanent.
+ */
+export function isTransientSendError(err: unknown): boolean {
+  const code = Number((err as any)?.responseCode);
+  if (!Number.isFinite(code) || code === 0) return true;
+  return code >= 400 && code < 500;
+}
 
 import { anySealedNest, nestIdFromLink, sealedNest } from "../surfaces/sealed.js";
 
@@ -385,8 +395,15 @@ export interface RenderedNestEmail {
   fromName: string;
   headers?: Record<string, string>;
   messageId?: string;
+  /** Reply-To: the person's reply address (Email a nest, rollup 2). */
+  replyTo?: string;
   /** Tokens to keep out of the log (the unsubscribe token). */
   secrets?: string[];
+  /**
+   * One attempt, no in-process backoff: the email gate retries a slot itself
+   * (prd-s4 §8 Retry), so a transient failure comes back as "deferred".
+   */
+  once?: boolean;
 }
 const isRendered = (c: EmailEventDetails | RenderedNestEmail): c is RenderedNestEmail => "html" in c;
 /** CR/LF never reaches a header value. */
@@ -471,12 +488,13 @@ export async function sendEmailToRecipient(
       text,
       html,
       ...(nestEmail?.messageId ? { messageId: headerSafe(nestEmail.messageId) } : {}),
+      ...(nestEmail?.replyTo ? { replyTo: headerSafe(nestEmail.replyTo) } : {}),
       ...(nestEmail?.headers
         ? { headers: Object.fromEntries(Object.entries(nestEmail.headers).map(([k, v]) => [k, headerSafe(v)])) }
         : {}),
       disableFileAccess: true,
       disableUrlAccess: true,
-    });
+    }, nestEmail?.once ? 1 : undefined);
     await recordOutbound({
       channel: "email",
       ...ctx,
@@ -504,7 +522,7 @@ export async function sendEmailToRecipient(
         err instanceof Error ? err.message : err,
       );
     }
-    return "failed";
+    return nestEmail?.once && isTransientSendError(err) ? "deferred" : "failed";
   }
 }
 

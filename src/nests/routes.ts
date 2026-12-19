@@ -5,6 +5,7 @@ import { nestSetup, setupAccessOf } from "./setup-service.js";
 import { backfillTicketNumbers } from "../nodes/ticket-backfill.js";
 import { syncTicketCounters } from "../nodes/ticket-numbers.js";
 import { Hono } from "hono";
+import { emailRepliesSettings, setNestEmailReplies } from "../email-nest/replies.js";
 import type { AuthEnv } from "../auth/middleware.js";
 import { isNestMember } from "../channels/channel-service.js";
 import {
@@ -863,6 +864,8 @@ nestRoutes.get("/:nestId/settings", async (c) => {
     slack_link_access: await nestSlackLinkAccess(nestId),
     // Which view the nest opens on: chat, documents or stream (PO-1627).
     opens_on: await nestOpensOn(nestId),
+    // Email to this nest (Email a nest): whether people may ask it by replying.
+    ...(await emailRepliesSettings(nestId)),
     ...(await nestOrgContributions(nestId)),
   });
 });
@@ -899,6 +902,7 @@ nestRoutes.patch("/:nestId/settings", async (c) => {
     require_push_confirmation?: boolean;
     creator_is_reviewer?: boolean;
     review_sla_hours?: number | null;
+    email_replies?: boolean;
     access_log_enabled?: boolean;
     org_contributions?: unknown;
     org_domains?: unknown;
@@ -1074,6 +1078,7 @@ nestRoutes.patch("/:nestId/settings", async (c) => {
   if (orgPatch) await setOrgContributions(nestId, orgPatch);
   if (slackLinkAccess) await setSlackLinkAccess(nestId, slackLinkAccess);
   if (opensOn) await setNestOpensOn(nestId, opensOn);
+  if (typeof body.email_replies === "boolean") await setNestEmailReplies(nestId, body.email_replies);
 
   return c.json({
     stewardship_enabled: await isStewardshipEnabled(nestId),
@@ -1089,6 +1094,7 @@ nestRoutes.patch("/:nestId/settings", async (c) => {
     access_log_enabled: await nestAccessLogEnabled(nestId),
     slack_link_access: await nestSlackLinkAccess(nestId),
     opens_on: await nestOpensOn(nestId),
+    ...(await emailRepliesSettings(nestId)),
     ...(await nestOrgContributions(nestId)),
     wiped,
   });

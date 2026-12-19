@@ -16,7 +16,7 @@ import { getDb } from "../db/client.js";
 import type { Querier } from "../db/adapter.js";
 import { normalizeEmail } from "../shared/email.js";
 import { config, isEmailish } from "../config.js";
-import { sendTeamShareEmails, type ShareEmail } from "../email-nest/share.js";
+import { sendTeamShareEmails, welcomeTold, type ShareEmail } from "../email-nest/share.js";
 import { nestName } from "./title-resolver.js";
 import { notifyNestInvite } from "./notify-service.js";
 import { collabPermToRole, teamRoleToPermission } from "./roles.js";
@@ -412,12 +412,7 @@ export async function addMember(params: {
   const sharing = await nestsSharingTeam(params.teamId);
   await settleGainedTeamAccess(sharing, [resolvedId]);
   // A member joining a team that is already shared hears about each nest (PRD §5.1.2).
-  await sendTeamShareEmails({
-    nestIds: sharing,
-    teamName: row.name,
-    members: [{ userId: resolvedId, role: params.role, createdNow: created }],
-    by: params.callerUserId,
-  }).catch(() => {});
+  await joinedSharedTeam(sharing, row.name, [{ userId: resolvedId, email: resolvedEmail, role: params.role, createdNow: created }], params.callerUserId);
   return enrichTeam(rowToTeam(await loadTeamRow(params.teamId)));
 }
 
@@ -502,13 +497,41 @@ export async function replaceTeamRoster(params: {
   const nests = await nestsSharingTeam(params.teamId);
   await settleLostTeamAccess(nests, dropped);
   await settleGainedTeamAccess(nests, added);
-  await sendTeamShareEmails({
-    nestIds: nests,
-    teamName: row.name,
-    members: params.members.filter((m) => added.includes(m.userId)),
-    by: params.callerUserId,
-  }).catch(() => {});
+  await joinedSharedTeam(nests, row.name, params.members.filter((m) => added.includes(m.userId)), params.callerUserId);
   return enrichTeam(rowToTeam(await loadTeamRow(params.teamId)));
+}
+
+/**
+ * Members who joined a team that is already shared hear about each nest
+ * (PRD §5.1.2): the share email (the welcome email for someone new), and an
+ * "Added" inbox row, which reaches everyone else in their next digest.
+ * Best-effort: never fails the membership change.
+ */
+async function joinedSharedTeam(
+  nestIds: string[],
+  teamName: string,
+  members: Array<{ userId: string; email?: string | null; role: string; createdNow?: boolean }>,
+  by: string,
+): Promise<void> {
+  try {
+    for (const nestId of nestIds) {
+      const email = await sendTeamShareEmails({ nestIds: [nestId], teamName, members, by });
+      const name = await nestName(nestId);
+      for (const m of members) {
+        if (!m.email || m.userId === by) continue;
+        await notifyNestInvite({
+          nestId,
+          inviteeEmail: m.email,
+          permission: teamRoleToPermission(m.role) ?? m.role,
+          nestName: name,
+          viaTeam: teamName,
+          noEmail: welcomeTold(email[m.userId]),
+        });
+      }
+    }
+  } catch (err) {
+    console.error("[notify] team member share fan-out failed", err);
+  }
 }
 
 export async function updateMemberRole(params: {
@@ -777,6 +800,7 @@ export async function shareTeamWithNest(params: {
         permission: teamRoleToPermission(m.role) ?? m.role,
         nestName: shareNestName,
         viaTeam: sharedTeamName,
+        noEmail: welcomeTold(email[m.userId]),
       });
     }
   } catch (err) {

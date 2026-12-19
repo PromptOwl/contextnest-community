@@ -36,7 +36,7 @@ import { CHAT_READ_KEY_TOOL_VIEWS, CHAT_TOOL_DEFINITIONS } from "./chat-tools.js
 import { MY_WORK_TOOL_DEFINITIONS } from "./my-work-tools.js";
 import { STREAM_TOOL_DEFINITIONS } from "./stream-tools.js";
 import { OPENS_ON_TOOL_DEFINITION } from "./opens-on-tool.js";
-import { NEST_EMAIL_READ_KEY_VIEWS, NEST_EMAIL_TOOL_DEFINITION } from "./nest-email-tool.js";
+import { EMAIL_SETTINGS_TOOL_DEFINITION, NEST_EMAIL_READ_KEY_VIEWS, NEST_EMAIL_TOOL_DEFINITION } from "./nest-email-tool.js";
 import { NEST_STREAM_TOOL_DEFINITIONS } from "./nest-stream-tool.js";
 import { NEST_SETUP_TOOL_DEFINITION } from "./nest-setup-tool.js";
 import { MESSAGE_TOOL_DEFINITIONS } from "./message-tools.js";
@@ -109,8 +109,10 @@ export function nestToolDefinitions() {
     ...STREAM_TOOL_DEFINITIONS,
     // Where the nest opens (PO-1627, One nest shape): Chat, Documents or Stream.
     OPENS_ON_TOOL_DEFINITION,
-    // A person's own switch for emails about the nest (Email a nest).
+    // A person's own switch for emails about the nest, and the nest's
+    // "Email the nest" switch (Email a nest); your email settings, this nest only.
     NEST_EMAIL_TOOL_DEFINITION,
+    EMAIL_SETTINGS_TOOL_DEFINITION,
     // The nest's Stream (PO-1629, One nest shape): read it, and decide an outside edit.
     ...NEST_STREAM_TOOL_DEFINITIONS,
     // The nest's Setup page, read in one call (PO-1635).

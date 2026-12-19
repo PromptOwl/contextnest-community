@@ -97,7 +97,8 @@ import { APPEARANCE_READ_TOOL_NAMES, APPEARANCE_TOOL_DEFINITIONS, APPEARANCE_TOO
 import { TEMPLATE_READ_TOOL_NAMES, TEMPLATE_TOOL_DEFINITIONS, TEMPLATE_TOOL_NAMES, handleTemplateTool } from "./template-tools.js";
 import { isInitializeRequest, nestConnectInstructions, peekJsonRpc, serverConnectInstructions } from "./connect-instructions.js";
 import { ASK_NEST_TOOL, ASK_NEST_TOOL_DEFINITION, askReadOnlyRefusal } from "./nest-agent-tools.js";
-import { NEST_EMAIL_TOOL, NEST_EMAIL_TOOL_DEFINITION } from "./nest-email-tool.js";
+import { MY_WORK_TOOL_DEFINITIONS, isMyWorkTool, runMyWorkTool } from "./my-work-tools.js";
+import { EMAIL_SETTINGS_TOOL, EMAIL_SETTINGS_TOOL_DEFINITION, NEST_EMAIL_TOOL, NEST_EMAIL_TOOL_DEFINITION, emailToolWrites, runEmailSettingsTool } from "./nest-email-tool.js";
 import { effectiveHootieBrand } from "../hootie/brand.js";
 import { nestWebUrl } from "../shared/web-links.js";
 
@@ -481,6 +482,11 @@ export const SERVER_TOOL_DEFINITIONS = [
   ...APPEARANCE_TOOL_DEFINITIONS,
   // Hootie's instruction layers (PO-1656): the caller's own and the organization's.
   ...HOOTIE_INSTRUCTIONS_TOOL_DEFINITIONS,
+  // How often you get email (Email a nest, prd-s4 §12): your account, server level.
+  EMAIL_SETTINGS_TOOL_DEFINITION,
+  // Your work queue across every nest you read (PO-1180), as Hootie has it
+  // (hootie/mcp-provider.ts); a nest-scoped credential sees its nest only.
+  ...MY_WORK_TOOL_DEFINITIONS,
   // Nest templates (PO-1619, PO-1620): they name their source nest and library, so server-level.
   ...TEMPLATE_TOOL_DEFINITIONS,
   // Agent control room (po-1186): org-wide ledger + rollups (GET /ledger,
@@ -520,6 +526,7 @@ const READ_ONLY_SERVER_TOOLS = new Set([
   "context_board_items",
   STREAM_TOOL,
   APP_PINS_TOOL,
+  ...MY_WORK_TOOL_DEFINITIONS.map((t) => t.name),
 ]);
 
 /** Exported so a test can assert every defined tool is classified. */
@@ -547,7 +554,7 @@ export function scopeAllows(granted: string[], toolName: string, args?: Record<s
  * `nests:read`; setting it (`subscribed` given) needs `nests:write`.
  */
 function serverCallNeedsWrite(toolName: string, args?: Record<string, unknown>): boolean {
-  if (toolName === NEST_EMAIL_TOOL) return args?.subscribed !== undefined && args?.subscribed !== null;
+  if (toolName === NEST_EMAIL_TOOL || toolName === EMAIL_SETTINGS_TOOL) return emailToolWrites(toolName, args);
   return serverToolNeedsWrite(toolName);
 }
 
@@ -621,6 +628,15 @@ export async function handleServerToolCall(
       durationMs: Date.now() - started,
       client,
     });
+    return out;
+  }
+
+  // Your email settings (Email a nest): the same rules as /me/email-settings.
+  // A nest-scoped key sees and changes only its nest.
+  if (toolName === EMAIL_SETTINGS_TOOL) {
+    const started = Date.now();
+    const out = await runEmailSettingsTool(args ?? {}, { userId, capability, onlyNestId: nestScope, perNest: false });
+    void logTraceEvent({ kind: "mcp", tool: toolName, nestId: null, userId, userEmail, status: typeof out !== "string" && out.isError ? 400 : 200, durationMs: Date.now() - started, client });
     return out;
   }
 
@@ -726,6 +742,10 @@ export async function handleServerToolCall(
   // ─── The document stream across nests (po-1214) ────────────────────────
   // One merged feed through the same reader GET /me/stream uses. A
   // nest-scoped credential reads only its nest.
+  if (isMyWorkTool(toolName)) {
+    return runMyWorkTool(toolName, args ?? {}, { userId, userEmail, nestId: nestScope ?? "", crossNest: !nestScope, client });
+  }
+
   if (toolName === STREAM_TOOL && !args.nest) {
     if (!streamToolEnabled()) return "The document stream is not enabled on this server (EXPERIMENTAL_DOC_STREAM).";
     return streamToolResult(userId, userEmail, args, nestScope ?? undefined);

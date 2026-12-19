@@ -31,6 +31,7 @@ import { renderWelcome } from "./welcome.js";
 import { audienceCandidates, nestSummary } from "./summary.js";
 import { unsubscribeToken } from "./address.js";
 import { utcDayStart } from "./schema-ddl.js";
+import { isOptedOut } from "../notify/email-prefs.js";
 
 /** What the share response says about the email (`email` on REST and MCP). */
 export type ShareEmail = "welcome" | "short" | "not_requested" | "not_sent_daily_limit" | "off" | "none";
@@ -53,13 +54,18 @@ export function parseNote(raw: unknown): { note: string | null } | { error: stri
   return { note: raw.trim() || null };
 }
 
+/** The share email itself was the news (someone new to ContextNest): their "Added" inbox row is never emailed too. */
+export function welcomeTold(email: ShareEmail | undefined): boolean {
+  return email === "welcome" || email === "not_requested" || email === "not_sent_daily_limit";
+}
+
 /** One sentence for a share's prose reply (MCP), after "Shared …". */
 export function shareEmailLine(email: ShareEmail): string {
   switch (email) {
     case "welcome":
       return " A welcome email is on its way.";
     case "short":
-      return " They were emailed.";
+      return " They'll see it in their next email digest.";
     case "not_requested":
       return " No welcome email was sent.";
     case "not_sent_daily_limit":
@@ -69,23 +75,6 @@ export function shareEmailLine(email: ShareEmail): string {
     default:
       return "";
   }
-}
-
-export async function isOptedOut(nestId: string, userId: string): Promise<boolean> {
-  return !!(await getDb().get("SELECT 1 AS x FROM nest_email_optouts WHERE nest_id = ? AND user_id = ?", [nestId, userId]));
-}
-
-export async function setOptOut(nestId: string, userId: string, optedOut: boolean): Promise<void> {
-  const db = getDb();
-  if (!optedOut) {
-    await db.run("DELETE FROM nest_email_optouts WHERE nest_id = ? AND user_id = ?", [nestId, userId]);
-    return;
-  }
-  const sql =
-    db.dialect === "sqlite"
-      ? "INSERT OR IGNORE INTO nest_email_optouts (nest_id, user_id, created_at) VALUES (?, ?, ?)"
-      : "INSERT INTO nest_email_optouts (nest_id, user_id, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING";
-  await db.run(sql, [nestId, userId, new Date().toISOString()]);
 }
 
 export interface ShareEmailOptions {
@@ -130,27 +119,11 @@ export async function sendShareEmail(nestId: string, userId: string, opts: Share
   const kind = shareEmailKind(recipient.is_invited === 1, opts.welcome, await isOptedOut(nestId, userId));
   if (kind === "none" || kind === "not_requested") return kind;
   if (!isEmailConfigured()) return "off";
+  // Someone who already uses ContextNest: no email now. The "Added to the
+  // nest" inbox row (notifyNestInvite) goes into their next digest
+  // (prd-s4 EX-211, superseding D19's immediate short email).
+  if (kind === "short") return "short";
   const sharer = (await person(opts.by)) ?? (await person(nest.user_id));
-  const base = config.PUBLIC_BASE_URL || opts.baseUrl || "";
-
-  if (kind === "short") {
-    // Today's short email, unchanged (D18), one person at a time.
-    const nestLink = docLink(nestId, undefined, base);
-    void sendEmailToRecipient(
-      recipient.email,
-      {
-        status: "shared",
-        docTitle: nest.name,
-        path: nest.name,
-        link: nestLink,
-        actor: recipient.email,
-        permission: opts.permission,
-        by: sharer?.email || undefined,
-      },
-      { nestId },
-    );
-    return "short";
-  }
 
   const sharerId = opts.by ?? nest.user_id;
   const logId = randomUUID();
@@ -216,6 +189,9 @@ async function deliverWelcome(logId: string, nestId: string, recipient: Person, 
   const unsubscribeUrl = `${base.replace(/\/$/, "")}/email/unsubscribe/${token}`;
   const sharerName = inertEmailText(oneLine(sharer?.name?.trim() || sharer?.email || "Someone"));
   const brand = effectiveHootieBrand();
+  // Rollup 2: a reply address, when replies are available for this person here
+  // (issued only now, as the email goes out). Never for a bound or chat nest.
+  const reply = plain ? null : await (await import("./replies.js")).issueReplyAddress(nestId, recipient.id);
   const { subject, text, html } = renderWelcome({
     nestName: nest.name,
     sharerName,
@@ -238,6 +214,8 @@ async function deliverWelcome(logId: string, nestId: string, recipient: Person, 
     },
     assistantName: brand.name,
     unsubscribeUrl,
+    recipientEmail: recipient.email,
+    replies: !!reply,
   });
   const domain = (fromAddress(config.NOTIFY_EMAIL_FROM ?? "").split("@")[1] || new URL(base).host).replace(/[^\w.-]/g, "");
   const messageId = `<nest-${randomUUID()}@${domain}>`;
@@ -249,6 +227,7 @@ async function deliverWelcome(logId: string, nestId: string, recipient: Person, 
       html,
       fromName: "ContextNest",
       messageId,
+      ...(reply ? { replyTo: reply.address } : {}),
       headers: {
         "List-Unsubscribe": `<${unsubscribeUrl}>`,
         "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
@@ -257,6 +236,9 @@ async function deliverWelcome(logId: string, nestId: string, recipient: Person, 
     },
     { nestId },
   );
+  // The row a reply's thread is rooted on (PRD §5.3.6): the address it went
+  // out with and the subject we sent.
+  await db.run("UPDATE nest_email_log SET address_id = ?, subject_sent = ?, user_id = COALESCE(user_id, ?) WHERE id = ?", [reply?.id ?? null, subject, recipient.id, logId]);
   await setVerdict(logId, outcome, null, messageId);
 }
 

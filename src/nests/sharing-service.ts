@@ -11,7 +11,7 @@ import { isSystemUser } from "../auth/systems.js";
 import { v4 as uuid } from "uuid";
 import { getDb } from "../db/client.js";
 import { notifyNestEvent } from "../notify/notify.js";
-import { sendShareEmail, type ShareEmail } from "../email-nest/share.js";
+import { welcomeTold, sendShareEmail, type ShareEmail } from "../email-nest/share.js";
 import { findOrCreateInvitedUser } from "../auth/invited-user.js";
 import { notifyNestInvite } from "../governance/notify-service.js";
 import { nestName, docLink } from "../governance/title-resolver.js";
@@ -233,6 +233,8 @@ export async function addCollaborator(params: {
       permission: params.permission,
       nestName: shareNestName,
       by: granter?.name?.trim() || granter?.email || null,
+      byEmail: granter?.email ?? null,
+      noEmail: welcomeTold(email),
     });
   }
 

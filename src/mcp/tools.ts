@@ -171,7 +171,7 @@ import { nestChatEnabled } from "../chat/settings.js";
 import { isMyWorkTool, runMyWorkTool } from "./my-work-tools.js";
 import { isStreamTool, runStreamTool } from "./stream-tools.js";
 import { OPENS_ON_TOOL, runOpensOnTool } from "./opens-on-tool.js";
-import { NEST_EMAIL_TOOL, runNestEmailTool } from "./nest-email-tool.js";
+import { EMAIL_SETTINGS_TOOL, NEST_EMAIL_TOOL, runEmailSettingsTool, runNestEmailTool } from "./nest-email-tool.js";
 import { isNestStreamTool, runNestStreamTool } from "./nest-stream-tool.js";
 import { NEST_SETUP_TOOL, runNestSetupTool } from "./nest-setup-tool.js";
 import { isMessageTool, runMessageTool } from "./message-tools.js";
@@ -525,8 +525,9 @@ export const MCP_READ_TOOLS = new Set<string>([
   ...SURFACES_READ_TOOL_NAMES,
   // Agent control room reads (po-1186): ledger, trace, export, rollups.
   ...AGENT_READ_TOOL_NAMES,
-  // Email a nest: reading your own email switch (setting it refuses a read key).
+  // Email a nest: reading your own email settings (setting them refuses a read key).
   "context_nest_email",
+  "context_email_settings",
   // per-nest read tools
   "context_init",
   "context_instructions_history",
@@ -5810,6 +5811,9 @@ async function runTool(
       // A person's own nest-email switch (Email a nest): always registered.
       if (toolName === NEST_EMAIL_TOOL) {
         return runNestEmailTool(args, ctx);
+      }
+      if (toolName === EMAIL_SETTINGS_TOOL) {
+        return runEmailSettingsTool(args, { userId: ctx.userId, capability: ctx.capability, onlyNestId: ctx.nestId, perNest: true });
       }
       // The nest's Stream (PO-1629): always registered (mcp/routes.ts).
       if (isNestStreamTool(toolName)) {

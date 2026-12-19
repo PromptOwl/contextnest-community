@@ -1,6 +1,7 @@
 /**
- * The welcome email (PRD §7.1, §7.2), rollup-1 form: no reply address, so no
- * "ASK THE NEST BY EMAIL" paragraph and no marker line. Pure: every value
+ * The welcome email (PRD §7.1, §7.2). With a reply address (rollup 2, replies
+ * available) it carries "ASK THE NEST BY EMAIL" and the marker line; without
+ * one, neither (and the caller sets no Reply-To). Pure: every value
  * comes in already read and access-checked (src/email-nest/share.ts), and the
  * untrusted parts (the note, the sharer's name, the summary) already made
  * inert. Owner-written text (nest name, team name, document titles) is made
@@ -30,7 +31,14 @@ export interface WelcomeInput {
   /** effectiveHootieBrand().name, read at send time. */
   assistantName: string;
   unsubscribeUrl: string;
+  /** The recipient's address, named in "Only email sent from … is answered". */
+  recipientEmail?: string;
+  /** Replies are available: the ask paragraph and the marker line. */
+  replies?: boolean;
 }
+
+/** The marker the inbound side cuts quoted text at (PRD §5.3.7). */
+export const REPLY_MARKER = "— Reply above this line —";
 
 /** The role as a badge word and what it allows (PRD §7.1: "Editor (read and edit)" in plain text). */
 const ROLE: Record<string, { badge: string; allows: string }> = {
@@ -41,12 +49,17 @@ const ROLE: Record<string, { badge: string; allows: string }> = {
 
 const one = (s: string) => s.replace(/[\r\n]+/g, " ").trim();
 
-/** Prose wrapped at 72 columns (PRD §7 line rule); a URL is never in prose. */
-export function wrap72(s: string): string[] {
+/**
+ * Prose wrapped within the 72-column rule (PRD §7). It fills to 70, as the
+ * approved mock-up and §7.1 break the "ask by email" paragraph; a URL is
+ * never in prose.
+ */
+const PROSE_WIDTH = 70;
+export function wrapProse(s: string): string[] {
   const out: string[] = [];
   let line = "";
   for (const word of s.split(/ +/)) {
-    if (line && line.length + 1 + word.length > 72) {
+    if (line && line.length + 1 + word.length > PROSE_WIDTH) {
       out.push(line);
       line = word;
     } else line = line ? `${line} ${word}` : word;
@@ -90,7 +103,13 @@ export function renderWelcome(w: WelcomeInput): { subject: string; text: string;
       t.push("");
     }
   }
-  t.push(openLabel, `  ${w.openUrl}`, "", "CONNECT YOUR AGENT", ...connectLines(w.connect), "");
+  const askPara = w.replies
+    ? `Reply to this email with a question. ${name}, the nest's assistant, answers from the documents you can read and links what it used. It can't change anything by email. Replies go to ${name}, not to ${sharer}; to write to them, email ${w.sharerEmail}. Only email sent from ${w.recipientEmail ?? "your address"} is answered.`
+    : null;
+  t.push(openLabel, `  ${w.openUrl}`, "");
+  if (askPara) t.push("ASK THE NEST BY EMAIL", ...wrapProse(askPara), "");
+  t.push("CONNECT YOUR AGENT", ...connectLines(w.connect), "");
+  if (askPara) t.push(REPLY_MARKER);
   t.push(why, "Stop emails about this nest:", `  ${w.unsubscribeUrl}`, "ContextNest");
   const text = t.join("\n");
 
@@ -147,7 +166,9 @@ export function renderWelcome(w: WelcomeInput): { subject: string; text: string;
           : "You'll sign in with the details in your sign-in email."
       }</div>
     </td></tr>
+    ${askPara ? section(`${heading("Ask the nest by email")}<p style="margin:0;">${e(askPara)}</p>`, 24) : ""}
     ${section(`<div style="border:1px solid #e5e7eb;border-radius:8px;padding:16px 20px;">${heading(e(CONNECT_COPY.title))}${connectHtml}${askHtml}</div>`, 24)}
+    ${askPara ? `<tr><td style="padding:20px 28px 0;font-size:12px;color:#9ca3af;">${e(REPLY_MARKER)}</td></tr>` : ""}
     <tr><td style="padding:20px 28px 24px;font-size:12px;line-height:1.6;color:#6b7280;">
       ${e(why)}<br>${link(w.unsubscribeUrl, "Stop emails about this nest")}<br>ContextNest
     </td></tr>

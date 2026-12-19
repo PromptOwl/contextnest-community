@@ -17,13 +17,8 @@ import { v4 as uuid } from "uuid";
 import { getDb } from "../db/client.js";
 import { ConflictError, ValidationError } from "../shared/errors.js";
 import { assertCanGrant, permissionClass } from "../auth/seats.js";
-import { sendEmailToRecipient } from "../notify/email.js";
-import {
-  docLink,
-  nestName,
-  prettyFolderPath,
-  titleForNode,
-} from "./title-resolver.js";
+import { insertNotification } from "../notify/inbox.js";
+import { prettyFolderPath, titleForNode } from "./title-resolver.js";
 
 export type GrantRole = "read" | "write";
 export type GrantTargetType = "document" | "folder";
@@ -218,14 +213,15 @@ export async function createGrant(params: {
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [id, nestId, targetType, target, userId, role, grantedBy, now, now],
   );
-  if (params.notify !== false) void emailGrantee(params);
+  if (params.notify !== false) await emailGrantee(params);
   return (await db.get("SELECT * FROM grants WHERE id = ?", [id])) as GrantRow;
 }
 
 /**
- * One email per new share. A role change on an existing grant sends nothing,
- * and a nest member gets nothing: the nest share already told them, so a
- * per-document email would only be noise. Best-effort, never throws.
+ * One inbox row per new share (`doc_shared`), which the email gate puts in
+ * the grantee's next digest (prd-s4 §3.1: no direct person email). A role
+ * change on an existing grant writes nothing, and a nest member gets nothing:
+ * the nest share already told them. Best-effort, never throws.
  */
 async function emailGrantee(p: {
   nestId: string;
@@ -249,17 +245,20 @@ async function emailGrantee(p: {
       | undefined;
     if (!user?.email) return;
     const isDoc = p.targetType === "document";
-    await sendEmailToRecipient(user.email, {
-      status: "doc_shared",
-      docTitle: isDoc ? await titleForNode(p.nestId, p.target) : prettyFolderPath(p.target),
-      path: await nestName(p.nestId),
-      permission: p.role,
-      by: p.grantedBy || undefined,
-      link: docLink(p.nestId, isDoc ? p.target : undefined, p.baseUrl),
-    }, { nestId: p.nestId });
+    const what = isDoc ? await titleForNode(p.nestId, p.target) : prettyFolderPath(p.target);
+    await insertNotification(
+      {
+        nestId: p.nestId,
+        userEmail: user.email,
+        kind: "doc_shared",
+        subjectId: p.target,
+        message: `${p.grantedBy || "Someone"} shared "${what}" with you (${p.role}).`,
+      },
+      { from: p.grantedBy || null },
+    );
   } catch (err) {
-    // A lost email must never fail the share, but it must be debuggable.
-    console.error("[grants] share email failed", p.nestId, p.target, err);
+    // A lost notice must never fail the share, but it must be debuggable.
+    console.error("[grants] share notice failed", p.nestId, p.target, err);
   }
 }
 

@@ -48,7 +48,7 @@ import {
 } from "./site/routes.js";
 import { siteSettingsRoutes } from "./site/settings-routes.js";
 import { nestTeamRoutes } from "./nests/nest-team-routes.js";
-import { emailPublicRoutes, emailMeRoutes } from "./email-nest/routes.js";
+import { emailPublicRoutes, emailMeRoutes, emailAccountRoutes } from "./email-nest/routes.js";
 import { peopleRoutes } from "./nests/people-routes.js";
 import { teamRoutes } from "./governance/team-routes.js";
 import { listVisibleNests } from "./nests/service.js";
@@ -2680,9 +2680,17 @@ export function createApp(): Hono<AuthEnv> {
   // Home's briefing (PO-1654): what changed and what waits, at Home open.
   app.post("/hootie/briefing", briefingRoute);
 
+  // POST /me/seen is the app's "I'm here" beacon (Email a nest, prd-s4 §5):
+  // a browser session only. A key or an OAuth token is an agent, never "here",
+  // so it is refused before auth (an OAuth token isn't a /me credential).
+  app.use("/me/seen", async (c, next) => {
+    if (c.req.method === "POST" && c.req.header("authorization")) return c.json({ error: "Only the app, signed in in a browser, can say you're here." }, 403);
+    await next();
+  });
   app.use("/me/*", flexAuthMiddleware);
   // Saved messages and cross-nest message search (PO-1196); each 404s while
   // the channels switch is off.
+  app.route("/me", emailAccountRoutes);
   app.route("/me", meChatRoutes);
   // Team chat C2 (PO-1197): preferences and the app-wide unread summary.
   app.route("/me/chat", meTeamChatRoutes);
@@ -4154,7 +4162,11 @@ export function createApp(): Hono<AuthEnv> {
         403,
         hint
           ? `You don't have edit access here. Your permission: '${permission}'. You can request write access from the nest owner or an admin (POST /nests/${nestId}/access-requests).`
-          : `You don't have access to perform this action on this nest. Required permission: '${required}', your permission: '${permission}'. Ask the nest owner or a server admin to grant you ${required} access.`,
+          : resource === "settings" && required === "admin"
+            ? // The settings route's own refusal (nests/routes.ts), said here
+              // since this tier check answers first (Email a nest §11).
+              "Only a nest admin, the nest owner, or the server license-admin can update nest settings."
+            : `You don't have access to perform this action on this nest. Required permission: '${required}', your permission: '${permission}'. Ask the nest owner or a server admin to grant you ${required} access.`,
         {
           required_permission: required,
           your_permission: permission,

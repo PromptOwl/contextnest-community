@@ -54,7 +54,7 @@ export interface InboxRow {
    *  about the person and no nest (W-1: "You no longer have access to …"). */
   nestId: string | null;
   userEmail: string;
-  kind: string;
+  kind: NotificationKind;
   subjectId: string;
   message: string;
   createdAt?: string;
@@ -69,9 +69,15 @@ export async function personLabel(email: string): Promise<string> {
   return row?.name?.trim() || email;
 }
 
+/**
+ * Write one inbox row. `from` is the actor (who asked, approved, mentioned):
+ * the gated emails name them. The row's email columns come from the email
+ * gate (prd-s4 §3.4 rule 1); a "now" row opens or joins the person's window.
+ * `noEmail`: the event already had its own email (the welcome email).
+ */
 export async function insertNotification(
   row: InboxRow,
-  ctx: OutboundContext & { from?: string | null } = {},
+  ctx: OutboundContext & { from?: string | null; noEmail?: boolean } = {},
 ): Promise<void> {
   const email = row.userEmail.toLowerCase();
   // A sealed personal nest notifies its owner only (re-review R3-H1a).
@@ -85,14 +91,20 @@ export async function insertNotification(
       if (!u || (await resolveNestAccess(row.nestId, u.id)).permission === "none") return;
     } else if (sealed && sealed.ownerEmail.toLowerCase() !== email) return;
   }
+  const createdAt = row.createdAt ?? new Date().toISOString();
+  const gate = await import("./email-gate.js");
+  const fields = await gate.emailFieldsAtInsert({ nestId: row.nestId, userEmail: email, kind: row.kind }, ctx.noEmail);
+  const actor = ctx.from ? ctx.from.toLowerCase() : null;
   await getDb().run(
-    `INSERT INTO notifications (id, nest_id, user_email, kind, subject_id, message, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    [uuid(), row.nestId, email, row.kind, row.subjectId, row.message, row.createdAt ?? new Date().toISOString()],
+    `INSERT INTO notifications (id, nest_id, user_email, kind, subject_id, message, created_at, actor_email, email_class, email_state)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [uuid(), row.nestId, email, row.kind, row.subjectId, row.message, createdAt, actor, fields.email_class, fields.email_state],
   );
+  if (fields.windowUserId) await gate.openWindow(fields.windowUserId, Date.parse(createdAt)).catch((err) => console.error("[email-gate] window failed", err));
   // The person's open streams re-read My Work now (PO-1681).
   void announceWorkTo(email, "work");
-  const { from, ...rest } = ctx;
+  const { from, noEmail: _noEmail, ...rest } = ctx;
+  void _noEmail;
   await recordOutbound({
     channel: "inbox",
     ...senderFor(from),
