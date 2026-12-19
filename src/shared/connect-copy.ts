@@ -59,9 +59,36 @@ export function claudeCodeAddCommand(slug: string, url: string): string {
   return `claude mcp add --transport http ${slug} ${url}`;
 }
 
+/**
+ * The words of the connect steps, shared by the welcome email and the
+ * Connect modal (PRD §7.1, mock screen 6), so the two can't drift.
+ */
+export const CONNECT_COPY = {
+  title: "Connect your agent",
+  oauthLead: "One address connects your agent to this nest. You sign in as yourself.",
+  claudeCode: "Claude Code",
+  claudeCodeThen: "Then run /mcp and choose Authenticate.",
+  claudeAi: "claude.ai and Claude Desktop",
+  claudeAiSteps: "Customize > Connectors > Add custom connector, paste this address, click Add, then Connect, and sign in:",
+  others: "Cursor, ChatGPT and other agents",
+  othersSteps: (who: string) => `Add an MCP server with this address. Your agent opens a sign-in page; sign in as ${who}.`,
+  keyFallback: "No sign-in support? Use an API key instead:",
+  keyFallbackAction: "Make a key",
+  keyMore: "Use an API key instead",
+  oauthOff: "Sign-in for agents is off on this server.",
+  keyHeading: "API key",
+  keyLead: "Your agent connects with an API key you make in the nest. Never put a key in email. The address is:",
+  keyHeader: "Send it as the header",
+  keyHeaderValue: "Authorization: Bearer <key>",
+  /** "Once connected, your agent can ask <name>:" — followed by the tool and its argument. */
+  askLead: (name: string) => `Once connected, your agent can ask ${name}:`,
+  askTool: "context_ask_nest",
+  askArgs: '{"question": "..."}',
+} as const;
+
 /** The two lines that tell an agent how to ask the assistant. */
 export function askLines(name = "Hootie"): string[] {
-  return [`Once connected, your agent can ask ${name}: context_ask_nest`, 'with {"question": "..."}.'];
+  return [`${CONNECT_COPY.askLead(name)} ${CONNECT_COPY.askTool}`, `with ${CONNECT_COPY.askArgs}.`];
 }
 
 /** Which connect block applies, and its addresses. */
@@ -93,7 +120,7 @@ export function connectLines(o: ConnectOptions): string[] {
       "",
       "Claude Code:",
       `  ${p.claudeCode}`,
-      "  Then run /mcp and choose Authenticate.",
+      `  ${CONNECT_COPY.claudeCodeThen}`,
       "",
       "claude.ai and Claude Desktop: Customize > Connectors > Add custom",
       "connector, paste this address, click Add, then Connect, and sign in:",
