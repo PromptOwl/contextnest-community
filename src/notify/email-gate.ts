@@ -633,7 +633,11 @@ async function build(
     },
     items: kept.length,
     nests: sections.filter((s) => s.nestId).length,
-    mainNestId: main?.nestId ?? null,
+    // The nest the send names for its recipient check: one whose content the
+    // email shows. A chat or bound nest is counts only, and a chat nest is
+    // sealed (its send check admits only the owner), so a digest of counts
+    // alone names no nest (CB-1, EX-307).
+    mainNestId: (replySection ?? ordered.find((s) => s.nestId && !s.countsOnly))?.nestId ?? null,
     reply: replySection ? { nestId: replySection.nestId!, addressId: replyable.get(replySection.nestId!)!.id } : null,
   };
 }
