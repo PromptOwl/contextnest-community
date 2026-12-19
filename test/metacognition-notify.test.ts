@@ -200,7 +200,9 @@ async function configure(notify?: unknown) {
   );
 }
 
+let runStart = "";
 async function run(turns: Turn[]) {
+  runStart = new Date().toISOString();
   requests = [];
   script = turns;
   sendMail.mockClear();
@@ -212,6 +214,15 @@ async function run(turns: Turn[]) {
 
 /** The agent's mail only — inviting collaborators sends mail too. */
 const agentMail = () => sendMail.mock.calls.map((c) => c[0] as any).filter((m) => /\(agent\)/.test(String(m.subject)));
+/** Email a nest rollup 2 (prd-s4 §3.1, call site 23): the email channel is an
+ *  agent_notify inbox row per person, sent in their digest — never mail at the run. */
+async function agentNotes(): Promise<Array<{ user_email: string; message: string; subject_id: string; email_class: string }>> {
+  const { getDb } = await import("../src/db/client.js");
+  return (await getDb().all(
+    "SELECT user_email, message, subject_id, email_class FROM notifications WHERE kind = 'agent_notify' AND created_at >= ? ORDER BY user_email",
+    [runStart],
+  )) as any[];
+}
 const notifySteps = (done: any) => done.steps.filter((s: any) => s.action === "notify" && s.detail?.tool === "notify");
 
 async function outboundRows(runId: string) {
@@ -311,13 +322,15 @@ describe("a run that notifies", () => {
       say("Notified the owner."),
     ]);
     expect(done.run.status).toBe("succeeded");
-    const mails = agentMail();
-    expect(mails).toHaveLength(1);
-    expect(mails[0].to).toBe("owner@acme.com");
-    expect(mails[0].subject).toContain("🦉 Archivist (agent) in Notify Nest");
-    expect(mails[0].text).toContain("Pricing looks stale");
-    expect(mails[0].text).toContain("The pricing page still says $8.");
-    expect(mails[0].text).toContain(`https://nest.example.com/?nest=${nestId}&doc=nodes%2Fgtm%2Fpricing`);
+    // Queued for the owner's digest (one row), not mailed during the run.
+    expect(agentMail()).toHaveLength(0);
+    const notes = await agentNotes();
+    expect(notes).toHaveLength(1);
+    expect(notes[0].user_email).toBe("owner@acme.com");
+    expect(notes[0].message).toContain("Pricing looks stale");
+    expect(notes[0].subject_id).toBe("nodes/gtm/pricing");
+    expect(notes[0].email_class).toBe("digest");
+    expect(JSON.stringify(requests.at(-1))).toMatch(/next digest/);
 
     const steps = notifySteps(done);
     expect(steps).toHaveLength(1);
@@ -326,10 +339,10 @@ describe("a run that notifies", () => {
     expect(done.run.trace.notifications).toBe(1);
 
     const rows = await outboundRows(done.run.id);
-    const email = rows.filter((r) => r.channel === "email");
-    expect(email).toHaveLength(1);
-    expect(email[0]).toMatchObject({ sender_kind: "persona", status: "sent", nest_id: nestId, node_id: "nodes/gtm/pricing" });
-    expect(JSON.parse(email[0].recipients_json)).toEqual(["owner@acme.com"]);
+    expect(rows.filter((r) => r.channel === "email")).toHaveLength(0);
+    const inboxRows = rows.filter((r) => r.channel === "inbox");
+    expect(inboxRows).toHaveLength(1);
+    expect(inboxRows[0]).toMatchObject({ nest_id: nestId, node_id: "nodes/gtm/pricing" });
 
     const stats = await jsonRequest(app, "GET", `/nests/${nestId}/metacognition/${AGENT}/stats`, undefined, owner.apiKey);
     expect(stats.data.stats.notifications).toBeGreaterThanOrEqual(1);
@@ -339,12 +352,11 @@ describe("a run that notifies", () => {
   it("resolves reviewers when it sends", async () => {
     expect((await configure({ recipients: ["reviewers"], channels: ["email"] })).status).toBe(200);
     await run([call(toolUse("notify", { to: "reviewers", subject: "Please look", message: "Two proposals are waiting." })), say("ok")]);
-    const mails = agentMail();
-    expect(mails).toHaveLength(1);
-    expect(mails[0].to).toBe("rita@acme.com");
+    expect(agentMail()).toHaveLength(0);
+    expect((await agentNotes()).map((n) => n.user_email)).toEqual(["rita@acme.com"]);
   });
 
-  it("several reviewers get one send, Bcc'd so no one sees the others", async () => {
+  it("several reviewers each get their own row, so no one sees the others", async () => {
     await resetAuthRateLimit();
     await registerUser(app, "rex@acme.com", "Rex");
     await jsonRequest(app, "POST", `/nests/${nestId}/collaborators`, { email: "rex@acme.com", permission: "read" }, owner.apiKey);
@@ -358,10 +370,8 @@ describe("a run that notifies", () => {
     expect(add.status).toBe(201);
     expect((await configure({ recipients: ["reviewers"], channels: ["email"] })).status).toBe(200);
     await run([call(toolUse("notify", { to: "reviewers", subject: "Please look", message: "Waiting." })), say("ok")]);
-    const mails = agentMail();
-    expect(mails).toHaveLength(1);
-    expect([...mails[0].bcc].sort()).toEqual(["rex@acme.com", "rita@acme.com"]);
-    expect(mails[0].to).toBe("nest@test.local");
+    expect(agentMail()).toHaveLength(0);
+    expect((await agentNotes()).map((n) => n.user_email)).toEqual(["rex@acme.com", "rita@acme.com"]);
   });
 
   it("a notify while notify is off is refused and traced", async () => {
@@ -382,20 +392,16 @@ describe("a run that notifies", () => {
     expect(done.run.trace.notifications).toBe(0);
   });
 
-  it("an email that fails to send is not counted or reported as sent", async () => {
+  it("a mail server that is down doesn't touch the run: the note is queued, and the digest retries", async () => {
+    // Email a nest rollup 2: nothing is mailed during the run, so a transport
+    // failure can't fail the notify; the email gate retries the digest send.
     expect((await configure({ recipients: ["owner"], channels: ["email"] })).status).toBe(200);
-    sendMail.mockClear();
-    sendMail.mockRejectedValueOnce(new Error("smtp down"));
-    requests = [];
-    script = [call(toolUse("notify", { to: "owner", subject: "Will fail (agent)", message: "y" })), say("ok")];
-    dispatchSpy.mockClear();
-    const start = await jsonRequest(app, "POST", `/nests/${nestId}/metacognition/${AGENT}/run`, {}, owner.apiKey);
-    const done = await waitForRun(start.data.run_id);
-    expect(done.run.trace.notifications).toBe(0);
-    expect(notifySteps(done)[0]?.detail.refused).toBe("delivery_failed");
-    expect(JSON.stringify(requests.at(-1))).toMatch(/could not be delivered/i);
+    const done = await run([call(toolUse("notify", { to: "owner", subject: "Queued (agent)", message: "y" })), say("ok")]);
+    expect(done.run.trace.notifications).toBe(1);
+    expect(notifySteps(done)[0]?.detail.refused).toBeUndefined();
     const rows = await outboundRows(done.run.id);
-    expect(rows.filter((r) => r.channel === "email" && r.status === "failed")).toHaveLength(1);
+    expect(rows.filter((r) => r.channel === "email")).toHaveLength(0);
+    expect(await agentNotes()).toHaveLength(1);
   });
 
   it("stops at its daily ceiling across runs (METACOGNITION_NOTIFY_PER_DAY)", async () => {
@@ -446,7 +452,7 @@ describe("a run that notifies", () => {
     expect((await configure({ recipients: ["owner"], channels: ["email"], max_per_run: 2 })).status).toBe(200);
     const n = (i: number) => toolUse("notify", { to: "owner", subject: `Note ${i}`, message: `Message ${i}` });
     const done = await run([call(n(1)), call(n(2)), call(n(3)), say("done")]);
-    expect(agentMail()).toHaveLength(2);
+    expect(await agentNotes()).toHaveLength(2);
     expect(done.run.trace.notifications).toBe(2);
     expect(JSON.stringify(requests.at(-1))).toMatch(/used this run's 2 notifications/);
   });
@@ -463,13 +469,12 @@ describe("a run that notifies", () => {
       ),
       say("ok"),
     ]);
-    const [mail] = agentMail();
-    expect(mail).toBeTruthy();
-    expect(mail.subject).not.toMatch(/[\r\n]/);
-    expect(mail.subject).not.toContain("<b>");
-    expect(mail.text).not.toContain("https://evil.example");
-    expect(mail.html).not.toContain("https://evil.example");
-    expect(mail.text).toContain("evil[.]example");
+    // The digest line is the subject only, made inert; the message never reaches email.
+    const [note] = await agentNotes();
+    expect(note).toBeTruthy();
+    expect(note.message).not.toMatch(/[\r\n]/);
+    expect(note.message).not.toContain("<b>");
+    expect(JSON.stringify(await agentNotes())).not.toContain("https://evil.example");
   });
 
   it("refuses a configured member who has since lost access, and traces it", async () => {
@@ -554,7 +559,7 @@ describe("a run that notifies", () => {
       say("ok"),
     ]);
     expect(dispatchSpy.mock.calls.filter((c) => (c[0] as any).kind === "agent_notify")).toHaveLength(0);
-    expect(agentMail()).toHaveLength(1);
+    expect(await agentNotes()).toHaveLength(1);
     const step = notifySteps(done)[0];
     expect(step.detail.channels).toEqual(["email"]);
     expect(step.detail.skipped_channels).toEqual(["connectors"]);
@@ -571,8 +576,7 @@ describe("a run that notifies", () => {
       say("ok"),
     ]);
     expect(dispatchSpy.mock.calls.filter((c) => (c[0] as any).kind === "agent_notify")).toHaveLength(0);
-    expect(agentMail()).toHaveLength(1);
-    expect(agentMail()[0].to).toBe("owner@acme.com");
+    expect((await agentNotes()).map((n) => n.user_email)).toEqual(["owner@acme.com"]);
     const [sent, refused] = notifySteps(done);
     expect(sent.detail.skipped_channels).toEqual(["connectors"]);
     expect(refused.detail.refused).toBe("not_reachable");

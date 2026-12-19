@@ -131,6 +131,8 @@ const DESTRUCTIVE = [
   "context_opens_on",
   // Email a nest: set replaces your own email switch for the nest.
   "context_nest_email",
+  // Email a nest rollup 2: set replaces your own email mode, time zone, per-nest overrides.
+  "context_email_settings",
   // Accepting an outside edit replaces the document's content (PO-1629).
   "context_external_edit_decide",
   "context_nest_teams",

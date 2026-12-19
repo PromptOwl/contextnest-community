@@ -1549,11 +1549,15 @@ describe("spend", () => {
     const n100 = await all("SELECT * FROM surface_notices WHERE kind = 'budget_100' AND nest_id = ?", [N]);
     expect(n90.length).toBe(1);
     expect(n100.length).toBe(1);
-    // ...and exactly one admin EMAIL per threshold, to the nest's admins.
+    // ...and exactly one admin inbox row per threshold, to the nest's admins. Email a nest rollup 2
+    // (prd-s4 §3.2): no email at the event; the row goes out in the admin's digest.
     const budgetMails = sentEmails.slice(mailStart).filter((m) => /model budget/i.test(m.subject));
-    expect(budgetMails.length).toBe(2);
-    for (const m of budgetMails) expect(m.to).toContain("alice@surf.test");
-    expect(n90[0].email_outcome).toBe("sent");
+    expect(budgetMails.length).toBe(0);
+    for (const notice of [n90[0], n100[0]]) {
+      const rows = await all("SELECT user_email FROM notifications WHERE kind = 'surfaces_notice' AND subject_id = ?", [notice.id]);
+      expect(rows.map((r) => r.user_email)).toContain("alice@surf.test");
+    }
+    expect(n90[0].email_outcome).toBe("queued");
     expect(JSON.stringify([...n90, ...n100])).not.toMatch(/near the ninety|cap line/);
     await S.spend.setBudgetForTest(N, { spent_micros: 0, alerted_90: 0, alerted_100: 0 });
   });
