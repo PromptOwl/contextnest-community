@@ -187,6 +187,36 @@ The server prints a loud warning at startup when `AUTH_MODE=open` is active.
 | `NOTIFY_DEBOUNCE_MS` | `15000` | Per-nest buffer window before notifications flush; bursts collapse into one digest message. |
 | `WELCOME_EMAILS_PER_SHARER_DAY` | `20` | Welcome emails one person's shares can send per UTC day (Email a nest). A share past it still adds the person; the response says `email: "not_sent_daily_limit"` and no welcome email goes out. Positive integer. Welcome emails also need `PUBLIC_BASE_URL` (their links never come from the request's Host); without it, none is sent (`email: "off"`). The UI reads this value from `/health` (`welcome_emails_per_sharer_day`). |
 | `EMAIL_UNSUB_SECRET` | _(unset — derived from the server's master key)_ | Signs the per-person unsubscribe links in nest emails (`/email/unsubscribe/<token>`). Set it to keep links valid across a change of `SECRETS_KEY`; changing it makes earlier links answer "This link isn't valid". |
+| `EMAIL_NEST_REPLIES` | `false` | Email to a nest (Email a nest, rollup 2): people added to a nest reply to its emails and Hootie answers by email, from what each of them can read; nothing is changed by email. Needs the three settings below, `HOOTIE_ENABLED`, a configured model and mail transport. Off: `POST /email/inbound/sns` is `404`, no email carries a reply address, and Setup's "Email the nest" switch is disabled with "Email replies aren't set up on this server. Ask your administrator." Each nest can still turn it off (Setup → Who can read it → Email the nest, `email_replies`, default on). |
+| `EMAIL_REPLY_DOMAIN` | _(unset)_ | The domain of the reply addresses (`n<token>@<domain>`), e.g. `reply.nest.example.com`. Its MX points at Amazon SES inbound, with a receipt rule whose action is **SNS** (encoding Base64) on the topic below. Mail from this domain (and from `NOTIFY_EMAIL_FROM`) is never answered (loop guard). |
+| `EMAIL_INBOUND_TOPIC_ARN` | _(unset)_ | The SNS topic SES publishes received mail to, e.g. `arn:aws:sns:us-east-1:123456789012:nest-inbound`. Subscribe `https://<server>/email/inbound/sns` (HTTPS) to it; the server confirms the subscription itself (it fetches the `SubscribeURL`, only on `sns.<region>.amazonaws.com`). Messages are accepted only when their SNS signature verifies (signing certificate from `sns.<region>.amazonaws.com` only), their `TopicArn` equals this value and their `Timestamp` is under an hour old; anything else is `403` and nothing is stored. Bodies over 300 KB are `413`. |
+| `EMAIL_REPLY_SECRET` | _(unset)_ | Signs the reply addresses (HMAC-SHA256, the last 16 characters of the token). Any long random string. Changing it makes every earlier reply address stop verifying (mail to one is dropped as `no_address`); people get new ones with their next email. |
+| `EMAIL_ASK_PER_PERSON_DAY` | `20` | Questions one person may ask one nest by email per UTC day. Past it the reply is "You've asked 20 questions by email today. Ask again tomorrow, or open the nest." Counted in `hootie_asks` (surface `email`), on top of `ASK_PER_PERSON_DAY`. |
+| `EMAIL_ASK_PER_NEST_DAY` | `200` | Email questions one nest answers per UTC day. Past it: "This nest has answered all the email questions it can today. Try tomorrow, or open the nest." |
+| `EMAIL_ASK_PER_SERVER_DAY` | `1000` | Email questions the server answers per UTC day (same reply as the nest limit). |
+| `EMAIL_REFUSALS_PER_SERVER_HOUR` | `100` | Refusal emails (expired address, no access, off, limits, no question, not the address's owner) the server sends per hour. Also at most 1 per sender per nest per hour, 5 per reply address per hour, and 10 "not yours" refusals per sender domain per day; past any of them the mail is logged `refusal_suppressed` and nothing is sent. |
+
+### Email policy file (`src/notify/email-policy.default.json`)
+
+How often people get email about what is for them (Email a nest, rollup 2: digests, "needs you" emails, quiet hours, the daily cap) is one JSON file, read and validated once at boot (`emailPolicy()`); a file that doesn't validate stops the server with a message naming the field. Change it and restart. Each person picks a mode on **Your Account → Email** (`digest`, the default; `digest_twice`; `now`; `off`) and may override it per nest in the Connect panel ("Emails about this nest"); MCP: `context_email_settings`.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `classes` | see file | Each inbox kind's class: `now` (a "needs you" item: grouped email in mode `now`, or the next digest), `digest` (the next digest only) or `none` (in-app only). Every kind in `NOTIFICATION_KINDS` must be listed. |
+| `digest.times` / `digest.twice_times` | `["08:00"]` / `["08:00","14:00"]` | Local digest times for `digest` and `digest_twice`. |
+| `digest.weekdays_only` | `true` | No digests on Saturday or Sunday; the weekend's items come on Monday. |
+| `digest.retry_minutes` | `[10, 30, 60]` | Retries after a transient send failure. |
+| `now.group_minutes` | `15` | Mode `now`: items that need you are grouped this long before one email. |
+| `now.skip_if_active_minutes` | `5` | No "needs you" email while the person was in the app this recently (the app's `POST /me/seen`); the items wait for the digest. |
+| `now.fold_into_digest_minutes` | `60` | A "needs you" group this close to a digest goes into the digest. |
+| `quiet_hours` | `19:00`–`07:00` | Local hours with no email; what comes then waits for the next digest. |
+| `caps.per_person_per_day` | `3` | At most this many gated emails (digests and "needs you" emails) per person per local day. Answers to questions people email are never counted or held. |
+| `max_age_hours` | `96` | Items older than this are left out of email (they stay in the inbox). |
+| `lease_minutes` | `10` | How long a send may hold a batch before another server instance treats it as lost (its items go into the next digest; never sent twice). |
+| `bulk_collapse.group_by` | `["actor","kind","nest"]` | Many items from one person of one kind in one nest become one line ("Priya Shah approved 18 of your documents"). |
+| `lines.per_kind` / `lines.nests` | `5` / `6` | Lines per group and nests per digest before "and N more" points to My Work. |
+| `default_time_zone` | `America/New_York` | Used until the browser reports the person's zone (or they pick one on Your Account). |
+| `default_mode` | `digest` | The account mode of someone who never chose one. |
 
 ---
 
