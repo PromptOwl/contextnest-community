@@ -72,8 +72,8 @@ function readUiSource(): string {
 }
 
 const PEOPLE_HELPER =
-  "Only for people new to ContextNest: they get an invitation with a summary of this nest and how to connect their agent. People who already use ContextNest get the usual short notice.";
-const TEAM_HELPER = "Only members new to ContextNest get the welcome email. Everyone else gets the usual short notice.";
+  "Only for people new to ContextNest: they get an invitation with a summary of this nest and how to connect their agent. People who already use ContextNest see it in the app and in their next email digest."; // prd.md §20 A3 (TD-8)
+const TEAM_HELPER = "Only members new to ContextNest get the welcome email. Everyone else sees it in the app and in their next email digest."; // prd.md §20 A3 (TD-8)
 
 describe("Share dialog, People tab", () => {
   it("EX-178 on load 'Send a welcome email' is checked, the helper matches §7.6, and the note field with its 500-character counter is visible", () => {

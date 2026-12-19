@@ -246,6 +246,6 @@ describe("D2 what an existing user is told about a share (the parts not pinned b
     const tools = readFileSync(join(process.cwd(), "src/mcp/tools.ts"), "utf8");
     expect(tools).not.toContain("usual short notice");
     const { shareEmailLine } = await import("../src/email-nest/share.js");
-    expect(shareEmailLine("short")).toContain("next email digest");
+    expect(shareEmailLine("digest")).toContain("next email digest"); // prd.md §20 A3: existing user → "digest"
   });
 });

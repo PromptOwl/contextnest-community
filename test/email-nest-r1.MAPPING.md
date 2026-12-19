@@ -103,13 +103,13 @@ In scope: 110 EX ids. Automated: 108. MANUAL: 2 (EX-132, EX-169).
 | EX-170 | `test/email-nest-r1-welcome.test.ts` | EX-170 Priya adds new Dana with welcome_email: false: no welcome and no short email; the invite email still goes out; the nest_invite row is written; email: not_requested |  |
 | EX-171 | `test/email-nest-r1-welcome.test.ts` | EX-171 context_share_nest with no welcome_email sends the welcome email; email: welcome |  |
 | EX-172 | `test/email-nest-r1-welcome.test.ts` | EX-172 context_share_nest with welcome_email: false sends no share email; email: not_requested |  |
-| EX-173 | `test/email-nest-r1-welcome.test.ts` | EX-173 (superseded by prd-s4 EX-211) existing Sam added as write: no email at once, a nest_invite inbox row for the digest; email: short |  |
-| EX-174 | `test/email-nest-r1-welcome.test.ts` | EX-174 (superseded by prd-s4 EX-211) existing Sam added with welcome_email: false and a note: no email at once, the inbox row is written; email: short |  |
+| EX-173 | `test/email-nest-r1-welcome.test.ts` | EX-173 (superseded by prd-s4 EX-211) existing Sam added as write: no email at once, a nest_invite inbox row for the digest; email: digest (prd.md A3) |  |
+| EX-174 | `test/email-nest-r1-welcome.test.ts` | EX-174 (superseded by prd-s4 EX-211) existing Sam added with welcome_email: false and a note: no email at once, the inbox row is written; email: digest (prd.md A3) |  |
 | EX-175 | `test/email-nest-r1-welcome.test.ts` | EX-175 (MCP parity) the context_nest_teams share action takes welcome_email: false |  |
 | EX-175 | `test/email-nest-r1-welcome.test.ts` | EX-175 sharing with Growth with welcome_email: false: Lee gets no share email but his inbox row is written; Sam gets no email at once but an inbox row (prd-s4 EX-211) |  |
 | EX-176 | `test/email-nest-r1-welcome.test.ts` | EX-176 (superseded by prd-s4 EX-211) an existing user added to a team already shared with N: no email at once, a nest_invite inbox row |  |
 | EX-177 | `test/email-nest-r1-welcome.test.ts` | EX-177 Dana, invited to another nest earlier and never signed in, gets a welcome email whose Open line points to the earlier sign-in email or a reset |  |
-| EX-178 | `test/email-nest-r1-ui.test.tsx` | EX-178 on load 'Send a welcome email' is checked, the helper matches §7.6, and the note field with its 500-character counter is visible |  |
+| EX-178 | `test/email-nest-r1-ui.test.tsx` | EX-178 on load 'Send a welcome email' is checked, the helper matches §7.6, and the note field with its 500-character counter is visible | Helper copy per prd.md §20 A3 (TD-8) |
 | EX-179 | `test/email-nest-r1-ui.test.tsx` | EX-179 unchecking hides the note and Share sends welcome_email: false (the client sends welcome_email) | Checks the client sends welcome_email; see QA steps below. |
 | EX-180 | `test/email-nest-r1-ui.test.tsx` | EX-180 after adding a new person with the box unchecked the dialog says the fixed line | Copy check; see QA steps below. |
 | EX-181 | `test/email-nest-r1-ui.test.tsx` | EX-181 after the daily cap the dialog says the fixed line | Copy check; see QA steps below. |

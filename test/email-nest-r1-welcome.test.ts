@@ -259,21 +259,21 @@ describe("S1 the welcome email to a new user", () => {
   // Superseded by prd-s4 EX-211 and prd-s4 §6 row 1 (TD-6): an existing user no longer gets the short
   // email at once; a `nest_invite` inbox row is written and goes out as "Added to the nest" in the next
   // digest (the digest line itself is tested in email-nest-r2-digest.test.ts, EX-211).
-  it("EX-173 (superseded by prd-s4 EX-211) existing Sam added as write: no email at once, a nest_invite inbox row for the digest; email: short", async () => {
+  it("EX-173 (superseded by prd-s4 EX-211) existing Sam added as write: no email at once, a nest_invite inbox row for the digest; email: digest (prd.md A3)", async () => {
     const n = await makeNest(priya, "Short email nest", ["One"]);
     const r = await add(n.id, sam.email, { permission: "write" });
     expect(r.status, JSON.stringify(r.data)).toBe(201);
-    expect(r.data.email).toBe("short");
+    expect(r.data.email).toBe("digest"); // prd.md §20 A3 (TD-8)
     await sleep(QUIET_MS);
     expect(mailsTo(sendMail, sam.email).filter((m) => isShort(m) || isWelcome(m))).toHaveLength(0);
     expect(await nestInviteCount(sam.email, n.id)).toBeGreaterThanOrEqual(1);
   });
 
-  it("EX-174 (superseded by prd-s4 EX-211) existing Sam added with welcome_email: false and a note: no email at once, the inbox row is written; email: short", async () => {
+  it("EX-174 (superseded by prd-s4 EX-211) existing Sam added with welcome_email: false and a note: no email at once, the inbox row is written; email: digest (prd.md A3)", async () => {
     const n = await makeNest(priya, "Short email with note", ["One"]);
     const r = await add(n.id, sam.email, { welcome_email: false, note: "Read the tiers doc first" });
     expect(r.status, JSON.stringify(r.data)).toBe(201);
-    expect(r.data.email).toBe("short");
+    expect(r.data.email).toBe("digest"); // prd.md §20 A3 (TD-8)
     await sleep(QUIET_MS);
     const mails = mailsTo(sendMail, sam.email);
     expect(mails.filter((m) => isShort(m) || isWelcome(m))).toHaveLength(0);
