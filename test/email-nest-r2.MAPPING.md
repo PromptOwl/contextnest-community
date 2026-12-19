@@ -4,7 +4,7 @@ Scope: prd.md S2 examples (62) and prd-s4.md v2 examples (96) = 158 EX ids.
 Status: AUTOMATED = asserted by a test below; PARTIAL = automated in part, with a MANUAL step for the rest; MANUAL = no automated test.
 Totals: 158 in scope — 151 AUTOMATED, 7 PARTIAL (automated + manual step), 0 MANUAL only.
 
-Files: test/email-nest-r2-{inbound,answer,threading,caps,settings,access,policy,digest,now-window,idempotency}.test.ts, test/email-nest-r2-ui.test.ts, helpers in test/email-nest-r2-helpers.ts.
+Files: test/email-nest-r2-{inbound,answer,threading,caps,settings,access,access-gaps,policy,digest,now-window,idempotency}.test.ts, test/email-nest-r2-ui.test.ts, helpers in test/email-nest-r2-helpers.ts.
 
 Run (Docker only): `docker run --rm --user 1000:1000 -e HOME=/tmp -v $PWD:/app -w /app node:22 npx vitest run test/email-nest-r2-`
 
@@ -168,6 +168,23 @@ Run (Docker only): `docker run --rm --user 1000:1000 -e HOME=/tmp -v $PWD:/app -
 | EX-306 | S4 | AUTOMATED | email-nest-r2-digest.test.ts | EX-306 only held 'needs you' rows remain at 08:00 (2 items): subject '2 things need you in ContextNest'; 'Waiting on you' comes first |
 | EX-307 | S4 | AUTOMATED | email-nest-r2-digest.test.ts | EX-307 a private channel 'Leads' (a chat nest) has 2 mentions and 5 replies for Dana: PRIVATE CHANNEL "Leads", counts only, no titles or text, only the Open link |
 | EX-308 | S4 | AUTOMATED | email-nest-r2-now-window.test.ts | EX-308 one review_requested with no actor (an agent submitted it under its handle): 'This needs you in ContextNest: review "2027 pricing tiers"', opening with the fixed line |
+
+## Access-table gaps (rollup 2 access table "Coverage gaps"; prd-s4.md §11, prd.md §11 and §21 A4)
+
+File: test/email-nest-r2-access-gaps.test.ts. Rollup 1's gaps R1-1 to R1-8 come in by merge in test/email-nest-r1-access-gaps.test.ts (see the R1 MAPPING).
+
+| Gap | Test name |
+|---|---|
+| GAP R2-1 | GAP R2-1 unauthenticated GET and PATCH /me/email-settings and POST /me/seen are 401 |
+| GAP R2-2 | GAP R2-2 (public) PUT /nests/:id/email/me { mode } is 403 and context_email_settings { nest, nest_mode } is refused; nothing is written |
+| GAP R2-2 | GAP R2-2 (org) PUT /nests/:id/email/me { mode } is 403 and context_email_settings { nest, nest_mode } is refused; nothing is written |
+| GAP R2-3 | GAP R2-3 a server superadmin (not the license-admin) is refused a per-nest mode for N on REST and MCP; nothing is written |
+| GAP R2-5 | GAP R2-5 the license-admin, not added, is refused a per-nest mode for N on REST and MCP; nothing is written |
+| GAP R2-4 | GAP R2-4 (hired agent) context_email_settings {} is refused and returns no settings |
+| GAP R2-4 | GAP R2-4 (is_service user) context_email_settings {} is refused and returns no settings |
+| GAP R2-4 | GAP R2-4 (deleted user) an OAuth token of a user who was then deleted gets no settings from context_email_settings {} |
+| GAP R2-6 | GAP R2-6 Lee, an admin collaborator who was then removed, can't set email_replies (REST or MCP); it stays on |
+| GAP R2-7 | GAP R2-7 a server superadmin who is not the license-admin and not added can't set email_replies (REST or MCP); it stays on |
 
 ## Tests without an EX id (spec rules)
 
