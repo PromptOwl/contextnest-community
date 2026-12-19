@@ -4,7 +4,7 @@
  * (CollaboratorManager) and Teams (TeamShareManager), with the tab's helper.
  *
  * The server decides who gets which email (only people new to ContextNest get
- * the welcome email; everyone else gets the usual short notice), so the box is
+ * the welcome email; everyone else sees it in the app and in their next email digest), so the box is
  * a request, not a promise: after an add the dialog says what happened
  * (shareEmailNotice). Hidden when the server has no mail transport.
  */
@@ -17,8 +17,8 @@ export const NOTE_MAX = 500;
 export const NOTE_TOO_LONG = "The note can be at most 500 characters.";
 
 export const PEOPLE_WELCOME_HELPER =
-  "Only for people new to ContextNest: they get an invitation with a summary of this nest and how to connect their agent. People who already use ContextNest get the usual short notice.";
-export const TEAM_WELCOME_HELPER = "Only members new to ContextNest get the welcome email. Everyone else gets the usual short notice.";
+  "Only for people new to ContextNest: they get an invitation with a summary of this nest and how to connect their agent. People who already use ContextNest see it in the app and in their next email digest.";
+export const TEAM_WELCOME_HELPER = "Only members new to ContextNest get the welcome email. Everyone else sees it in the app and in their next email digest.";
 
 export interface WelcomeEmailChoice {
   welcome: boolean;

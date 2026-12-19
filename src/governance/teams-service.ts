@@ -772,8 +772,8 @@ export async function shareTeamWithNest(params: {
   await settleGainedAccess(params.nestId, sharedMembers.map((m) => m.userId));
 
   // Tell every team member the nest was shared with them: one email each, To
-  // only (src/email-nest/share.ts: the welcome email for someone new, the
-  // short email otherwise), plus an inbox row each, the same surface a direct
+  // only (src/email-nest/share.ts: the welcome email for someone new; for
+  // everyone else the add goes into their next digest), plus an inbox row each, the same surface a direct
   // invite lands in. Best-effort so neither a dead SMTP nor a failed insert
   // fails the share. Skip the person sharing.
   let email: Record<string, ShareEmail> = {};

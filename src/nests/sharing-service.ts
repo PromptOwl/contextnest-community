@@ -206,8 +206,8 @@ export async function addCollaborator(params: {
 
   // Direct-to-invitee surfaces, independent of the team-channel notifyNestEvent
   // above: the share email at the invitee's OWN address (src/email-nest/share.ts:
-  // the welcome email for someone new, today's short email otherwise) + an
-  // inbox row, so the person added actually hears about it. Best-effort — a
+  // the welcome email for someone new; otherwise no email now, and the inbox
+  // row goes into their next digest) + an inbox row, so the person added actually hears about it. Best-effort — a
   // delivery failure must never fail the invite.
   const invitee = (await db.get("SELECT email FROM users WHERE id = ?", [userId])) as { email?: string } | undefined;
   const inviteeEmail = params.email || invitee?.email;

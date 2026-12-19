@@ -6,7 +6,7 @@
  * | Recipient            | welcome_email true | welcome_email false |
  * |----------------------|--------------------|---------------------|
  * | New (is_invited = 1) | the welcome email  | nothing             |
- * | Existing             | today's short email                      |
+ * | Existing             | no email now: the next digest (A3)       |
  * | Opted out, owner, agent, service address | nothing              |
  *
  * The decision and the sharer's daily cap are settled before the add returns;
@@ -34,15 +34,15 @@ import { utcDayStart } from "./schema-ddl.js";
 import { isOptedOut } from "../notify/email-prefs.js";
 
 /** What the share response says about the email (`email` on REST and MCP). */
-export type ShareEmail = "welcome" | "short" | "not_requested" | "not_sent_daily_limit" | "off" | "none";
+export type ShareEmail = "welcome" | "digest" | "not_requested" | "not_sent_daily_limit" | "off" | "none";
 
 export const NOTE_MAX = 500;
 export const NOTE_TOO_LONG = "The note can be at most 500 characters.";
 
 /** The pure decision table (§5.1.1). */
-export function shareEmailKind(isInvited: boolean, welcome: boolean, optedOut: boolean): "welcome" | "short" | "not_requested" | "none" {
+export function shareEmailKind(isInvited: boolean, welcome: boolean, optedOut: boolean): "welcome" | "digest" | "not_requested" | "none" {
   if (optedOut) return "none";
-  if (!isInvited) return "short";
+  if (!isInvited) return "digest";
   return welcome ? "welcome" : "not_requested";
 }
 
@@ -64,7 +64,7 @@ export function shareEmailLine(email: ShareEmail): string {
   switch (email) {
     case "welcome":
       return " A welcome email is on its way.";
-    case "short":
+    case "digest":
       return " They'll see it in their next email digest.";
     case "not_requested":
       return " No welcome email was sent.";
@@ -121,8 +121,8 @@ export async function sendShareEmail(nestId: string, userId: string, opts: Share
   if (!isEmailConfigured()) return "off";
   // Someone who already uses ContextNest: no email now. The "Added to the
   // nest" inbox row (notifyNestInvite) goes into their next digest
-  // (prd-s4 EX-211, superseding D19's immediate short email).
-  if (kind === "short") return "short";
+  // (prd-s4 EX-211 and prd.md §20 A3, superseding D19's immediate short email).
+  if (kind === "digest") return "digest";
   const sharer = (await person(opts.by)) ?? (await person(nest.user_id));
 
   const sharerId = opts.by ?? nest.user_id;
