@@ -526,3 +526,39 @@ test.describe('New document', { tag: ['@regression', '@area-content-documents-ta
   //   await expect.poll(() => api.nodeStatus(nest.id, 'nodes/governed-draft'), WRITE).toBe('draft');
   // });
 });
+
+// PO-1791: a reader is offered no way to create a document; an editor is.
+test.describe('New document for a reader', { tag: ['@regression', '@area-content-documents-tables-and-views', '@journey-invited-member', '@journey-nest-owner'] }, () => {
+  const secondaryRole = samples.secondary_user ?? null;
+  test.skip(!primaryRole || !secondaryRole, 'primary_user and secondary_user are both needed. See tests/env.template.');
+
+  test('CN-CREATE-020: Verify that a reader sees no New document control, while the owner does', async ({
+    primary_user,
+    secondary_user,
+    commonFunction,
+  }) => {
+    await primary_user.initialize();
+    const api = primary_user.myWorkApi;
+    test.skip(!(await api.canCreateNests()), 'This account may not create nests here.');
+    const nest = await api.createNest(commonFunction.generateEntityName('newdoc-reader'), 'New Document suite (safe to delete)');
+    try {
+      const title = commonFunction.generateEntityName('reader-seed');
+      await api.createDocument(nest.id, { title, content: `# ${title}\n\nSeeded.\n` });
+      await api.addCollaborator(nest.id, secondaryRole.email, 'read');
+
+      // The owner sees the control, so its absence below is not a page that failed to load.
+      await primary_user.page.goto(`/nest/${nest.id}`);
+      await expect(primary_user.page.getByTestId('top-bar-new-document')).toBeVisible(WRITE);
+
+      await secondary_user.initialize();
+      const page = secondary_user.page;
+      await page.goto(`/nest/${nest.id}`);
+      await expect(page.getByText(title).first()).toBeVisible(WRITE);
+      await expect(page.getByTestId('top-bar-new-document')).toHaveCount(0);
+      await expect(page.getByTestId('nest-empty-new')).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'New document', exact: true })).toHaveCount(0);
+    } finally {
+      await api.deleteNest(nest.id).catch(() => {});
+    }
+  });
+});

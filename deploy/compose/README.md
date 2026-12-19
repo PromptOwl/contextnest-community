@@ -27,6 +27,8 @@ docker compose pull
 docker compose up -d
 ```
 
+Telemetry is off unless `TELEMETRY_ENABLED=true` is set. A server upgraded from a release where it was on by default stops sending usage counts; add `TELEMETRY_ENABLED=true` to `.env` to keep them.
+
 Data lives in named volumes (`data` for nest files, `pgdata` for the database), so upgrades keep it. Pin `CONTEXTNEST_VERSION` in `.env` to choose when to move. The first boot after some upgrades runs a pass over every document before it starts answering; the healthcheck allows up to 10 minutes for that.
 
 ## Back up

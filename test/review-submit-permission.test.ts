@@ -29,6 +29,13 @@ async function setup() {
   return { app, owner, editor, viewer, nestId, nodeId };
 }
 
+// PO-1568: a viewer never sees a never-approved draft, so publish v1 first.
+async function publish(s: Awaited<ReturnType<typeof setup>>) {
+  await jsonRequest(s.app, "POST", `/nests/${s.nestId}/nodes/${s.nodeId}/submit-review`, {}, s.editor.apiKey);
+  const ok = await jsonRequest(s.app, "POST", `/nests/${s.nestId}/nodes/${s.nodeId}/approve`, {}, s.owner.apiKey);
+  expect(ok.status, JSON.stringify(ok.data)).toBeLessThan(300);
+}
+
 async function fileStatus(nestId: string, nodeId: string): Promise<string> {
   const { engineCache } = await import("../src/nodes/engine.js");
   const { storage } = await engineCache.get(nestId);
@@ -63,7 +70,9 @@ async function callTool(app: any, nestId: string, apiKey: string, name: string, 
 
 describe("submit for review asks one edit question, before any file write (PO-1721)", () => {
   it("EX-1 a viewer's REST submit is refused and writes nothing", async () => {
-    const { app, viewer, nestId, nodeId } = await setup();
+    const s = await setup();
+    const { app, viewer, nestId, nodeId } = s;
+    await publish(s);
     await markFileRejected(nestId, nodeId);
     const res = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/submit-review`, {}, viewer.apiKey);
     expect(res.status, JSON.stringify(res.data)).toBe(403);
@@ -93,7 +102,9 @@ describe("submit for review asks one edit question, before any file write (PO-17
   });
 
   it("EX-5 the MCP twin refuses a viewer with the same reason, and writes nothing", async () => {
-    const { app, viewer, nestId, nodeId } = await setup();
+    const s = await setup();
+    const { app, viewer, nestId, nodeId } = s;
+    await publish(s);
     await markFileRejected(nestId, nodeId);
     const rest = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/submit-review`, {}, viewer.apiKey);
     const mcp = await callTool(app, nestId, viewer.apiKey, "context_submit_review", { id: nodeId });

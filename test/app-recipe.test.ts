@@ -71,6 +71,8 @@ describe("EX-4: Hootie knows the recipe and that it cannot build the app itself"
     const p = buildSystemPrompt({ nestName: "Fernhill", userEmail: "priya@fernhill.test", anchor: null, blocks: [] }).system;
     for (const re of STEPS) expect(p).toMatch(re);
     expect(p).toMatch(/cannot (create|make)/i);
+    // po-1773: the limit is required in every such answer, even from a nest document.
+    expect(p).toMatch(/MUST end with one sentence that says you cannot create these from this panel/);
     // The recipe is product knowledge, not a nest fact: it sits before the documents.
     expect(p.indexOf("write_to")).toBeLessThan(p.indexOf("<documents>"));
   });

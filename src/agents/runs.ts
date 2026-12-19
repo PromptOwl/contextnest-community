@@ -242,10 +242,13 @@ async function stopRun(who: RunViewer, runId: string, byName: string): Promise<A
 }
 
 /** Stop every agent working in this thread (a run is a thread's work). NotFound when none is visible to this viewer. */
-async function stopThread(who: RunViewer, threadId: string, byName: string): Promise<number> {
+async function stopThread(who: RunViewer, threadId: string): Promise<number> {
   const live = [...runs.values()].filter((r) => r.thread_id === threadId && r.nest_id === who.nestId && r.status === "running");
   // Every run is checked before any stops: a refusal never leaves the thread half stopped.
   for (const r of live) if (!(await mayStop(r, who))) throw new NotFoundError("Not found");
+  // The stopper by name wherever the stop came from: REST or MCP (po-1873).
+  const { displayNames } = await import("../channels/message-meta.js");
+  const byName = (await displayNames([who.userEmail])).get(who.userEmail.toLowerCase()) ?? who.userEmail;
   let n = 0;
   for (const r of live) {
     await stopRun(who, r.id, byName);

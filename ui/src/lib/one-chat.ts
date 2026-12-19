@@ -47,8 +47,17 @@ export function chatRows(
       .filter((c) => match(c.name))
       .sort((a, b) => Number(b.unread > 0) - Number(a.unread > 0) || a.name.localeCompare(b.name))
       .map((c): ChatRow => ({ key: `${n.nest_id}/${c.name}`, nestId: n.nest_id, nestName: n.nest_name, channel: c.name, label: c.name, unread: c.unread, kind: "channel", private: c.private === true }));
-    if (channels.length || !q) nests.push({ nestId: n.nest_id, nestName: n.nest_name, channels });
+    // po-1588: across all nests, a nest with no channel is left out; picked on its own it shows the empty state.
+    if (channels.length || (!q && scope !== "all")) nests.push({ nestId: n.nest_id, nestName: n.nest_name, channels });
   }
   direct.sort((a, b) => Number(b.unread > 0) - Number(a.unread > 0) || a.label.localeCompare(b.label));
   return { direct, nests, elsewhere };
+}
+
+
+/** The Chat nest selector's nests whose name holds the query, any case (po-1590).
+ *  The chosen nest stays listed: the selector shows its name from the list. */
+export function nestsMatching<N extends { nest_id: string; nest_name: string }>(nests: N[], query: string, chosen?: string): N[] {
+  const q = query.trim().toLowerCase();
+  return q ? nests.filter((n) => n.nest_id === chosen || n.nest_name.toLowerCase().includes(q)) : nests;
 }

@@ -5,7 +5,8 @@ const init = vi.fn();
 const identify = vi.fn();
 const reset = vi.fn();
 const get_property = vi.fn();
-vi.mock("posthog-js", () => ({ default: { init, capture, identify, reset, get_property } }));
+const register = vi.fn();
+vi.mock("posthog-js", () => ({ default: { init, capture, identify, reset, get_property, register } }));
 
 import {
   initAnalytics,
@@ -14,6 +15,7 @@ import {
   hashEmail,
   scrubEvent,
   routeShape,
+  pageviewFor,
   resetAnalyticsForTests,
 } from "./analytics";
 
@@ -23,6 +25,7 @@ beforeEach(() => {
   identify.mockClear();
   reset.mockClear();
   get_property.mockReset();
+  register.mockClear();
   resetAnalyticsForTests();
 });
 
@@ -40,6 +43,12 @@ describe("analytics", () => {
       expect.objectContaining({ api_host: "https://eu.i.posthog.com" }),
     );
     expect(capture).toHaveBeenCalledWith("$pageview", { page: "dashboard" });
+  });
+
+  it("tags every event as this app's", async () => {
+    // Installs share PromptOwl's project with its website.
+    initAnalytics("phc_test");
+    await vi.waitFor(() => expect(register).toHaveBeenCalledWith({ site: "contextnest_app" }));
   });
 
   it("captures events fired after init", async () => {
@@ -70,6 +79,8 @@ describe("analytics", () => {
       capture_performance: false,
       capture_exceptions: false,
       capture_pageview: false,
+      // PromptOwl's project runs a chat widget on its website.
+      disable_conversations: true,
       mask_all_text: true,
       mask_all_element_attributes: true,
       person_profiles: "identified_only",
@@ -148,5 +159,30 @@ describe("scrubEvent", () => {
   it("keeps plain routes and passes a dropped event through", () => {
     expect(routeShape(`${origin}/auth/reset`, origin)).toBe(`${origin}/auth/reset`);
     expect(scrubEvent(null, origin)).toBeNull();
+  });
+});
+
+describe("pageviewFor", () => {
+  it("counts every app page, nest tab, nest and document as its own view", () => {
+    // Keyed on view.page alone, the 18 app pages (all "dashboard") and every
+    // document switch went uncounted.
+    const keys = [
+      { page: "dashboard", tab: "home" },
+      { page: "dashboard", tab: "settings" },
+      { page: "nest", nestId: "n1" },
+      { page: "nest", nestId: "n1", tab: "browse" },
+      { page: "nest", nestId: "n2" },
+      { page: "document", nestId: "n1", nodeId: "a" },
+      { page: "document", nestId: "n1", nodeId: "b" },
+    ].map((v) => pageviewFor(v).key);
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(pageviewFor({ page: "dashboard", tab: "settings" }).props).toEqual({ page: "dashboard", tab: "settings" });
+  });
+
+  it("names a gate instead of the view behind it, and sends no ids", () => {
+    // The sign-in screen on a nest link used to report as that nest's view.
+    const login = pageviewFor({ page: "nest", nestId: "n1" }, "login");
+    expect(login).toEqual({ key: "login", props: { page: "login" } });
+    expect(pageviewFor({ page: "document", nestId: "n1", nodeId: "a" }).props).toEqual({ page: "document" });
   });
 });

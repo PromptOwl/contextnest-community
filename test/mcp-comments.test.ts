@@ -390,3 +390,58 @@ describe("MCP comment permissions", () => {
     expect(text.toLowerCase()).toContain("no comments on");
   });
 });
+
+describe("PO-1899: context_comment pins a new thread on a quote", () => {
+  let app: any;
+  let nestId: string;
+  let mcp: string;
+  const anchored = async () => {
+    const { data } = await jsonRequest(app, "GET", `/nests/${nestId}/nodes/nodes/pricing/annotations`);
+    return data.threads as Array<{ id: string; anchor: { quote: string; before: string; after: string; line?: number } | null }>;
+  };
+
+  beforeAll(async () => {
+    setupTestEnv();
+    app = await createTestApp("open");
+    const nest = await jsonRequest(app, "POST", "/nests", { name: "Quote Nest" });
+    nestId = nest.data.nest.id;
+    mcp = `/nests/${nestId}/mcp`;
+    await jsonRequest(app, "POST", `/nests/${nestId}/nodes`, {
+      title: "Pricing",
+      content: "# Pricing\n\nThe Team plan costs 20 dollars.\n\nEvery plan has a trial. Every plan has a trial.",
+    });
+  });
+
+  it("anchors the thread on the quote, with its context, as the web app does", async () => {
+    const text = await callTool(app, mcp, "context_comment", { id: "nodes/pricing", body: "Is this per seat?", quote: "costs 20 dollars" });
+    expect(text).toContain('pinned to "costs 20 dollars"');
+    const [t] = await anchored();
+    expect(t.anchor?.quote).toBe("costs 20 dollars");
+    expect(t.anchor?.before.endsWith("The Team plan ")).toBe(true);
+    expect(t.anchor?.after.startsWith(".")).toBe(true);
+    expect(t.anchor?.line).toBe(3);
+  });
+
+  it("refuses a quote that is not in the document, and opens no thread", async () => {
+    const before = (await anchored()).length;
+    const text = await callTool(app, mcp, "context_comment", { id: "nodes/pricing", body: "x", quote: "50 dollars" });
+    expect(text).toMatch(/quote not found/);
+    expect((await anchored()).length).toBe(before);
+  });
+
+  it("refuses a quote that occurs more than once", async () => {
+    const text = await callTool(app, mcp, "context_comment", { id: "nodes/pricing", body: "x", quote: "Every plan has a trial." });
+    expect(text).toMatch(/more than once/);
+  });
+
+  it("refuses a quote on a reply", async () => {
+    const [t] = await anchored();
+    const text = await callTool(app, mcp, "context_comment", { id: "nodes/pricing", thread: t.id, body: "x", quote: "costs 20 dollars" });
+    expect(text).toMatch(/quote pins a new thread/);
+  });
+
+  it("without a quote, the thread is document-level, as before", async () => {
+    await callTool(app, mcp, "context_comment", { id: "nodes/pricing", body: "General note." });
+    expect((await anchored()).some((t) => t.anchor === null)).toBe(true);
+  });
+});

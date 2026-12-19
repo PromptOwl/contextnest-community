@@ -117,18 +117,30 @@ export function withoutChannelsInOverview<O extends { nodes?: Array<Tagged & { t
 /** The nest graph without channel nodes, the links that touch them, and the
  *  tag counts they brought (no "#channel" node on an empty nest, walk W-2). */
 export function withoutChannelsInGraph<
-  G extends { nodes?: Tagged[]; links?: Array<{ source: unknown; target: unknown }>; totalNodes?: number; tags?: Array<{ name: string; count: number }> },
+  G extends {
+    nodes?: Tagged[];
+    links?: Array<{ source: unknown; target: unknown }>;
+    totalNodes?: number;
+    tags?: Array<{ name: string; count: number }>;
+    signals?: { orphans: Tagged[]; unstewardedTags: Array<{ name: string; count: number }> } | null;
+  },
 >(graph: G): G {
-  const removed = (graph.nodes ?? []).filter(isChannelDoc);
+  // Coverage is counted over the whole nest, so its orphans may hold a channel the drawn graph does not (po-1881).
+  const removed = [...(graph.nodes ?? []), ...(graph.signals?.orphans ?? [])].filter(isChannelDoc).filter((n, i, all) => all.findIndex((m) => m.id === n.id) === i);
   if (removed.length === 0) return graph;
   const gone = new Set(removed.map((n) => n.id));
   const end = (v: unknown) => (typeof v === "string" ? v : String((v as { id?: unknown } | null)?.id ?? ""));
-  const tags = graph.tags && lowered(Object.fromEntries(graph.tags.map((t) => [t.name, t.count])), removed.flatMap(tagsOf), sameTag);
+  const lessTags = (list: Array<{ name: string; count: number }>) => {
+    const left = lowered(Object.fromEntries(list.map((t) => [t.name, t.count])), removed.flatMap(tagsOf), sameTag)!;
+    return list.filter((t) => t.name in left).map((t) => ({ ...t, count: left[t.name] }));
+  };
+  const s = graph.signals;
   return {
     ...graph,
     nodes: (graph.nodes ?? []).filter((n) => !gone.has(n.id)),
     links: (graph.links ?? []).filter((l) => !gone.has(end(l.source)) && !gone.has(end(l.target))),
     ...(typeof graph.totalNodes === "number" ? { totalNodes: Math.max(0, graph.totalNodes - gone.size) } : {}),
-    ...(tags ? { tags: graph.tags!.filter((t) => t.name in tags).map((t) => ({ ...t, count: tags[t.name] })) } : {}),
+    ...(graph.tags ? { tags: lessTags(graph.tags) } : {}),
+    ...(s ? { signals: { ...s, orphans: s.orphans.filter((o) => !gone.has(o.id)), unstewardedTags: lessTags(s.unstewardedTags) } } : {}),
   };
 }

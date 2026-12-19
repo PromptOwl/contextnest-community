@@ -258,7 +258,7 @@ export async function runChannelTool(
     if (action === "stop") {
       if (ctx.capability === "read") return toolError(READ_ONLY_KEY_REFUSAL, "UNAUTHORIZED_ACTION");
       const { agentRuns } = await import("../agents/runs.js");
-      const stopped = await agentRuns.stopThread(caller, String(args.thread ?? ""), caller.userEmail);
+      const stopped = await agentRuns.stopThread(caller, String(args.thread ?? ""));
       return { text: stopped ? `Stopped ${stopped} agent${stopped === 1 ? "" : "s"} in thread ${args.thread}.` : "No agent was working in that thread.", data: { stopped } };
     }
     if (action === "pins") {
