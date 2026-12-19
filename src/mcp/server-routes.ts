@@ -29,7 +29,7 @@
  */
 import { Hono } from "hono";
 import { DOCUMENTS_ONLY_SQL, NOT_ARCHIVED_SQL } from "../governance/stream-service.js";
-import { mcpNoStream } from "./routes.js";
+import { mcpNoStream, readKeyToolView } from "./routes.js";
 import { credentialMayContribute } from "../governance/org-contribution.js";
 import type { Context } from "hono";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -67,6 +67,7 @@ import {
   headlessToolError,
   MCP_READ_TOOLS,
   toolShape,
+  toolError,
   type ToolResult,
 } from "./tools.js";
 import { toolAnnotations, toolTitle } from "./annotations.js";
@@ -94,7 +95,10 @@ import { logTraceEvent } from "../telemetry/trace-log.js";
 import { HOOTIE_INSTRUCTIONS_TOOL, HOOTIE_INSTRUCTIONS_TOOL_DEFINITIONS, handleHootieInstructionsTool } from "./hootie-instructions-tool.js";
 import { APPEARANCE_READ_TOOL_NAMES, APPEARANCE_TOOL_DEFINITIONS, APPEARANCE_TOOL_NAMES, handleAppearanceTool } from "./appearance-tools.js";
 import { TEMPLATE_READ_TOOL_NAMES, TEMPLATE_TOOL_DEFINITIONS, TEMPLATE_TOOL_NAMES, handleTemplateTool } from "./template-tools.js";
-import { isInitializeRequest, serverConnectInstructions } from "./connect-instructions.js";
+import { isInitializeRequest, nestConnectInstructions, peekJsonRpc, serverConnectInstructions } from "./connect-instructions.js";
+import { ASK_NEST_TOOL, ASK_NEST_TOOL_DEFINITION, askReadOnlyRefusal } from "./nest-agent-tools.js";
+import { NEST_EMAIL_TOOL, NEST_EMAIL_TOOL_DEFINITION } from "./nest-email-tool.js";
+import { effectiveHootieBrand } from "../hootie/brand.js";
 import { nestWebUrl } from "../shared/web-links.js";
 
 // Server-level tools that mutate. The top-level /mcp route carries no
@@ -390,20 +394,49 @@ const SERVER_NEST_TOOLS = [
   // po-1214 — `nest` optional: omitted, it is the caller's whole stream (one
   // merged, newest-first feed, not a per-nest fan-out).
   STREAM_TOOL,
+  // Email a nest §7.7: a nest's instructions, asking it, and your email switch.
+  "context_init",
+  ASK_NEST_TOOL,
+  NEST_EMAIL_TOOL,
 ];
 
-export function withNestArg(tool: { name: string; description: string; inputSchema: unknown }) {
+/** Where a SERVER_NEST_TOOLS entry's per-nest definition lives. */
+const PER_NEST_DEFINITIONS: Array<{ name: string; description: string; inputSchema: unknown }> = [
+  ...TOOL_DEFINITIONS,
+  ASK_NEST_TOOL_DEFINITION,
+  NEST_EMAIL_TOOL_DEFINITION,
+];
+
+/** `nest` on a nest deep link (/mcp/nests/<id>): optional, the path's nest. */
+const NEST_ARG_SCOPED = {
+  nest: {
+    type: "string",
+    description: "Target nest — id or name. Defaults to this connection's nest.",
+  },
+} as const;
+
+/**
+ * A per-nest tool as the server-level endpoint offers it: with a `nest`
+ * argument. `scoped` is the nest deep link, where `nest` defaults to the
+ * path's nest. The description is read when a list is built (a getter), so a
+ * tool whose description names the branded assistant stays current.
+ */
+export function withNestArg(tool: { name: string; description: string; inputSchema: unknown }, scoped = false) {
   const fanout = FANOUT_READ_TOOLS.has(tool.name) || tool.name === STREAM_TOOL;
   const schema = tool.inputSchema as { properties?: object; required?: string[] };
+  const nestArg = scoped ? NEST_ARG_SCOPED : fanout ? NEST_ARG_OPTIONAL : NEST_ARG;
   return {
     name: tool.name,
-    description: fanout
-      ? `${tool.description} On this server-level endpoint, omit \`nest\` to run it across ALL accessible nests (each hit names its nest).`
-      : `${tool.description} On this server-level endpoint, \`nest\` (id, name or slug) is required.`,
+    get description(): string {
+      if (scoped) return `${tool.description} On this nest's connection, \`nest\` defaults to this connection's nest.`;
+      return fanout
+        ? `${tool.description} On this server-level endpoint, omit \`nest\` to run it across ALL accessible nests (each hit names its nest).`
+        : `${tool.description} On this server-level endpoint, \`nest\` (id, name or slug) is required.`;
+    },
     inputSchema: {
       ...schema,
-      properties: { ...(fanout ? NEST_ARG_OPTIONAL : NEST_ARG), ...schema.properties },
-      required: [...(fanout ? [] : ["nest"]), ...(schema.required ?? [])],
+      properties: { ...nestArg, ...schema.properties },
+      required: [...(fanout || scoped ? [] : ["nest"]), ...(schema.required ?? [])],
     },
   };
 }
@@ -438,7 +471,7 @@ export const SERVER_TOOL_DEFINITIONS = [
   // App tiles on Home and a nest's front (PO-1613).
   ...APP_PIN_TOOL_DEFINITIONS,
   ...SERVER_NEST_TOOLS.map((name) => {
-    const tool = TOOL_DEFINITIONS.find((t) => t.name === name);
+    const tool = PER_NEST_DEFINITIONS.find((t) => t.name === name);
     if (!tool) throw new Error(`server-level tool ${name} has no per-nest definition`);
     return withNestArg(tool);
   }),
@@ -473,6 +506,7 @@ const READ_ONLY_SERVER_TOOLS = new Set([
   ...TEMPLATE_READ_TOOL_NAMES,
   "context_agent_ledger_org",
   "context_agent_rollups_org",
+  "context_init",
   "context_query",
   "context_search",
   "context_list",
@@ -533,6 +567,7 @@ export async function handleServerToolCall(
   // route through handleToolCall → runTool, whose own capability gate covers
   // them (incl. the context_create bootstrap write).
   if (capability === "read" && !MCP_READ_TOOLS.has(toolName)) {
+    if (toolName === ASK_NEST_TOOL) return toolError(askReadOnlyRefusal("key"), "UNAUTHORIZED_ACTION");
     return `This API key is read-only and cannot call "${toolName}". Read-only keys may only read, query, search, and export. Mint a read-write key for changes.`;
   }
   if (isAgentOrgTool(toolName)) {
@@ -688,7 +723,9 @@ export async function handleServerToolCall(
 
   // ─── Fan-out reads when nest is omitted ────────────────────────────────
   // For search/list/query/overview: run across ALL accessible nests and combine.
-  const nestArg = args.nest;
+  // A nest-scoped credential or a nest deep link: `nest` defaults to its nest
+  // (fan-out reads already span just that nest).
+  const nestArg = args.nest || (FANOUT_READ_TOOLS.has(toolName) ? undefined : nestScope);
   if (!nestArg && FANOUT_READ_TOOLS.has(toolName)) {
     const nests = await buildNestIndex(userId, nestScope);
     if (!nests.length) return "No nests accessible with these credentials.";
@@ -794,7 +831,7 @@ export async function handleServerToolCall(
   // ─── Single-nest operations (nest required) ────────────────────────────
   // One indistinguishable message for "doesn't exist", "out of key scope",
   // and "no read grant" — no existence oracle.
-  const inaccessible = `Nest not found or not accessible: "${nestArg}". Use nest_index to see what these credentials can read.`;
+  const inaccessible = toolError(`Nest not found or not accessible: "${nestArg}". Use nest_index to see what these credentials can read.`, "DOCUMENT_NOT_FOUND");
 
   if (!nestArg) {
     // Fan-out not supported for this tool — nest is required
@@ -835,6 +872,8 @@ function createServerMcp(
   capability: "read" | "write" = "write",
   /** Returned in the `initialize` result (connect-instructions.ts). */
   instructions?: string,
+  /** A nest deep link (/mcp/nests/<id>): `nest` defaults to it, no nest_create. */
+  scoped = false,
 ): McpServer {
   const server = new McpServer(
     { name: "contextnest-server", title: "ContextNest", version: SERVICE_VERSION },
@@ -844,19 +883,32 @@ function createServerMcp(
   const toolDefs = headless
     ? SERVER_TOOL_DEFINITIONS.filter((t) => HEADLESS_READER_SERVER_TOOLS.has(t.name))
     : SERVER_TOOL_DEFINITIONS;
-  for (const tool of toolDefs) {
+  for (const listed of toolDefs) {
     // Read-only keys see only the read tools (handleServerToolCall still
     // refuses the writes on its own).
-    if (capability === "read" && !MCP_READ_TOOLS.has(tool.name)) continue;
-    if (tool.name === STREAM_TOOL && !streamToolEnabled()) continue;
-    if (isAgentOrgTool(tool.name) && !config.FEATURE_WORKFLOW_PLANE) continue;
+    if (capability === "read" && !MCP_READ_TOOLS.has(listed.name)) continue;
+    if (listed.name === STREAM_TOOL && !streamToolEnabled()) continue;
+    if (isAgentOrgTool(listed.name) && !config.FEATURE_WORKFLOW_PLANE) continue;
+    if (listed.name === ASK_NEST_TOOL && !config.HOOTIE_ENABLED) continue;
+    if (scoped && listed.name === "nest_create") continue;
+    // A read-only key sees a dual tool's read part (routes.ts readKeyToolView).
+    const view = capability === "read" && SERVER_NEST_TOOLS.includes(listed.name) ? readKeyToolView(listed.name) : undefined;
+    const base = view
+      ? { name: listed.name, description: view.description, inputSchema: view.schema }
+      : scoped && SERVER_NEST_TOOLS.includes(listed.name)
+        ? PER_NEST_DEFINITIONS.find((t) => t.name === listed.name)
+        : undefined;
+    const tool = base ? withNestArg(base, scoped) : listed;
     const shape = toolShape(tool.name, tool.inputSchema);
-    const meta = { title: toolTitle(tool.name), description: tool.description, inputSchema: shape, annotations: toolAnnotations(tool.name) };
+    const meta = view
+      ? { title: view.annotations.title, description: tool.description, inputSchema: shape, annotations: view.annotations }
+      : { title: toolTitle(tool.name), description: tool.description, inputSchema: shape, annotations: toolAnnotations(tool.name) };
     server.registerTool(tool.name, meta, async (args: Record<string, any>) => {
       // Scope check. Present only for OAuth callers; undefined means a key or
       // a ticket, which this must not restrict.
       const granted = c.get("oauthScope");
       if (granted && !scopeAllows(granted, tool.name)) {
+        if (tool.name === ASK_NEST_TOOL) return toCallToolResult(toolError(askReadOnlyRefusal("oauth"), "UNAUTHORIZED_ACTION"));
         const needed = serverToolNeedsWrite(tool.name)
           ? "nests:write"
           : "nests:read";
@@ -889,25 +941,55 @@ function createServerMcp(
 
 export const serverMcpRoutes = new Hono<AuthEnv>();
 
-// POST /mcp — stateless, one server per request, same transport shape as the
-// per-nest endpoint. Every other method gets 405 (see mcpNoStream).
-serverMcpRoutes.post("/", async (c) => {
+/** What a nest deep link answers someone who can't open its nest (§5.9). */
+export const NEST_LINK_NO_ACCESS =
+  "You can't open this nest, or it doesn't exist. Ask the person who shared it to add you, then reconnect.";
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** One stateless MCP exchange: connect, answer, close. */
+async function serveOnce(server: McpServer, req: Request): Promise<Response> {
+  const transport = new WebStandardStreamableHTTPServerTransport({
+    sessionIdGenerator: undefined,
+    enableJsonResponse: true,
+  });
+  await server.server.connect(transport);
+  try {
+    return await transport.handleRequest(req);
+  } finally {
+    await transport.close();
+    await server.server.close();
+  }
+}
+
+/**
+ * The server-level MCP, or one nest's deep link (`scope`). On the deep link
+ * the connection is fenced to the path's nest exactly as a nest-scoped key
+ * is (nestScope), and the greeting says so.
+ */
+async function serveServerMcp(c: Context<AuthEnv>, scope: { id: string; name: string } | null): Promise<Response> {
   const userId = c.get("userId");
   const userEmail = await getUserEmail(userId);
   const headless = await isHeadlessIdentity(userId);
   const capability = c.get("keyCapability") ?? "write";
   const baseUrl = requestBaseUrl(c.req.url);
+  const nestScope = scope?.id ?? c.get("nestScope");
   // Every readable nest's standing instructions, on the initialize request
   // only (CU-wdqcq05rn0). The index is the same scoped, deduped list
   // nest_index serves, so a nest-scoped key hears about its nest alone.
   let instructions: string | undefined;
   if (await isInitializeRequest(c.req.raw)) {
     try {
-      instructions = await serverConnectInstructions(
-        await buildNestIndex(userId, c.get("nestScope")),
-        { userId, userEmail },
-        baseUrl,
-      );
+      if (scope) {
+        const name = effectiveHootieBrand().name;
+        const greeting =
+          `This connection is scoped to the nest "${scope.name}" (id ${scope.id}). Every tool acts on it; you don't need to pass nest. Start with context_init.` +
+          (config.HOOTIE_ENABLED ? ` To ask ${name}, call context_ask_nest.` : "");
+        const rules = await nestConnectInstructions(scope.id, { userId, userEmail }, { headless });
+        instructions = rules ? `${greeting}\n\n${rules}` : greeting;
+      } else {
+        instructions = await serverConnectInstructions(await buildNestIndex(userId, nestScope), { userId, userEmail }, baseUrl);
+      }
     } catch (err) {
       console.error("[mcp] server connect instructions unavailable", err);
     }
@@ -915,7 +997,7 @@ serverMcpRoutes.post("/", async (c) => {
   const server = createServerMcp(
     userId,
     userEmail,
-    c.get("nestScope"),
+    nestScope,
     baseUrl,
     c.get("apiKeyId") ?? null,
     c.get("apiKeyLabel") ?? null,
@@ -923,21 +1005,49 @@ serverMcpRoutes.post("/", async (c) => {
     headless,
     capability,
     instructions,
+    !!scope,
   );
+  return serveOnce(server, c.req.raw);
+}
 
-  const transport = new WebStandardStreamableHTTPServerTransport({
-    sessionIdGenerator: undefined,
-    enableJsonResponse: true,
-  });
-  await server.server.connect(transport);
-  try {
-    return await transport.handleRequest(c.req.raw);
-  } finally {
-    await transport.close();
-    await server.server.close();
+/**
+ * A deep link the caller can't open (missing, archived, unreadable, or a key
+ * fenced to another nest): one sentence everywhere, the same for a nest that
+ * doesn't exist, so the link is no existence oracle.
+ */
+async function serveNoAccess(c: Context<AuthEnv>): Promise<Response> {
+  const msg = await peekJsonRpc(c.req.raw);
+  if (msg?.method === "tools/list") return c.json({ jsonrpc: "2.0", id: msg.id ?? null, result: { tools: [] } });
+  if (msg?.method === "tools/call") {
+    return c.json({ jsonrpc: "2.0", id: msg.id ?? null, result: toCallToolResult(toolError(NEST_LINK_NO_ACCESS, "DOCUMENT_NOT_FOUND")) });
   }
-});
+  const server = new McpServer(
+    { name: "contextnest-server", title: "ContextNest", version: SERVICE_VERSION },
+    { capabilities: { tools: {} }, instructions: NEST_LINK_NO_ACCESS },
+  );
+  return serveOnce(server, c.req.raw);
+}
+
+// POST /mcp — stateless, one server per request, same transport shape as the
+// per-nest endpoint. Every other method gets 405 (see mcpNoStream).
+serverMcpRoutes.post("/", (c) => serveServerMcp(c, null));
 serverMcpRoutes.all("/", mcpNoStream);
+
+// POST /mcp/nests/:nestId — the nest deep link (Email a nest §5.9): the same
+// server, fenced to one nest by its path. OAuth grants stay person-wide; a
+// nest-scoped key must be scoped to this nest.
+serverMcpRoutes.post("/nests/:nestId", async (c) => {
+  const nestId = c.req.param("nestId");
+  if (!UUID_RE.test(nestId)) return c.json({ error: "Not found" }, 404);
+  const userId = c.get("userId");
+  const keyScope = c.get("nestScope");
+  const nest = (await getDb().get("SELECT id, name FROM nests WHERE id = ? AND archived_at IS NULL", [nestId])) as
+    | { id: string; name: string }
+    | undefined;
+  const open = !!nest && (!keyScope || keyScope === nest.id) && (await canRead(nest.id, userId));
+  return open ? serveServerMcp(c, nest!) : serveNoAccess(c);
+});
+serverMcpRoutes.all("/nests/:nestId", (c) => (UUID_RE.test(c.req.param("nestId")) ? mcpNoStream(c) : c.json({ error: "Not found" }, 404)));
 
 // ─── GET /index — the person nest index ──────────────────────────────────
 

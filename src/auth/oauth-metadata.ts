@@ -29,7 +29,8 @@ export const SCOPE_OFFLINE = "offline_access";
 export const CHALLENGE_SCOPE = [SCOPE_READ, SCOPE_WRITE, SCOPE_OFFLINE].join(" ");
 
 /** Where the protected resource metadata for the server-level endpoint lives. */
-export const PRM_PATH = "/.well-known/oauth-protected-resource/mcp";
+export const PRM_ROOT = "/.well-known/oauth-protected-resource";
+export const PRM_PATH = `${PRM_ROOT}/mcp`;
 /** Where the authorization server metadata lives. */
 export const ASM_PATH = "/.well-known/oauth-authorization-server";
 
@@ -72,10 +73,12 @@ function canonical(baseUrl: string): string {
  */
 export function protectedResourceMetadata(
   baseUrl: string,
+  /** The MCP path described: `/mcp`, or a nest deep link `/mcp/nests/<id>`. */
+  mcpPath = "/mcp",
 ): ProtectedResourceMetadata {
   const base = canonical(baseUrl);
   return {
-    resource: `${base}/mcp`,
+    resource: `${base}${mcpPath}`,
     authorization_servers: [base],
     // The minimal set for basic functionality, per the spec's scope
     // minimization guidance. offline_access is deliberately absent: it is not
@@ -134,12 +137,14 @@ export function authorizationServerMetadata(
  * The `resource_metadata` pointer saves the client from probing well-known
  * paths, and works even when the metadata is hosted off-origin.
  */
-export function mcpChallenge(baseUrl: string, error?: "invalid_token"): string {
+export function mcpChallenge(baseUrl: string, error?: "invalid_token", mcpPath = "/mcp"): string {
   const base = canonical(baseUrl);
-  return [
-    "Bearer",
+  // RFC 6750 §3: auth-params are comma-separated. The metadata URL is per path
+  // (RFC 9728 §3.1), so a nest deep link points at its own document.
+  const params = [
     ...(error ? [`error="${error}"`] : []),
-    `resource_metadata="${base}${PRM_PATH}"`,
+    `resource_metadata="${base}${PRM_ROOT}${mcpPath}"`,
     `scope="${CHALLENGE_SCOPE}"`,
-  ].join(" ");
+  ];
+  return `Bearer ${params.join(", ")}`;
 }

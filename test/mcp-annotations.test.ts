@@ -129,6 +129,8 @@ const DESTRUCTIVE = [
   "context_set_visibility",
   // Where the nest opens (PO-1627): set replaces the nest's choice.
   "context_opens_on",
+  // Email a nest: set replaces your own email switch for the nest.
+  "context_nest_email",
   // Accepting an outside edit replaces the document's content (PO-1629).
   "context_external_edit_decide",
   "context_nest_teams",
@@ -315,6 +317,8 @@ beforeAll(async () => {
   process.env.FEATURE_SURFACES = "true";
   process.env.EXPERIMENTAL_AGENT_STREAM = "true";
   process.env.EXPERIMENTAL_DOC_STREAM = "true";
+  // context_ask_nest is offered whenever Hootie is on (Email a nest §5.8).
+  process.env.HOOTIE_ENABLED = "true";
   env = setupTestEnv();
   app = await createTestApp("key");
   const owner = await registerUser(app, "owner@annotations.test", "Owner");
@@ -344,6 +348,7 @@ afterAll(async () => {
   delete process.env.FEATURE_SURFACES;
   delete process.env.EXPERIMENTAL_AGENT_STREAM;
   delete process.env.EXPERIMENTAL_DOC_STREAM;
+  delete process.env.HOOTIE_ENABLED;
   await env.cleanup();
 });
 

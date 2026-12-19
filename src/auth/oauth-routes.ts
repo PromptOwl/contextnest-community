@@ -64,9 +64,18 @@ const S256_CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
 /** RFC 7636 §4.1: 43–128 unreserved characters. */
 const PKCE_VERIFIER = /^[A-Za-z0-9._~-]{43,128}$/;
 
-/** This server's one resource (RFC 8707), as the metadata advertises it. */
+/** This server's MCP resource (RFC 8707), as the metadata advertises it. */
 function mcpResource(): string {
   return `${config.PUBLIC_BASE_URL.replace(/\/+$/, "")}/mcp`;
+}
+
+/** The resources a grant may name: the server-level MCP, or one nest's deep
+ *  link (Email a nest §5.9). Either way the grant is person-wide. */
+function isMcpResource(resource: string): boolean {
+  const root = mcpResource();
+  if (resource === root) return true;
+  const prefix = `${root}/nests/`;
+  return resource.startsWith(prefix) && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(resource.slice(prefix.length));
 }
 
 /** Loopback for a native client means http(s) on localhost — no custom schemes. */
@@ -188,15 +197,25 @@ function redirectUriAllowed(registered: string[], presented: string): boolean {
 }
 
 oauthRoutes.post("/register", async (c) => {
-  if (!tryConsume(`oauth-register:ip:${clientIp(c)}`, REGISTER_LIMIT))
-    return oauthError(c, 429, "slow_down", "Too many registrations. Try again later.");
   const body = await c.req.json().catch(() => null);
+  const uris: string[] =
+    body && typeof body === "object" && Array.isArray(body.redirect_uris)
+      ? body.redirect_uris.filter((u: unknown) => typeof u === "string")
+      : [];
+  // Keyed by IP and the client's redirect host (Email a nest S15): a team
+  // behind one NAT connecting from a shared email doesn't exhaust one bucket,
+  // while one client registering in a loop still does.
+  let redirectHost = "";
+  try {
+    redirectHost = uris[0] ? new URL(uris[0]).host : "";
+  } catch {
+    /* an invalid URI is refused below */
+  }
+  if (!tryConsume(`oauth-register:ip:${clientIp(c)}:${redirectHost}`, REGISTER_LIMIT))
+    return oauthError(c, 429, "slow_down", "Too many registrations. Try again later.");
   if (!body || typeof body !== "object")
     return oauthError(c, 400, "invalid_client_metadata", "Body must be JSON.");
 
-  const uris = Array.isArray(body.redirect_uris)
-    ? body.redirect_uris.filter((u: unknown) => typeof u === "string")
-    : [];
   if (uris.length === 0)
     return oauthError(
       c,
@@ -321,8 +340,8 @@ async function parseAuthz(
   // RFC 8707: this server is one resource. Anything else is a token request
   // for somewhere we are not, so refuse it rather than mint an ambiguous grant.
   const resource = q.resource ? String(q.resource).replace(/\/+$/, "") : null;
-  if (resource && resource !== mcpResource())
-    return fail("invalid_target", `resource must be ${mcpResource()}.`);
+  if (resource && !isMcpResource(resource))
+    return fail("invalid_target", `resource must be ${mcpResource()} or ${mcpResource()}/nests/<nest id>.`);
 
   const requested = String(q.scope ?? "")
     .split(/\s+/)

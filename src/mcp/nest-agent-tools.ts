@@ -1,11 +1,13 @@
 /**
  * The nest in the conversation over MCP (team chat C7, PO-1198) — the twins
  * of src/agents/routes.ts. Registered only while EXPERIMENTAL_AGENT_STREAM is
- * on (mcp/routes.ts) and re-checked here.
+ * on (mcp/routes.ts) and re-checked here, except context_ask_nest, which only
+ * needs Hootie (Email a nest §5.8).
  *
- *   context_ask_nest  ask the nest from a channel or thread, as the caller;
- *                     post: true posts the answer (and any proposal cards)
- *                     into the thread as Hootie, for the caller.
+ *   context_ask_nest  ask the nest as the caller. Offered whenever
+ *                     HOOTIE_ENABLED: without a place it is read-only; with
+ *                     a channel or thread (team chat only) post: true posts
+ *                     the answer (and any proposal cards) there, for the caller.
  *   context_agents    the agents this nest knows (list), one agent's profile
  *                     (handle), or set its description (owner/admin).
  *   context_handoff   hand a thread to a person or an agent (create), or
@@ -33,26 +35,45 @@ import { mentionsLine } from "../channels/post-message.js";
 import { messageClient } from "../channels/message-meta.js";
 import { READ_ONLY_KEY_REFUSAL } from "./channel-tools.js";
 import { toolError, type McpToolContext, type ToolResult } from "./tools.js";
+import { effectiveHootieBrand } from "../hootie/brand.js";
+
+/**
+ * context_ask_nest (Email a nest §5.8): offered whenever HOOTIE_ENABLED, with
+ * or without team chat. The description names the assistant as branded, so
+ * it is read when a tools/list is built, not when this module loads.
+ */
+export const ASK_NEST_TOOL = "context_ask_nest";
+export const ASK_NEST_TOOL_DEFINITION = {
+  name: ASK_NEST_TOOL,
+  get description(): string {
+    const name = effectiveHootieBrand().name;
+    return (
+      `Ask ${name}, this nest's assistant. It answers AS YOU, from what you can read, and cites documents. Nothing is written. ` +
+      "Optional (team chat only): `thread` or `channel` to answer inside a conversation, and `post: true` to post the answer there. " +
+      `Limited per person, shared with the ${name} panel and email. Needs a read-write credential and a model on the server.`
+    );
+  },
+  inputSchema: {
+    type: "object" as const,
+    properties: {
+      question: { type: "string", description: "What to ask (at most 4,000 characters)." },
+      thread: { type: "string", description: "Team chat only: the thread (post id) to answer in." },
+      channel: { type: "string", description: 'Team chat only: or the channel name ("ops"); with post: true the answer opens a new post there.' },
+      post: { type: "boolean", description: "Team chat only: post the answer into the thread or channel (default false)." },
+    },
+    required: ["question"],
+  },
+};
+
+/** The read-only refusals for an ask (§5.8): it spends the server's model. */
+export function askReadOnlyRefusal(kind: "key" | "oauth"): string {
+  const name = effectiveHootieBrand().name;
+  return kind === "key"
+    ? `This key is read-only. Asking ${name} uses the server's AI model, so it needs a read-write key.`
+    : `This connection is read-only. Asking ${name} needs the nests:write permission; reconnect and approve it.`;
+}
 
 export const NEST_AGENT_TOOL_DEFINITIONS = [
-  {
-    name: "context_ask_nest",
-    description:
-      "Ask the nest a question from inside a conversation — Hootie answers AS YOU, from what you can read, with the thread's messages as context and citations to documents. " +
-      "Pass `thread` (a post id from context_channel_read) or `channel` (a name). Returns the answer, the documents it cites and any writes it proposed (nothing is written). " +
-      "With post: true the answer is posted into the thread as a message from Hootie, for you, and each proposal becomes a draft in the review queue with a card in the thread, for a writer to approve with context_approve or reject with context_reject. " +
-      "Rate-limited per person; needs HOOTIE_ENABLED and a model key on the server.",
-    inputSchema: {
-      type: "object" as const,
-      properties: {
-        question: { type: "string", description: "What to ask (at most 4,000 characters)." },
-        thread: { type: "string", description: "The thread (post id) to answer in." },
-        channel: { type: "string", description: 'Or the channel name ("ops") — with post: true the answer opens a new post there.' },
-        post: { type: "boolean", description: "Post the answer and proposal cards into the thread (default false)." },
-      },
-      required: ["question"],
-    },
-  },
   {
     name: "context_agents",
     description:
@@ -103,7 +124,7 @@ export const NEST_AGENT_TOOL_DEFINITIONS = [
   },
 ];
 
-const NAMES = new Set(NEST_AGENT_TOOL_DEFINITIONS.map((t) => t.name));
+const NAMES = new Set([ASK_NEST_TOOL, ...NEST_AGENT_TOOL_DEFINITIONS.map((t) => t.name)]);
 
 export function isNestAgentTool(name: string): boolean {
   return NAMES.has(name);
@@ -120,16 +141,21 @@ function refusal(err: unknown): ToolResult {
 }
 
 export async function runNestAgentTool(toolName: string, args: Record<string, any>, ctx: McpToolContext): Promise<ToolResult> {
+  const caller = { nestId: ctx.nestId, userId: ctx.userId, userEmail: ctx.userEmail, baseUrl: ctx.baseUrl ?? "", contributor: ctx.contributorCredential === true };
+  if (toolName === ASK_NEST_TOOL) {
+    // Absent while Hootie is off, so a direct call is "Not found" (askNest).
+    if (ctx.capability === "read") return toolError(askReadOnlyRefusal("key"), "UNAUTHORIZED_ACTION");
+    try {
+      const data = await askNest({ ...caller, surface: "mcp" }, { channel: args.channel, thread: args.thread, question: args.question, post: args.post === true });
+      return { text: askText(data, { nestId: ctx.nestId, baseUrl: ctx.baseUrl }), data };
+    } catch (err) {
+      return refusal(err);
+    }
+  }
   if (!config.EXPERIMENTAL_AGENT_STREAM) {
     return toolError("Channels are an experimental feature that is not enabled on this server (EXPERIMENTAL_AGENT_STREAM).", "DOCUMENT_NOT_FOUND");
   }
-  const caller = { nestId: ctx.nestId, userId: ctx.userId, userEmail: ctx.userEmail, baseUrl: ctx.baseUrl ?? "", contributor: ctx.contributorCredential === true };
   try {
-    if (toolName === "context_ask_nest") {
-      if (ctx.capability === "read") return toolError(READ_ONLY_KEY_REFUSAL, "UNAUTHORIZED_ACTION");
-      const data = await askNest(caller, { channel: args.channel, thread: args.thread, question: args.question, post: args.post === true });
-      return { text: askText(data), data };
-    }
     if (toolName === "context_agents") {
       if (args.description !== undefined && args.handle) {
         if (ctx.capability === "read") return toolError(READ_ONLY_KEY_REFUSAL, "UNAUTHORIZED_ACTION");

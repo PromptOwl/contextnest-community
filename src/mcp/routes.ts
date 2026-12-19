@@ -36,11 +36,12 @@ import { CHAT_READ_KEY_TOOL_VIEWS, CHAT_TOOL_DEFINITIONS } from "./chat-tools.js
 import { MY_WORK_TOOL_DEFINITIONS } from "./my-work-tools.js";
 import { STREAM_TOOL_DEFINITIONS } from "./stream-tools.js";
 import { OPENS_ON_TOOL_DEFINITION } from "./opens-on-tool.js";
+import { NEST_EMAIL_READ_KEY_VIEWS, NEST_EMAIL_TOOL_DEFINITION } from "./nest-email-tool.js";
 import { NEST_STREAM_TOOL_DEFINITIONS } from "./nest-stream-tool.js";
 import { NEST_SETUP_TOOL_DEFINITION } from "./nest-setup-tool.js";
 import { MESSAGE_TOOL_DEFINITIONS } from "./message-tools.js";
 import { MEMORY_CHANNEL_TOOLS, MEMORY_TOOL_DEFINITIONS } from "./memory-tools.js";
-import { NEST_AGENT_TOOL_DEFINITIONS } from "./nest-agent-tools.js";
+import { ASK_NEST_TOOL, ASK_NEST_TOOL_DEFINITION, NEST_AGENT_TOOL_DEFINITIONS, askReadOnlyRefusal } from "./nest-agent-tools.js";
 import { HIRE_TOOL_DEFINITIONS, HIRE_READ_KEY_TOOL_VIEWS } from "./hire-tools.js";
 import { isInitializeRequest, nestConnectInstructions, peekJsonRpc } from "./connect-instructions.js";
 
@@ -96,6 +97,8 @@ export function nestToolDefinitions() {
     ...(config.TEAM_CHAT_ENABLED ? CHAT_TOOL_DEFINITIONS : []),
     // The nest in the conversation (team chat C7, PO-1198): the channels switch.
     ...(config.EXPERIMENTAL_AGENT_STREAM ? NEST_AGENT_TOOL_DEFINITIONS : []),
+    // Asking the nest (Email a nest §5.8): needs only Hootie, not team chat.
+    ...(config.HOOTIE_ENABLED ? [ASK_NEST_TOOL_DEFINITION] : []),
     // Hire agents and recommend them (PO-1201): the same switch as channels.
     ...(config.EXPERIMENTAL_AGENT_STREAM ? HIRE_TOOL_DEFINITIONS : []),
     // My Work (PO-1180): the caller's queue, mentions included. Not behind the
@@ -106,6 +109,8 @@ export function nestToolDefinitions() {
     ...STREAM_TOOL_DEFINITIONS,
     // Where the nest opens (PO-1627, One nest shape): Chat, Documents or Stream.
     OPENS_ON_TOOL_DEFINITION,
+    // A person's own switch for emails about the nest (Email a nest).
+    NEST_EMAIL_TOOL_DEFINITION,
     // The nest's Stream (PO-1629, One nest shape): read it, and decide an outside edit.
     ...NEST_STREAM_TOOL_DEFINITIONS,
     // The nest's Setup page, read in one call (PO-1635).
@@ -133,8 +138,22 @@ async function readOnlyKeyRefusal(req: Request): Promise<Response | null> {
   return Response.json({
     jsonrpc: "2.0",
     id: msg.id ?? null,
-    result: { content: [{ type: "text", text: `${READ_ONLY_KEY_REFUSAL} ("${name}" writes.)` }], isError: true },
+    result: {
+      content: [{ type: "text", text: name === ASK_NEST_TOOL ? askReadOnlyRefusal("key") : `${READ_ONLY_KEY_REFUSAL} ("${name}" writes.)` }],
+      isError: true,
+    },
   });
+}
+
+/** A dual tool as a read-only key sees it: the read part, with read-only hints. */
+const READ_KEY_VIEWS: Record<string, (typeof READ_KEY_TOOL_VIEWS)[string]> = {
+  ...READ_KEY_TOOL_VIEWS,
+  ...CHAT_READ_KEY_TOOL_VIEWS,
+  ...HIRE_READ_KEY_TOOL_VIEWS,
+  ...NEST_EMAIL_READ_KEY_VIEWS,
+};
+export function readKeyToolView(name: string): (typeof READ_KEY_TOOL_VIEWS)[string] | undefined {
+  return Object.hasOwn(READ_KEY_VIEWS, name) ? READ_KEY_VIEWS[name] : undefined;
 }
 
 function createMcpServerForNest(
@@ -179,7 +198,7 @@ function createMcpServerForNest(
     // can do with it: a narrower schema and read-only hints (AC-AX-06).
     const view =
       capability === "read"
-        ? (READ_KEY_TOOL_VIEWS[tool.name] ?? CHAT_READ_KEY_TOOL_VIEWS[tool.name] ?? HIRE_READ_KEY_TOOL_VIEWS[tool.name])
+        ? readKeyToolView(tool.name)
         : undefined;
     // `client` is validated against the engine's own schema in handleToolCall.
     const shape = toolShape(tool.name, view?.schema ?? tool.inputSchema);

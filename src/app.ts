@@ -48,6 +48,7 @@ import {
 } from "./site/routes.js";
 import { siteSettingsRoutes } from "./site/settings-routes.js";
 import { nestTeamRoutes } from "./nests/nest-team-routes.js";
+import { emailPublicRoutes, emailMeRoutes } from "./email-nest/routes.js";
 import { peopleRoutes } from "./nests/people-routes.js";
 import { teamRoutes } from "./governance/team-routes.js";
 import { listVisibleNests } from "./nests/service.js";
@@ -259,6 +260,8 @@ import { fileURLToPath } from "node:url";
 import { dirname, join, relative } from "node:path";
 import { existsSync } from "node:fs";
 import { noModelKeyReason } from "./shared/model-key-copy.js";
+import { docLink } from "./governance/title-resolver.js";
+import { requestBaseUrl } from "./shared/base-url.js";
 
 // Resolve UI static files. In built mode this file lives at dist/index.js,
 // so siblings of __dirname include dist/web3. In dev (`tsx src/index.ts`)
@@ -441,13 +444,42 @@ function hasSessionCookie(c: Context<AuthEnv>): boolean {
  * - Never while MCP_OAUTH_ENABLED is off, so the flag-off behaviour of this
  *   endpoint is byte-identical to before.
  */
+/** A nest deep link's path (`/mcp/nests/<uuid>`), the shape the route serves. */
+const NEST_MCP_PATH = /^\/mcp\/nests\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The MCP path a challenge or metadata document describes. */
+function mcpPathOf(path: string): string {
+  const p = path.replace(/\/+$/, "");
+  return NEST_MCP_PATH.test(p) ? p : "/mcp";
+}
+
+/**
+ * In front of every `/mcp/*` path (the nest deep link, §5.9): anything that
+ * isn't `/mcp/nests/<uuid>` is 404 before any auth, and a person who opens the
+ * link in a browser lands on the nest with the Connect panel open — the same
+ * rule as nestPageRedirect, ahead of the challenge.
+ */
+const nestMcpLinkGate = createMiddleware<AuthEnv>(async (c, next) => {
+  const path = c.req.path.replace(/\/+$/, "");
+  if (path === "/mcp") return next();
+  if (!NEST_MCP_PATH.test(path)) return c.json({ error: "Not found" }, 404);
+  if (c.req.method === "GET" && isCredentialFreePageLoad(c)) {
+    const nestId = path.slice("/mcp/nests/".length);
+    const link = docLink(nestId, undefined, requestBaseUrl(c.req.url));
+    return c.redirect(link ? `${link}&connect=1` : `${nestWebPath(nestId)}?connect=1`, 302);
+  }
+  return next();
+});
+
 const mcpOAuthChallenge = createMiddleware<AuthEnv>(async (c, next) => {
   if (!config.MCP_OAUTH_ENABLED || config.AUTH_MODE === "open")
     return next();
   if (!config.PUBLIC_BASE_URL) return next();
   const hasAuth = !!c.req.header("Authorization");
   if (hasAuth || hasSessionCookie(c)) return next();
-  c.header("WWW-Authenticate", mcpChallenge(config.PUBLIC_BASE_URL));
+  // A nest deep link points at its own metadata document (§5.9). The same
+  // answer for any UUID: it says nothing about which nests exist.
+  c.header("WWW-Authenticate", mcpChallenge(config.PUBLIC_BASE_URL, undefined, mcpPathOf(c.req.path)));
   return c.json(
     {
       error: "Authentication required — authorize this client to continue.",
@@ -485,7 +517,7 @@ const mcpOAuthBearer = createMiddleware<AuthEnv>(async (c, next) => {
   // or re-authorizes (MCP authorization spec; RFC 6750 §3.1).
   if (!grant) {
     if (config.PUBLIC_BASE_URL)
-      c.header("WWW-Authenticate", mcpChallenge(config.PUBLIC_BASE_URL, "invalid_token"));
+      c.header("WWW-Authenticate", mcpChallenge(config.PUBLIC_BASE_URL, "invalid_token", mcpPathOf(c.req.path)));
     return c.json(
       { error: "This connection has expired or was revoked — reconnect to continue.", code: "invalid_token" },
       401,
@@ -2622,6 +2654,9 @@ export function createApp(): Hono<AuthEnv> {
   if (!getConnector("slack")) registerConnector(createSlackConnector());
   registerSurfacesLifecycle();
   app.route("/surfaces/slack", slackPublicRoutes);
+  // Email a nest (PRD §5.5.2): the unsubscribe page. Public — the signed
+  // token in the link is the credential — so mounted before any auth.
+  app.route("/email", emailPublicRoutes);
   app.use("/surfaces/*", flexAuthMiddleware);
   app.route("/surfaces", surfacesRoutes);
   // A signed-out (or expired-session) browser GET gets a sign-in page, not 401 JSON.
@@ -3059,8 +3094,11 @@ export function createApp(): Hono<AuthEnv> {
   // token that works on one must work on the other.
   app.use("/index", mcpOAuthBearer);
   app.route("/index", nestIndexRoutes);
-  app.use("/mcp", mcpOAuthChallenge);
-  app.use("/mcp", mcpOAuthBearer);
+  // "/mcp/*" covers /mcp itself and the nest deep link /mcp/nests/<id>
+  // (Email a nest §5.9); "/mcp" alone would match only /mcp.
+  app.use("/mcp/*", nestMcpLinkGate);
+  app.use("/mcp/*", mcpOAuthChallenge);
+  app.use("/mcp/*", mcpOAuthBearer);
   app.route("/mcp", serverMcpRoutes);
 
   // Named systems (CU-wdqcq0538g). Admin-gated in the service layer
@@ -3286,7 +3324,9 @@ export function createApp(): Hono<AuthEnv> {
       parts[1] === "agent-profiles" ||
       parts[1] === "handoffs" ||
       (parts[1] === "threads" && parts.length === 4 && (parts[3] === "handoff" || parts[3] === "propose"));
-    if (isConversationRoute && !config.EXPERIMENTAL_AGENT_STREAM) {
+    // POST /ask is the exception: without a place it needs only Hootie (Email
+    // a nest §5.8), and askNest itself refuses a place while channels are off.
+    if (isConversationRoute && parts[1] !== "ask" && !config.EXPERIMENTAL_AGENT_STREAM) {
       return c.json({ error: "Not found" }, 404);
     }
     // Agent profiles are management, not chat content: a server admin keeps them.
@@ -3813,6 +3853,9 @@ export function createApp(): Hono<AuthEnv> {
     //   POST /nests/:id/agents/recommendations/:id/dismiss
     const isRecommendationDismiss =
       parts.length === 5 && parts[1] === "agents" && parts[2] === "recommendations" && parts[4] === "dismiss" && c.req.method === "POST";
+    // A person's own email switch for the nest (PRD §5.5.2): read tier, like
+    // the rest of what is theirs alone.
+    const isOwnEmailSwitch = parts.length === 3 && parts[1] === "email" && parts[2] === "me";
     // Commenting is a read-tier collaboration action: anyone who can see the
     // node may leave or resolve a comment. Don't bump these POSTs to "write"
     // (that would block read-only reviewers — the people most likely to
@@ -3971,6 +4014,7 @@ export function createApp(): Hono<AuthEnv> {
       !isMemoryAction &&
       !isConversationMemberAction &&
       !isRecommendationDismiss &&
+      !isOwnEmailSwitch &&
       !isReadQuery &&
       !isStructureCheck &&
       !isMcpTransport
@@ -4309,6 +4353,7 @@ export function createApp(): Hono<AuthEnv> {
   // Hootie chat — read-tier like /context (it IS /context plus a model call).
   nestsApp.route("/:nestId", hootieRoutes);
   nestsApp.route("/:nestId", sharingRoutes);
+  nestsApp.route("/:nestId", emailMeRoutes);
   nestsApp.route("/:nestId", headlessRoutes);
   nestsApp.route("/:nestId", brandingRoutes);
   nestsApp.route("/:nestId", instructionsRoutes);
@@ -4408,6 +4453,18 @@ export function createApp(): Hono<AuthEnv> {
         503,
       );
     return c.json(protectedResourceMetadata(config.PUBLIC_BASE_URL));
+  });
+  // A nest deep link's metadata (§5.9): the same document with the link as
+  // its resource. It never checks the nest exists, so it reveals nothing.
+  app.get("/.well-known/oauth-protected-resource/mcp/nests/:nestId", (c) => {
+    if (!NEST_MCP_PATH.test(`/mcp/nests/${c.req.param("nestId")}`)) return c.json({ error: "Not found" }, 404);
+    if (!config.MCP_OAUTH_ENABLED) return c.json({ error: "Not found" }, 404);
+    if (!config.PUBLIC_BASE_URL)
+      return c.json(
+        { error: "PUBLIC_BASE_URL must be set to serve OAuth metadata" },
+        503,
+      );
+    return c.json(protectedResourceMetadata(config.PUBLIC_BASE_URL, `/mcp/nests/${c.req.param("nestId")}`));
   });
   app.get("/.well-known/oauth-authorization-server", (c) => {
     if (!config.MCP_OAUTH_ENABLED) return c.json({ error: "Not found" }, 404);

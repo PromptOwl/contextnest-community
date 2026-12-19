@@ -56,7 +56,7 @@ async function jsonObject(c: any): Promise<Record<string, unknown>> {
 agentRoutes.post("/ask", async (c) => {
   const body = await jsonObject(c);
   try {
-    return c.json(await askNest(await caller(c), { channel: body.channel, thread: body.thread, question: body.question, post: body.post === true }));
+    return c.json(await askNest({ ...(await caller(c)), surface: "rest" }, { channel: body.channel, thread: body.thread, question: body.question, post: body.post === true }));
   } catch (err) {
     if (err instanceof NoModelKeyError) return c.json({ error: err.message, reason: err.reason }, 503);
     throw err;
