@@ -6,6 +6,10 @@
  *   URL); POST — the button, or a mail client's one-click
  *   `List-Unsubscribe=One-Click` — writes the opt-out. A bad token is a 404.
  *   Unauthenticated, so lightly rate limited per IP.
+ * - `POST /email/inbound/sns` (rollup 2, PRD §5.3.5): SES → SNS delivers
+ *   mail sent to a reply address. 404 unless EMAIL_NEST_REPLIES; the SNS
+ *   signature is the credential (sns.ts); body at most 300 KB. A verified
+ *   message is acked 200 and handled in the background (inbound.ts).
  * - `emailMeRoutes` (mounted at /nests/:nestId): `GET/PUT /email/me`
  *   `{ subscribed }`, a person's own switch for emails about the nest (the
  *   Connect modal's "Emails about this nest"; MCP `context_nest_email`).
@@ -23,6 +27,9 @@ import { connectPageUrl } from "../shared/connect-copy.js";
 import { clientIp } from "../shared/request-ip.js";
 import { emailSettingsView, updateEmailSettings } from "../notify/email-settings.js";
 import { getSessionIdFromRequest } from "../auth/sessions.js";
+import { track } from "../surfaces/services/work.js";
+import { confirmSubscription, verifySns } from "./sns.js";
+import { handleInbound, INBOUND_MAX_BYTES } from "./inbound.js";
 
 export const BAD_LINK = "This link isn't valid. Change nest emails from the Connect panel in the nest.";
 
@@ -74,6 +81,31 @@ emailPublicRoutes.use("/unsubscribe/*", async (c, next) => {
     return c.html(page("Try again later", `<p style="font-size:15px;line-height:1.6;">${escapeHtml(UNSUBSCRIBE_SLOW_DOWN)}</p>`), 429);
   }
   await next();
+});
+
+emailPublicRoutes.post("/inbound/sns", async (c) => {
+  if (!config.EMAIL_NEST_REPLIES) return c.json({ error: "Not found" }, 404);
+  const declared = Number(c.req.header("content-length") ?? 0);
+  if (declared > INBOUND_MAX_BYTES) return c.json({ error: "Too large" }, 413);
+  const raw = await c.req.arrayBuffer();
+  if (raw.byteLength > INBOUND_MAX_BYTES) return c.json({ error: "Too large" }, 413);
+  let body: unknown;
+  try {
+    body = JSON.parse(Buffer.from(raw).toString("utf8"));
+  } catch {
+    return c.json({ error: "Forbidden" }, 403);
+  }
+  // a. A genuine SNS message for our topic, signed and fresh; otherwise nothing is stored.
+  const msg = await verifySns(body);
+  if (!msg) return c.json({ error: "Forbidden" }, 403);
+  // b. Our subscription: confirm it once.
+  if (msg.Type === "SubscriptionConfirmation") {
+    await confirmSubscription(msg);
+    return c.json({ ok: true });
+  }
+  // c. Ack, then steps d–q in the background.
+  track(handleInbound(msg.Message), "inbound email");
+  return c.json({ ok: true });
 });
 
 const BUTTON = "width:100%;padding:11px 18px;font-size:14px;font-weight:500;border-radius:6px;cursor:pointer;";
