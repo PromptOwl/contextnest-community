@@ -182,8 +182,8 @@ emailPublicRoutes.post("/unsubscribe/:token", async (c) => {
     return c.html(
       page(
         "Emails stopped",
-        `<p style="margin:0 0 8px;font-size:13px;color:#15803d;">&#10003; Done</p>
-<h1 style="font-size:20px;line-height:1.35;margin:0 0 12px;">${escapeHtml(ACCOUNT_DONE)}</h1>
+        // The §7.4 sentence already starts "Done.", so no "✓ Done" eyebrow above it.
+        `<h1 style="font-size:20px;line-height:1.35;margin:0 0 12px;"><span style="color:#15803d;">&#10003;</span> ${escapeHtml(ACCOUNT_DONE)}</h1>
 ${nextLinks(target.nestId, true)}`,
       ),
     );

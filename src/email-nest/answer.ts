@@ -80,16 +80,31 @@ export interface AnswerInput {
 const P = (s: string) => `<p style="margin:0 0 14px;font-size:14px;line-height:1.6;color:#111827;white-space:pre-wrap;">${s}</p>`;
 const link = (url: string, label: string) => `<a href="${escapeHtml(url)}" style="color:#1e3a8a;">${escapeHtml(label)}</a>`;
 
+const RULE = `<div style="border-top:1px solid #f0f0f0;margin:16px 0;"></div>`;
+const code = (s: string) => `<code style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;">${s}</code>`;
+
+/** The card every reply sits in (s3 mock-ups 22 and 28–37): the product header over a rule, the body, the footer. */
 function frame(body: string, footer: string): string {
   return `<div style="margin:0;padding:24px;background:#f6f8fa;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#111827;">
-<div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #e5e7eb;border-radius:12px;padding:24px 28px;">
+<div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #e5e7eb;border-radius:12px;">
+<div style="padding:18px 28px 14px;border-bottom:1px solid #f0f0f0;font-size:13px;font-weight:600;color:#6b7280;">ContextNest</div>
+<div style="padding:22px 28px 24px;">
 ${body}
-<div style="margin-top:18px;padding-top:12px;border-top:1px solid #f0f0f0;font-size:12px;line-height:1.6;color:#6b7280;">${footer}</div>
-</div></div>`;
+<div style="margin-top:18px;font-size:12px;line-height:1.6;color:#6b7280;">${footer}</div>
+</div></div></div>`;
+}
+
+/**
+ * Hootie cites as `[[Title]]` or `[[Title|label]]` (the house style in the
+ * nest). In an email that markup is noise: it becomes its label. The cited
+ * documents are linked once, under Sources (EX-30, EX-80).
+ */
+export function plainCitations(text: string): string {
+  return text.replace(/\[\[([^[\]\n|]{1,200})(?:\|([^[\]\n]{1,200}))?\]\]/g, (_m, target: string, label?: string) => (label ?? target).trim());
 }
 
 export function renderAnswer(a: AnswerInput): { text: string; html: string } {
-  const answer = inertEmailText(a.answer, QUESTION_MAX);
+  const answer = inertEmailText(plainCitations(a.answer), QUESTION_MAX);
   const name = inertLine(a.assistant);
   const t: string[] = [];
   if (a.othersAddressed) t.push("I answered only you.", "");
@@ -114,10 +129,12 @@ export function renderAnswer(a: AnswerInput): { text: string; html: string } {
       a.cut ? P("(Your email was cut to 4,000 characters.)") : "",
       P(`<span style="color:#6b7280;">Written by ${e(name)} from the nest's documents. Check the sources.</span>`),
       a.sources.length
-        ? `<div style="font-size:13px;font-weight:700;margin:0 0 6px;">Sources</div>${a.sources.map((s) => `<div style="margin:0 0 6px;font-size:14px;">${link(s.url, inertLine(s.title))}</div>`).join("")}`
+        ? `<div style="font-size:13px;font-weight:700;margin:4px 0 8px;">Sources</div>${a.sources
+            .map((s, i) => `<div style="padding:8px 0;font-size:14px;${i ? "border-top:1px solid #f0f0f0;" : ""}">${link(s.url, inertLine(s.title))}</div>`)
+            .join("")}`
         : "",
-      P(`${e(name)} can't change anything by email. To make changes, ${link(a.openUrl, "open the nest")}.`),
-      P("Reply to ask more. Your agent can ask the same way with context_ask_nest."),
+      RULE,
+      `<p style="margin:0;font-size:13px;line-height:1.6;color:#111827;">${e(name)} can't change anything by email. To make changes, ${link(a.openUrl, "open the nest")}.<br>Reply to ask more. Your agent can ask the same way with ${code("context_ask_nest")}.</p>`,
     ].join("\n"),
     `${e(REPLY_MARKER)}<br>${link(a.unsubscribeUrl, "Stop emails about this nest")}`,
   );

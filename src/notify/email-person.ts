@@ -153,15 +153,18 @@ export function renderDigest(d: DigestInput): { subject: string; text: string; h
       const grp = s.groups[g];
       if (!grp || grp.count === 0) continue;
       text.push(`${GROUP_LABEL[g]} (${grp.count})`);
-      const accent = g === "waiting" ? "border-left:3px solid #f97316;padding-left:10px;" : "";
-      card.push(`<div style="margin:0 0 12px;${accent}"><div style="font-size:12px;font-weight:600;color:#6b7280;text-transform:none;">${escapeHtml(GROUP_LABEL[g])} (${grp.count})</div>`);
+      const waiting = g === "waiting";
+      const accent = waiting ? "border-left:3px solid #1e3a8a;padding-left:12px;" : "";
+      card.push(
+        `<div style="margin:0 0 14px;${accent}"><div style="font-size:12px;font-weight:600;color:${waiting ? "#1e3a8a" : "#6b7280"};">${escapeHtml(GROUP_LABEL[g])} <span style="font-weight:400;color:#9ca3af;">(${grp.count})</span></div>`,
+      );
       if (!s.countsOnly) {
         const lines = grp.lines.slice(0, d.perKind);
         for (const l of lines) {
           text.push(`- ${l.text}`);
           if (l.url) text.push(`  ${l.url}`);
           card.push(
-            `<div style="font-size:14px;line-height:1.5;margin:4px 0;">${l.url ? `<a href="${escapeHtml(l.url)}" style="color:#1e3a8a;">${escapeHtml(l.text)}</a>` : escapeHtml(l.text)}</div>`,
+            `<div style="font-size:14px;line-height:1.5;margin:4px 0;">${l.url ? `<a href="${escapeHtml(l.url)}" style="color:#111827;">${escapeHtml(l.text)}</a>` : escapeHtml(l.text)}</div>`,
           );
         }
         const more = grp.lines.length - lines.length;
@@ -179,11 +182,11 @@ export function renderDigest(d: DigestInput): { subject: string; text: string; h
     if (s.askAddress && s.name) {
       text.push(`Ask ${s.name} by email:`, `  mailto:${s.askAddress}`);
       card.push(
-        `<div style="font-size:13px;margin-top:8px;"><a href="mailto:${escapeHtml(s.askAddress)}" style="color:#1e3a8a;">Ask ${escapeHtml(s.name)} by email</a></div>`,
+        `<div style="font-size:13px;margin-top:12px;padding-top:12px;border-top:1px solid #f0f0f0;"><a href="mailto:${escapeHtml(s.askAddress)}" style="color:#1e3a8a;">Ask ${escapeHtml(s.name)} by email</a></div>`,
       );
     }
     text.push("");
-    cards.push(`<div style="border:1px solid #e5e7eb;border-radius:10px;padding:16px;margin:0 0 16px;">${card.join("")}</div>`);
+    cards.push(`<div style="border:1px solid #e5e7eb;border-radius:10px;padding:18px 20px;margin:0 0 16px;">${card.join("")}</div>`);
   }
   if (hidden > 0) text.push(`And ${hidden} more ${hidden === 1 ? "nest" : "nests"} in My Work:`, `  ${f.myWorkUrl}`, "");
   text.push("Everything is also in My Work:", `  ${f.myWorkUrl}`, "");
@@ -191,10 +194,10 @@ export function renderDigest(d: DigestInput): { subject: string; text: string; h
   const [hello, ...rest] = d.greeting.split(". ");
   const html = frameHtml(
     `<h1 style="margin:0 0 4px;font-size:22px;">${escapeHtml(hello.replace(/\.$/, ""))}</h1>
-<p style="margin:0 0 20px;color:#6b7280;font-size:14px;">${escapeHtml(rest.join(". "))}</p>
+<p style="margin:0 0 20px;color:#374151;font-size:15px;">${escapeHtml(rest.join(". "))}</p>
 ${cards.join("\n")}
 ${hidden > 0 ? `<p style="font-size:14px;">And ${hidden} more ${hidden === 1 ? "nest" : "nests"} in My Work.</p>` : ""}
-<p style="margin:20px 0;"><a href="${escapeHtml(f.myWorkUrl)}" style="display:inline-block;padding:10px 16px;background:#111827;color:#fff;border-radius:6px;text-decoration:none;font-size:14px;">Open My Work</a></p>`,
+<p style="margin:20px 0;"><a href="${escapeHtml(f.myWorkUrl)}" style="display:inline-block;padding:11px 18px;background:#1e3a8a;color:#fff;border-radius:6px;text-decoration:none;font-size:14px;font-weight:600;">Open My Work</a></p>`,
     f,
     FOOTER_TEXT[d.footer],
   );
@@ -228,19 +231,29 @@ export function renderNow(n: NowInput): { subject: string; text: string; html: s
   return { subject, text: text.join("\n"), html };
 }
 
+/** "You get one digest each weekday morning. Change how often:" → the sentence, then "Change how often" as the settings link. */
+function howOftenHtml(howOften: string, settingsUrl: string): string {
+  const at = howOften.indexOf("Change how often");
+  const lead = at > 0 ? `${escapeHtml(howOften.slice(0, at).trim())} ` : "";
+  const label = (at >= 0 ? howOften.slice(at) : "Email settings").replace(/:\s*$/, "");
+  return `${lead}<a href="${escapeHtml(settingsUrl)}" style="color:#6b7280;">${escapeHtml(label)}</a>`;
+}
+
+/** The card both gated emails sit in (s6 mock-ups 01–04): product header over a rule, body, a rule, the reply block and footer. */
 function frameHtml(body: string, f: Frame, howOften: string): string {
   const reply = f.reply
-    ? `<p style="margin:16px 0 4px;color:#9ca3af;font-size:12px;">${escapeHtml(MARKER)}</p>
-<p style="margin:0 0 12px;font-size:13px;color:#374151;">Reply to this email to ask ${escapeHtml(f.reply.assistant)} about ${escapeHtml(f.reply.nestName)}. It answers from what you can read and can't change anything.</p>`
+    ? `<p style="margin:0 0 8px;color:#9ca3af;font-size:12px;">${escapeHtml(MARKER)}</p>
+<p style="margin:0 0 12px;font-size:14px;line-height:1.6;color:#111827;">Reply to this email to ask ${escapeHtml(f.reply.assistant)} about ${escapeHtml(f.reply.nestName)}. It answers from what you can read and can't change anything.</p>`
     : "";
   return `<!doctype html><html><body style="margin:0;padding:24px 12px;background:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#111827;">
-<div style="max-width:560px;margin:0 auto;background:#fff;border:1px solid #e5e7eb;border-radius:12px;padding:28px;">
-<div style="font-size:13px;font-weight:700;color:#6b7280;margin-bottom:16px;">ContextNest</div>
+<div style="max-width:560px;margin:0 auto;background:#fff;border:1px solid #e5e7eb;border-radius:12px;">
+<div style="padding:18px 32px 14px;border-bottom:1px solid #f0f0f0;font-size:13px;font-weight:600;color:#6b7280;">ContextNest</div>
+<div style="padding:28px 32px;">
 ${body}
+<div style="border-top:1px solid #e5e7eb;margin:20px 0 16px;"></div>
 ${reply}
-<p style="margin:12px 0 0;font-size:12px;color:#6b7280;">${escapeHtml(howOften)} <a href="${escapeHtml(f.settingsUrl)}" style="color:#6b7280;">Email settings</a>${
-    f.unsubscribeUrl ? ` · <a href="${escapeHtml(f.unsubscribeUrl)}" style="color:#6b7280;">Stop these emails</a>` : ""
-  }</p>
-<p style="margin:8px 0 0;font-size:12px;color:#9ca3af;">ContextNest</p>
-</div></body></html>`;
+<p style="margin:0;font-size:12px;line-height:1.6;color:#6b7280;">${howOftenHtml(howOften, f.settingsUrl)}${
+    f.unsubscribeUrl ? `<br><a href="${escapeHtml(f.unsubscribeUrl)}" style="color:#6b7280;">Stop these emails</a>` : ""
+  }<br>ContextNest</p>
+</div></div></body></html>`;
 }
