@@ -64,72 +64,76 @@ const waitForSend = () =>
 
 describe("email connector", () => {
   it("sends on a governance event with hardened transport + message options", async () => {
-    await jsonRequest(
-      app,
-      "POST",
-      `/nests/${nestId}/collaborators`,
-      { email: "bob@acme.com", permission: "write" },
-      alice.apiKey,
-    );
-    await waitForSend();
-    // An invite emails the INVITEE directly, not the shared NOTIFY_EMAIL_TO
-    // team inbox (the team-channel email is suppressed for invite events).
-    await settle();
-    const recipients = sendMail.mock.calls.map((c) => (c[0] as any).to);
-    expect(recipients).toContain("bob@acme.com");
-    expect(recipients).not.toContain("team@test.local");
+    // The welcome email's links come only from PUBLIC_BASE_URL (Email a nest
+    // security fix SF-1: never the request's Host), so this test sets it.
+    process.env.PUBLIC_BASE_URL = "http://localhost";
+    try {
+      await jsonRequest(
+        app,
+        "POST",
+        `/nests/${nestId}/collaborators`,
+        { email: "bob@acme.com", permission: "write" },
+        alice.apiKey,
+      );
+      await waitForSend();
+      // An invite emails the INVITEE directly, not the shared NOTIFY_EMAIL_TO
+      // team inbox (the team-channel email is suppressed for invite events).
+      await settle();
+      const recipients = sendMail.mock.calls.map((c) => (c[0] as any).to);
+      expect(recipients).toContain("bob@acme.com");
+      expect(recipients).not.toContain("team@test.local");
 
-    // Transport built from the SMTP URL with file/URL access disabled.
-    expect(createTransport).toHaveBeenCalled();
-    const [urlArg, optsArg] = createTransport.mock.calls[0] as [string, any];
-    expect(urlArg).toContain("smtps://user:pass@smtp.test:465");
-    // Timeouts MUST ride on the URL query string — nodemailer ignores socket
-    // timeouts passed in the options arg when the transport is a URL string.
-    // Asserting them on the URL is what catches a regression back to the
-    // (silently-ignored) options-arg placement.
-    expect(urlArg).toContain("connectionTimeout=5000");
-    expect(urlArg).toContain("greetingTimeout=5000");
-    expect(urlArg).toContain("socketTimeout=10000");
-    expect(optsArg).toEqual(
-      expect.objectContaining({
-        disableFileAccess: true,
-        disableUrlAccess: true,
-      }),
-    );
+      // Transport built from the SMTP URL with file/URL access disabled.
+      expect(createTransport).toHaveBeenCalled();
+      const [urlArg, optsArg] = createTransport.mock.calls[0] as [string, any];
+      expect(urlArg).toContain("smtps://user:pass@smtp.test:465");
+      // Timeouts MUST ride on the URL query string — nodemailer ignores socket
+      // timeouts passed in the options arg when the transport is a URL string.
+      // Asserting them on the URL is what catches a regression back to the
+      // (silently-ignored) options-arg placement.
+      expect(urlArg).toContain("connectionTimeout=5000");
+      expect(urlArg).toContain("greetingTimeout=5000");
+      expect(urlArg).toContain("socketTimeout=10000");
+      expect(optsArg).toEqual(
+        expect.objectContaining({
+          disableFileAccess: true,
+          disableUrlAccess: true,
+        }),
+      );
 
-    // Inspect the invitee's direct email — addressed to them in the second
-    // person ("You've been given Editor access …"), not the third.
-    const toBob = sendMail.mock.calls.map((c) => c[0] as any).filter((m) => m.to === "bob@acme.com");
-    const msg = toBob.find((m) => m.subject.includes("Mail Nest"))!;
+      // Inspect the invitee's direct email — addressed to them in the second
+      // person ("You've been given Editor access …"), not the third.
+      const toBob = sendMail.mock.calls.map((c) => c[0] as any).filter((m) => m.to === "bob@acme.com");
+      const msg = toBob.find((m) => m.subject.includes("Mail Nest"))!;
 
-    // Bob is brand new, so he also gets the sign-in email — and its temporary
-    // password actually logs him in.
-    const signIn = toBob.find((m) => m.subject === "You've been invited to ContextNest")!;
-    const temp = /Temporary password: (\w+)/.exec(signIn.text)![1];
-    const login = await jsonRequest(app, "POST", "/auth/login", { email: "bob@acme.com", password: temp });
-    expect(login.status).toBe(200);
-    // Bob is new to ContextNest, so the share email is the welcome email
-    // (Email a nest §5.1): From "ContextNest" at NOTIFY_EMAIL_FROM.
-    expect(msg.from).toEqual({ name: "ContextNest", address: "nest@test.local" });
-    expect(msg.subject).toContain("Mail Nest");
-    expect(msg.text).toContain("Editor (read and edit)");
-    // Multipart: a branded HTML part is sent alongside the plain-text fallback,
-    // and the raw shortcode markers don't leak. (The welcome email has no
-    // *bold* markup to render; the governance-email bold check lives in the
-    // nest-name test below and in email-template tests.)
-    expect(msg.html).toContain("ContextNest");
-    expect(msg.html).not.toContain(":key:");
-    expect(msg.text).not.toContain("*");
-    // The document/nest link is derived from the request origin — no
-    // PUBLIC_BASE_URL configured in this test, yet a link is still built.
-    expect(process.env.PUBLIC_BASE_URL).toBeUndefined();
-    expect(msg.html).toContain("http://localhost/?nest=");
-    // Bob has never signed in → the link prefills and guides the login page.
-    expect(msg.html).toContain("invite=bob%40acme.com");
-    expect(msg.html).toContain(">Open the nest<");
-    expect(msg.disableFileAccess).toBe(true);
-    expect(msg.disableUrlAccess).toBe(true);
-    expect(msg.raw).toBeUndefined();
+      // Bob is brand new, so he also gets the sign-in email — and its temporary
+      // password actually logs him in.
+      const signIn = toBob.find((m) => m.subject === "You've been invited to ContextNest")!;
+      const temp = /Temporary password: (\w+)/.exec(signIn.text)![1];
+      const login = await jsonRequest(app, "POST", "/auth/login", { email: "bob@acme.com", password: temp });
+      expect(login.status).toBe(200);
+      // Bob is new to ContextNest, so the share email is the welcome email
+      // (Email a nest §5.1): From "ContextNest" at NOTIFY_EMAIL_FROM.
+      expect(msg.from).toEqual({ name: "ContextNest", address: "nest@test.local" });
+      expect(msg.subject).toContain("Mail Nest");
+      expect(msg.text).toContain("Editor (read and edit)");
+      // Multipart: a branded HTML part is sent alongside the plain-text fallback,
+      // and the raw shortcode markers don't leak. (The welcome email has no
+      // *bold* markup to render; that check lives in test/email-render.test.ts.)
+      expect(msg.html).toContain("ContextNest");
+      expect(msg.html).not.toContain(":key:");
+      expect(msg.text).not.toContain("*");
+      // The nest link is built on PUBLIC_BASE_URL.
+      expect(msg.html).toContain("http://localhost/?nest=");
+      // Bob has never signed in → the link prefills and guides the login page.
+      expect(msg.html).toContain("invite=bob%40acme.com");
+      expect(msg.html).toContain(">Open the nest<");
+      expect(msg.disableFileAccess).toBe(true);
+      expect(msg.disableUrlAccess).toBe(true);
+      expect(msg.raw).toBeUndefined();
+    } finally {
+      delete process.env.PUBLIC_BASE_URL;
+    }
   });
 
   it("a throwing SMTP transport never breaks the action", async () => {

@@ -392,6 +392,12 @@ const isRendered = (c: EmailEventDetails | RenderedNestEmail): c is RenderedNest
 /** CR/LF never reaches a header value. */
 const headerSafe = (v: string) => v.replace(/[\r\n]+/g, " ").trim();
 
+/** The bare address in NOTIFY_EMAIL_FROM, which may be written "Name <addr>". */
+export function fromAddress(from: string): string {
+  const m = /<([^<>\s]+)>\s*$/.exec(from);
+  return (m ? m[1] : from).trim();
+}
+
 export async function sendEmailToRecipient(
   rawTo: string | string[],
   content: EmailEventDetails | RenderedNestEmail,
@@ -459,7 +465,7 @@ export async function sendEmailToRecipient(
     const { subject, text, html } = nestEmail ?? renderEmail(details);
     rendered = { subject, text };
     const info = await sendMailWithRetry(transporter, {
-      from: nestEmail ? { name: headerSafe(nestEmail.fromName), address: from } : from,
+      from: nestEmail ? { name: headerSafe(nestEmail.fromName), address: fromAddress(from) } : from,
       ...recipientEnvelope(to, from),
       subject: headerSafe(subject),
       text,

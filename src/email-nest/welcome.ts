@@ -3,11 +3,13 @@
  * "ASK THE NEST BY EMAIL" paragraph and no marker line. Pure: every value
  * comes in already read and access-checked (src/email-nest/share.ts), and the
  * untrusted parts (the note, the sharer's name, the summary) already made
- * inert. The text and HTML parts carry the same summary, links, connect
+ * inert. Owner-written text (nest name, team name, document titles) is made
+ * inert here, in the body; the subject keeps the plain one-line name. The text and HTML parts carry the same summary, links, connect
  * lines and unsubscribe URL (EX-21). 560 px, table layout, inline styles,
  * like the other emails (src/notify/email-render.ts).
  */
 import { escapeHtml } from "../notify/email-render.js";
+import { inertLine } from "../hootie/inert.js";
 import { connectLines, connectParts, type ConnectOptions } from "../shared/connect-copy.js";
 
 export interface WelcomeInput {
@@ -57,12 +59,12 @@ export function welcomeSubject(sharerName: string, nestName: string): string {
 }
 
 export function renderWelcome(w: WelcomeInput): { subject: string; text: string; html: string } {
-  const nest = one(w.nestName);
+  const nest = inertLine(w.nestName);
   const sharer = one(w.sharerName);
   const role = ROLE_LINE[w.permission] ?? ROLE_LINE.read;
-  const team = w.viaTeam ? one(w.viaTeam) : null;
+  const team = w.viaTeam ? inertLine(w.viaTeam) : null;
   const name = one(w.assistantName);
-  const subject = welcomeSubject(sharer, nest);
+  const subject = welcomeSubject(sharer, one(w.nestName));
   const openLabel =
     w.openVariant === "earlier"
       ? "Open the nest (sign in with the details from your earlier sign-in email, or reset your password):"
@@ -82,7 +84,7 @@ export function renderWelcome(w: WelcomeInput): { subject: string; text: string;
     t.push(summaryHead, w.summary, "");
     if (w.startLinks.length) {
       t.push("START HERE");
-      for (const l of w.startLinks) t.push(`- ${one(l.title)}`, `  ${l.url}`);
+      for (const l of w.startLinks) t.push(`- ${inertLine(l.title)}`, `  ${l.url}`);
       t.push("");
     }
   }
@@ -124,7 +126,7 @@ export function renderWelcome(w: WelcomeInput): { subject: string; text: string;
     ${w.summary !== null ? section(`${label(`${e(name)}'s summary <span style="font-weight:400;text-transform:none;letter-spacing:0;">AI, from documents you can read</span>`)}<p style="margin:0;">${e(w.summary)}</p>`) : ""}
     ${
       w.summary !== null && w.startLinks.length
-        ? section(`${label("Start here")}<ul style="margin:0;padding-left:18px;">${w.startLinks.map((l) => `<li style="margin:0 0 4px;">${link(l.url, one(l.title))}<br><span style="font-size:12px;color:#6b7280;word-break:break-all;">${e(l.url)}</span></li>`).join("")}</ul>`)
+        ? section(`${label("Start here")}<ul style="margin:0;padding-left:18px;">${w.startLinks.map((l) => `<li style="margin:0 0 4px;">${link(l.url, inertLine(l.title))}<br><span style="font-size:12px;color:#6b7280;word-break:break-all;">${e(l.url)}</span></li>`).join("")}</ul>`)
         : ""
     }
     <tr><td style="padding:22px 28px 0;">

@@ -17,7 +17,7 @@
 import { randomUUID } from "node:crypto";
 import { getDb } from "../db/client.js";
 import { config } from "../config.js";
-import { isEmailConfigured, sendEmailToRecipient } from "../notify/email.js";
+import { isEmailConfigured, sendEmailToRecipient, fromAddress } from "../notify/email.js";
 import { docLink } from "../governance/title-resolver.js";
 import { canOpenNode } from "../governance/mention-notify.js";
 import { isNestMember } from "../channels/channel-service.js";
@@ -152,20 +152,35 @@ export async function sendShareEmail(nestId: string, userId: string, opts: Share
     return "short";
   }
 
-  // The sharer's daily cap, counted in the log (each team member counts as one).
   const sharerId = opts.by ?? nest.user_id;
+  const logId = randomUUID();
+  const log = (verdict: string, reason: string | null = null) =>
+    db.run(
+      "INSERT INTO nest_email_log (id, kind, nest_id, user_id, sharer_id, verdict, reason, created_at) VALUES (?, 'welcome', ?, ?, ?, ?, ?, ?)",
+      [logId, nestId, userId, sharerId, verdict, reason, new Date().toISOString()],
+    );
+  // Every link in the welcome email comes from PUBLIC_BASE_URL, never the
+  // request's Host (a forged Host would put the attacker's sign-in page in
+  // our email). Unset → no welcome email.
+  const welcomeBase = config.PUBLIC_BASE_URL || "";
+  if (!welcomeBase) {
+    await log("skipped", "no_base_url");
+    return "off";
+  }
+  // The sharer's daily cap, atomically: write this send first, then count
+  // the day with it included (each team member counts as one). Over the cap
+  // → this row becomes daily_limit. Racers at the edge may both be refused,
+  // never both sent.
+  await log("queued");
   const sent = (await db.get(
-    "SELECT COUNT(*) AS n FROM nest_email_log WHERE kind = 'welcome' AND sharer_id = ? AND created_at >= ? AND verdict <> 'daily_limit'",
+    "SELECT COUNT(*) AS n FROM nest_email_log WHERE kind = 'welcome' AND sharer_id = ? AND created_at >= ? AND verdict NOT IN ('daily_limit', 'skipped')",
     [sharerId, utcDayStart()],
   )) as { n?: number } | undefined;
-  const capped = Number(sent?.n ?? 0) >= config.WELCOME_EMAILS_PER_SHARER_DAY;
-  const logId = randomUUID();
-  await db.run(
-    "INSERT INTO nest_email_log (id, kind, nest_id, user_id, sharer_id, verdict, created_at) VALUES (?, 'welcome', ?, ?, ?, ?, ?)",
-    [logId, nestId, userId, sharerId, capped ? "daily_limit" : "queued", new Date().toISOString()],
-  );
-  if (capped) return "not_sent_daily_limit";
-  track(deliverWelcome(logId, nestId, recipient, sharer, base, opts), "welcome email");
+  if (Number(sent?.n ?? 0) > config.WELCOME_EMAILS_PER_SHARER_DAY) {
+    await setVerdict(logId, "daily_limit", null);
+    return "not_sent_daily_limit";
+  }
+  track(deliverWelcome(logId, nestId, recipient, sharer, welcomeBase, opts), "welcome email");
   return "welcome";
 }
 
@@ -224,7 +239,7 @@ async function deliverWelcome(logId: string, nestId: string, recipient: Person, 
     assistantName: brand.name,
     unsubscribeUrl,
   });
-  const domain = ((config.NOTIFY_EMAIL_FROM ?? "").split("@")[1] || new URL(base).host).replace(/[^\w.-]/g, "");
+  const domain = (fromAddress(config.NOTIFY_EMAIL_FROM ?? "").split("@")[1] || new URL(base).host).replace(/[^\w.-]/g, "");
   const messageId = `<nest-${randomUUID()}@${domain}>`;
   const outcome = await sendEmailToRecipient(
     recipient.email,

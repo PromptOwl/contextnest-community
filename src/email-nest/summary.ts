@@ -23,9 +23,8 @@ import { readableAlwaysInclude } from "../governance/always-include-service.js";
 import { canOpenNode } from "../governance/mention-notify.js";
 import { isChannelId } from "../channels/channel-node.js";
 import { isConversationId } from "../chat/containers.js";
-import { inertEmailText, BARE_DOMAIN } from "../hootie/inert.js";
-import { recordAsk } from "../agents/ask-caps.js";
-import { utcDayStart } from "./schema-ddl.js";
+import { inertEmailText, BARE_DOMAIN, inertLine } from "../hootie/inert.js";
+import { dropAsk, finishAsk, reserveSummaryRound } from "../agents/ask-caps.js";
 
 export interface Candidate {
   id: string;
@@ -77,10 +76,14 @@ export async function audienceCandidates(
   return { candidates: open.slice(0, MAX_CANDIDATES), total: open.length };
 }
 
-/** The cache key: one audience is one set of (document, version) under one name and description. */
-export function audienceKey(name: string, description: string, candidates: Candidate[]): string {
+/**
+ * The cache key: one audience is one set of (document, version) under one
+ * name and description, and one readable count N (the fallback states N, so
+ * two audiences with the same top documents but different N never share).
+ */
+export function audienceKey(name: string, description: string, candidates: Candidate[], total: number): string {
   const pairs = candidates.map((c) => `${c.id}@${c.version}`).sort();
-  return createHash("sha256").update(JSON.stringify([name, description, pairs])).digest("hex");
+  return createHash("sha256").update(JSON.stringify([name, description, pairs, total])).digest("hex");
 }
 
 const FORBIDDEN = ["password", "verify your", "login", "sign in", "wire", "gift card", "urgent"];
@@ -102,17 +105,19 @@ const listTitles = (titles: string[]) =>
 /** The fixed summary (§5.2.6): no model, an error, or a post-check that failed. */
 export function fallbackText(nestName: string, description: string, candidates: Candidate[], total: number): string {
   if (!total || !candidates.length) return emptyNestText(nestName);
-  const titles = candidates.slice(0, 3).map((c) => c.title.replace(/[\r\n]+/g, " ").trim());
+  // Owner- and editor-written text: neutralized like the model's (no live links or addresses).
+  const titles = candidates.slice(0, 3).map((c) => inertLine(c.title));
+  const name = inertLine(nestName);
   const head =
     total <= 3
-      ? `${nestName} holds ${total} documents you can read: ${listTitles(titles)}.`
-      : `${nestName} holds ${total} documents you can read, including ${listTitles(titles)}.`;
-  const desc = description.replace(/[\r\n]+/g, " ").trim();
+      ? `${name} holds ${total} documents you can read: ${listTitles(titles)}.`
+      : `${name} holds ${total} documents you can read, including ${listTitles(titles)}.`;
+  const desc = inertLine(description);
   return desc ? `${head} ${desc}` : head;
 }
 
 export function emptyNestText(nestName: string): string {
-  return `Nothing's in ${nestName} yet. Open it to add the first document.`;
+  return `Nothing's in ${inertLine(nestName)} yet. Open it to add the first document.`;
 }
 
 /**
@@ -130,7 +135,7 @@ export async function nestSummary(params: {
 }): Promise<{ text: string; source: "model" | "fallback" | "cache" | "empty" }> {
   const { nestId, nestName, description, candidates, total } = params;
   if (!candidates.length) return { text: emptyNestText(nestName), source: "empty" };
-  const key = audienceKey(nestName, description, candidates);
+  const key = audienceKey(nestName, description, candidates, total);
   const db = getDb();
   const hit = (await db.get("SELECT text, source, created_at FROM nest_summaries WHERE nest_id = ? AND audience_key = ?", [nestId, key])) as
     | { text: string; source: string; created_at: string }
@@ -163,11 +168,6 @@ export async function nestSummary(params: {
 
 /** One round, no tools, or null (no model, the day's rounds are spent, an error, the deadline). */
 async function modelSummary(params: { nestId: string; nestName: string; description: string; candidates: Candidate[]; userId: string }): Promise<string | null> {
-  const db = getDb();
-  const rounds = (await db.get("SELECT COUNT(*) AS n FROM hootie_asks WHERE surface = 'summary' AND created_at >= ?", [utcDayStart()])) as
-    | { n: number }
-    | undefined;
-  if (Number(rounds?.n ?? 0) >= SUMMARY_ROUNDS_PER_DAY) return null;
   const [{ dataFenceTag, frameAsData }, { hootieRoute, loop }, { systemSnapshot }, { TurnContext }] = await Promise.all([
     import("../hootie/agent.js"),
     import("../hootie/runner.js"),
@@ -176,6 +176,9 @@ async function modelSummary(params: { nestId: string; nestName: string; descript
   ]);
   const hr = await hootieRoute();
   if (!hr) return null;
+  // Reserved before the round (insert, then count), so concurrent sends can't pass the day's limit.
+  const roundId = await reserveSummaryRound({ userId: params.userId, nestId: params.nestId, limit: SUMMARY_ROUNDS_PER_DAY });
+  if (!roundId) return null;
   const facts = [
     `Nest: ${params.nestName}`,
     ...(params.description ? [`Description: ${params.description}`] : []),
@@ -223,6 +226,6 @@ async function modelSummary(params: { nestId: string; nestName: string; descript
     return null;
   } finally {
     clearTimeout(timer);
-    await recordAsk({ surface: "summary", userId: params.userId, countedUserId: null, nestId: params.nestId, model: hr.route.model, status });
+    await finishAsk(roundId, status, hr.route.model);
   }
 }

@@ -64,6 +64,11 @@ export function inertEmailText(raw: string, max = INERT_MAX_CHARS): string {
   return noUrls(text).replace(BARE_DOMAIN, "[link removed]");
 }
 
+/** One line of owner- or editor-written text (a nest name, a title), made inert for an email body. */
+export function inertLine(raw: string): string {
+  return inertEmailText(raw.replace(/[\r\n]+/g, " ").trim());
+}
+
 export function inertAnswer(answer: string): string {
   let text = answer.length > INERT_MAX_CHARS ? `${answer.slice(0, INERT_MAX_CHARS)}…` : answer;
   text = noUrls(text);
