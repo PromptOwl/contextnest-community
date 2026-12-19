@@ -101,6 +101,8 @@ export interface OnboardingState {
    * Upload files and Skip always show; these show only once switched on.
    */
   sources: { github: boolean; gdrive: boolean };
+  /** The nest already has a recipe (or any seed), so "Pick what this nest is for" has nothing left to apply. */
+  recipe_set: boolean;
 }
 
 async function row(userId: string): Promise<OnboardingRow | null> {
@@ -265,7 +267,15 @@ export async function getOnboardingState(userId: string, baseUrl: string): Promi
     distill: { enabled: distillOn, model_available: modelAvailable, mode: distillOn && modelAvailable ? "server" : "agent" },
     connectors: { slack: await slackState(userId, nest?.id ?? null) },
     sources: onboardingSources(),
+    recipe_set: nest ? await recipeSet(userId, nest.id) : false,
   };
+}
+
+/** Whether the nest has a recipe: a seed applied to it, or a pick for it already won (its apply may still run). */
+async function recipeSet(userId: string, nestId: string): Promise<boolean> {
+  const db = getDb();
+  if (await db.get("SELECT 1 AS x FROM surface_seed_applications WHERE nest_id = ?", [nestId])) return true;
+  return !!(await db.get("SELECT 1 AS x FROM user_onboarding WHERE user_id = ? AND recipe_pick LIKE ?", [userId, `${nestId}|%`]));
 }
 
 export async function dismissOnboarding(userId: string): Promise<void> {
@@ -351,8 +361,11 @@ async function createMyNestOnce(userId: string, name: string | undefined, recipe
  * to the nest "Create my nest" made for the caller, after it already holds
  * their website's drafts. Only that nest, only by its owner, and only once: a
  * nest that already has a recipe (or any seed) is refused, so a second pick
- * cannot stack two recipes. Blank applies nothing. Serialized per person with
- * "Create my nest", so a double click cannot apply twice.
+ * cannot stack two recipes. Blank applies nothing and records nothing on
+ * purpose: "Start blank" leaves the person free to add a recipe later, which
+ * is what "once" protects (one recipe per nest), not one answer per person.
+ * Serialized per person with "Create my nest", so a double click cannot apply
+ * twice; the recipe_pick UPDATE guards it across server processes.
  */
 export function applyMyNestRecipe(
   userId: string,

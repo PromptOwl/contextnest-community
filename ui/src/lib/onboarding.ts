@@ -58,6 +58,8 @@ export interface OnboardingState {
   connectors: { slack: SlackConnectorState };
   /** The extra buttons of the first run's "Add more sources" step. Absent from an older server: none. */
   sources?: { github: boolean; gdrive: boolean };
+  /** The nest already has a recipe: the recipe step has nothing to apply. Absent from an older server. */
+  recipe_set?: boolean;
 }
 
 /**

@@ -177,6 +177,27 @@ describe("EX-7 the pick is guarded in the database", () => {
     const r = await jsonRequest(app, "POST", "/onboarding/recipe", { recipe: "operations" }, kim.apiKey);
     expect(r.status).toBe(409);
     expect(r.data.error).toBe("This nest already has a recipe.");
+    expect(made.data.state.recipe_set).toBe(true);
+  });
+
+  it("EX-7 a failed apply frees the pick, so the person can try again", async () => {
+    await resetAuthRateLimit();
+    const ana = await registerUser(app, "ana@firstrun.test", "Ana");
+    const made = await jsonRequest(app, "POST", "/onboarding/nest", {}, ana.apiKey);
+    expect(made.data.state.recipe_set).toBe(false);
+    const anaNest = made.data.nest.id;
+    const { getDb } = await import("../src/db/client.js");
+    // Another apply holds the nest's seed claim, so this one fails.
+    await getDb().run("INSERT INTO surface_seed_claims (nest_id, token, expires_at) VALUES (?, ?, ?)", [anaNest, "someone-else", new Date(Date.now() + 60_000).toISOString()]);
+    const failed = await jsonRequest(app, "POST", "/onboarding/recipe", { recipe: "operations" }, ana.apiKey);
+    expect(failed.status).toBe(200);
+    expect(failed.data.recipe.status).toBe("failed");
+    expect(failed.data.state.recipe_set).toBe(false);
+    await getDb().run("DELETE FROM surface_seed_claims WHERE nest_id = ?", [anaNest]);
+    const retry = await jsonRequest(app, "POST", "/onboarding/recipe", { recipe: "operations" }, ana.apiKey);
+    expect(retry.status).toBe(200);
+    expect(retry.data.recipe.status).not.toBe("failed");
+    expect(retry.data.state.recipe_set).toBe(true);
   });
 });
 

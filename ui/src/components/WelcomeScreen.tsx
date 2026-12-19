@@ -860,6 +860,14 @@ export function WelcomeScreen({ state, logoUrl, userName, onOpenNest, onOpenDocu
           </Step>
 
           <Step {...stepProps("recipe")}>
+            {state.recipe_set && !applied ? (
+              <div className="space-y-3">
+                <p className="text-sm text-muted-foreground" role="status" data-testid="welcome-recipe-set">
+                  This nest already has a recipe, so its folders, starter pages and board are in place.
+                </p>
+                <StepActions onNext={() => finish("recipe", "skipped")} testId="welcome-recipe-next" />
+              </div>
+            ) : (
             <div className="space-y-3">
               <div role="radiogroup" aria-label="What this nest is for" className="grid gap-2 sm:grid-cols-2">
                 {cards.map((c) => (
@@ -892,6 +900,7 @@ export function WelcomeScreen({ state, logoUrl, userName, onOpenNest, onOpenDocu
               )}
               <StepActions onNext={applied ? () => finish("recipe") : () => void pickRecipe()} nextLabel={applied ? "Continue" : "Set up my nest"} busy={applying} disabled={!nest} testId="welcome-recipe-next" />
             </div>
+            )}
           </Step>
 
           <Step {...stepProps("sources")} tip={<Tip label="adding sources" text={FIRST_RUN_TOOLTIPS.sources} />}>
