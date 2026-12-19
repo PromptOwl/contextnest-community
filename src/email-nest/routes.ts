@@ -25,11 +25,13 @@ import { tryConsume } from "../shared/rate-limit.js";
 import { config } from "../config.js";
 import { connectPageUrl } from "../shared/connect-copy.js";
 import { clientIp } from "../shared/request-ip.js";
-import { emailSettingsView, updateEmailSettings } from "../notify/email-settings.js";
+import { emailSettingsView, findMemberNest, SCOPED_KEY_ACCOUNT_REFUSAL, updateEmailSettings } from "../notify/email-settings.js";
+import { READ_ONLY_KEY_REFUSAL } from "../mcp/channel-tools.js";
 import { getSessionIdFromRequest } from "../auth/sessions.js";
 import { track } from "../surfaces/services/work.js";
 import { confirmSubscription, verifySns } from "./sns.js";
 import { handleInbound, INBOUND_MAX_BYTES } from "./inbound.js";
+import { REPLY_SECRET_MIN_BYTES } from "./replies.js";
 
 export const BAD_LINK = "This link isn't valid. Change nest emails from the Connect panel in the nest.";
 
@@ -83,12 +85,41 @@ emailPublicRoutes.use("/unsubscribe/*", async (c, next) => {
   await next();
 });
 
+/** SNS deliveries from one IP per minute: generous (SNS posts from many AWS IPs), but bounds cert fetches (SF-5). */
+const INBOUND_IP_LIMIT = { max: 600, windowMs: 60_000 };
+
+/**
+ * The body, read with a running count: null past `max` bytes, the read stopped
+ * there (SF-1). Neither a declared nor a missing Content-Length is trusted.
+ */
+async function readCapped(req: Request, max: number): Promise<Uint8Array | null> {
+  if (!req.body) return new Uint8Array();
+  const reader = req.body.getReader();
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    parts.push(value);
+  }
+  return Buffer.concat(parts);
+}
+
 emailPublicRoutes.post("/inbound/sns", async (c) => {
-  if (!config.EMAIL_NEST_REPLIES) return c.json({ error: "Not found" }, 404);
-  const declared = Number(c.req.header("content-length") ?? 0);
-  if (declared > INBOUND_MAX_BYTES) return c.json({ error: "Too large" }, 413);
-  const raw = await c.req.arrayBuffer();
-  if (raw.byteLength > INBOUND_MAX_BYTES) return c.json({ error: "Too large" }, 413);
+  // Off, or its MAC key too short to trust (N-10): the route doesn't exist.
+  if (!config.EMAIL_NEST_REPLIES || Buffer.byteLength(config.EMAIL_REPLY_SECRET, "utf8") < REPLY_SECRET_MIN_BYTES) return c.json({ error: "Not found" }, 404);
+  if (!tryConsume(`sns-in:ip:${clientIp(c)}`, INBOUND_IP_LIMIT)) return c.json({ error: "Too many requests" }, 429);
+  // SF-1. SNS always declares its length: a streamed (chunked) body is refused unread.
+  const declaredHeader = c.req.header("content-length");
+  if (declaredHeader === undefined && c.req.header("transfer-encoding") !== undefined) return c.json({ error: "Length required" }, 411);
+  if (Number(declaredHeader ?? 0) > INBOUND_MAX_BYTES) return c.json({ error: "Too large" }, 413);
+  const raw = await readCapped(c.req.raw, INBOUND_MAX_BYTES);
+  if (!raw) return c.json({ error: "Too large" }, 413);
   let body: unknown;
   try {
     body = JSON.parse(Buffer.from(raw).toString("utf8"));
@@ -204,8 +235,25 @@ emailAccountRoutes.get("/email-settings", async (c) => {
 });
 
 emailAccountRoutes.patch("/email-settings", async (c) => {
-  const body = await c.req.json<{ mode?: unknown; time_zone?: unknown; source?: unknown }>().catch(() => ({}) as Record<string, unknown>);
-  const r = await updateEmailSettings(c.get("userId"), { mode: body.mode, time_zone: body.time_zone, source: body.source === "browser" ? "browser" : "manual" });
+  // SF-2 / prd-s4 §11: a read-only key changes nothing; a nest-scoped key
+  // changes only its own nest's mode (nest + nest_mode), never the account's.
+  if (c.get("keyCapability") === "read") return c.json({ error: READ_ONLY_KEY_REFUSAL }, 403);
+  const body = await c.req.json<{ mode?: unknown; time_zone?: unknown; source?: unknown; nest?: unknown; nest_mode?: unknown }>().catch(() => ({}) as Record<string, unknown>);
+  const scope = c.get("nestScope") ?? null;
+  if (scope && (body.mode !== undefined || body.time_zone !== undefined)) return c.json({ error: SCOPED_KEY_ACCOUNT_REFUSAL }, 403);
+  let nest: string | null = null;
+  if (body.nest_mode !== undefined) {
+    const found = typeof body.nest === "string" ? await findMemberNest(c.get("userId"), body.nest, scope) : null;
+    if (!found) return c.json({ error: "Nest not found or not accessible." }, 404);
+    nest = found.id;
+  }
+  const r = await updateEmailSettings(c.get("userId"), {
+    mode: body.mode,
+    time_zone: body.time_zone,
+    source: body.source === "browser" ? "browser" : "manual",
+    nest,
+    nest_mode: body.nest_mode,
+  });
   if ("error" in r) throw new ValidationError(r.error);
   return c.json(await emailSettingsView(c.get("userId"), c.get("nestScope") ?? null));
 });

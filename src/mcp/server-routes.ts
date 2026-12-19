@@ -635,7 +635,7 @@ export async function handleServerToolCall(
   // A nest-scoped key sees and changes only its nest.
   if (toolName === EMAIL_SETTINGS_TOOL) {
     const started = Date.now();
-    const out = await runEmailSettingsTool(args ?? {}, { userId, capability, onlyNestId: nestScope, perNest: false });
+    const out = await runEmailSettingsTool(args ?? {}, { userId, capability, onlyNestId: nestScope, perNest: false, keyScoped: !!nestScope });
     void logTraceEvent({ kind: "mcp", tool: toolName, nestId: null, userId, userEmail, status: typeof out !== "string" && out.isError ? 400 : 200, durationMs: Date.now() - started, client });
     return out;
   }

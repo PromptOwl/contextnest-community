@@ -20,7 +20,7 @@
 import { z } from "zod";
 import { mcpInputSchema } from "../workflow/agent-event-schema.js";
 import { isNestEmailMode, nestMode, NEST_MODE_REFUSAL, setNestMode, type NestEmailMode } from "../notify/email-prefs.js";
-import { emailSettingsText, emailSettingsView, findMemberNest, updateEmailSettings } from "../notify/email-settings.js";
+import { emailSettingsText, emailSettingsView, findMemberNest, SCOPED_KEY_ACCOUNT_REFUSAL, updateEmailSettings } from "../notify/email-settings.js";
 import { nestEmailReplies, repliesAvailable, setNestEmailReplies } from "../email-nest/replies.js";
 import { READ_ONLY_KEY_REFUSAL } from "./channel-tools.js";
 import { toolError, type McpToolContext, type ToolResult } from "./tools.js";
@@ -158,7 +158,7 @@ export async function runNestEmailTool(args: Record<string, any>, ctx: McpToolCo
  */
 export async function runEmailSettingsTool(
   args: Record<string, any>,
-  ctx: { userId: string; capability?: "read" | "write"; onlyNestId: string | null; perNest: boolean },
+  ctx: { userId: string; capability?: "read" | "write"; onlyNestId: string | null; perNest: boolean; keyScoped: boolean },
 ): Promise<ToolResult> {
   const { agentPrincipalOf } = await import("../agents/principals.js");
   if (await agentPrincipalOf(ctx.userId)) return toolError(AGENTS_NO_EMAIL, "UNAUTHORIZED_ACTION");
@@ -175,6 +175,8 @@ export async function runEmailSettingsTool(
   };
   if (!emailToolWrites(EMAIL_SETTINGS_TOOL, args)) return show();
   if (ctx.capability === "read") return toolError(READ_ONLY_KEY_REFUSAL, "UNAUTHORIZED_ACTION");
+  // A nest-scoped key changes only its nest's mode, never the account's (SF-2).
+  if (ctx.keyScoped && (given(args.mode) || given(args.time_zone))) return toolError(SCOPED_KEY_ACCOUNT_REFUSAL, "UNAUTHORIZED_ACTION");
   let nestId: string | null = null;
   if (given(args.nest_mode)) {
     const ref = typeof args.nest === "string" ? args.nest.trim() : "";

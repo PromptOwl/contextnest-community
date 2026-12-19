@@ -152,6 +152,7 @@ export async function openWindow(userId: string, atMs: number): Promise<void> {
 // ─── The tick (§9) ────────────────────────────────────────────────────────
 
 let ticking = false;
+let lastSweep = 0;
 
 /** One pass of the loop. A pass still running when the next is due is not doubled up by the loop. */
 export async function emailGateTick(): Promise<void> {
@@ -161,6 +162,13 @@ export async function emailGateTick(): Promise<void> {
   const now = Date.now();
   const nowIso = new Date(now).toISOString();
   const since = await gateSince();
+
+  // Retention of emailed questions and answers (SF-4), hourly.
+  if (now - lastSweep >= 3_600_000) {
+    lastSweep = now;
+    const { sweepEmailLog } = await import("../email-nest/inbound.js");
+    await sweepEmailLog(now).catch((err) => console.error("[email-gate] retention failed", err instanceof Error ? err.message : err));
+  }
 
   // 1. Expire (rule 8).
   await db.run("UPDATE notifications SET email_state = 'expired' WHERE email_state IN ('pending', 'held') AND created_at < ?", [
@@ -352,6 +360,13 @@ async function claimAndSend(b: Batch, now: number, since: string, policy: EmailP
     b.id,
   ])) as BoundRow[];
 
+  // A2: every link comes from PUBLIC_BASE_URL; without it nothing is sent and the rows wait (N-2).
+  if (!config.PUBLIC_BASE_URL) {
+    await db.run("UPDATE notifications SET email_state = 'held' WHERE email_batch_id = ? AND email_state = 'sending'", [b.id]);
+    await uncount(user.id, day);
+    console.warn("[email-gate] no_base_url: PUBLIC_BASE_URL is not set; email held");
+    return void (await finish("skipped", "no_base_url"));
+  }
   const built = await build(user, bound, prefs, b, local, policy, heldBefore, dues);
   if (!built) {
     await uncount(user.id, day);
@@ -501,10 +516,16 @@ async function build(
     }
     return names.get(k)!;
   };
+  // A title only for a document this person can open now, whatever the row's
+  // kind: a request row is checked at nest level only, and the email leaves
+  // the platform (SF-3). Otherwise the line says "a document".
+  const { canOpenNode } = await import("../governance/mention-notify.js");
   const titleOf = async (nestId: string | null, nodeId: string | null) => {
     if (!nestId || !nodeId) return null;
     const t = (await db.get("SELECT title FROM node_index WHERE nest_id = ? AND node_id = ?", [nestId, nodeId])) as { title: string | null } | undefined;
-    return t?.title ? inertLine(t.title) : null;
+    if (!t?.title) return null;
+    if (!(await canOpenNode(nestId, nodeId, user.id, user.email).catch(() => false))) return null;
+    return inertLine(t.title);
   };
   const items: Item[] = [];
   for (const r of kept) {
@@ -794,6 +815,7 @@ let timer: ReturnType<typeof setInterval> | null = null;
  */
 export function startEmailGateLoop(intervalMs = 60_000): () => void {
   emailPolicy();
+  void import("../email-nest/replies.js").then((m) => m.checkReplySecretAtBoot());
   if (!timer) {
     timer = setInterval(() => {
       if (ticking) return;

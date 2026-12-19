@@ -99,6 +99,28 @@ class InboundLog {
   }
 }
 
+/** A plain addr-spec: no quotes, commas, spaces or angle brackets (N-5). */
+const PLAIN_ADDRESS = /^[^\s"<>,@]+@[^\s"<>,@]+$/;
+const DAY_MS = 86_400_000;
+/** Retention (prd.md §5.7, SF-4): text nulled after 90 days, rows kept a year;
+ *  mail that never reached an owner (spam, loops, no address) kept a week,
+ *  long enough to stop an SNS redelivery, never for good. */
+export const EMAIL_LOG_TEXT_DAYS = 90;
+export const EMAIL_LOG_ROW_DAYS = 365;
+export const EMAIL_LOG_JUNK_DAYS = 7;
+
+/** One retention pass over nest_email_log. */
+export async function sweepEmailLog(nowMs = Date.now()): Promise<void> {
+  const db = getDb();
+  const before = (days: number) => new Date(nowMs - days * DAY_MS).toISOString();
+  await db.run(
+    "UPDATE nest_email_log SET question_text = NULL, answer_text = NULL, cited_json = NULL WHERE created_at < ? AND (question_text IS NOT NULL OR answer_text IS NOT NULL OR cited_json IS NOT NULL)",
+    [before(EMAIL_LOG_TEXT_DAYS)],
+  );
+  await db.run("DELETE FROM nest_email_log WHERE created_at < ?", [before(EMAIL_LOG_ROW_DAYS)]);
+  await db.run("DELETE FROM nest_email_log WHERE kind = 'in' AND user_id IS NULL AND created_at < ?", [before(EMAIL_LOG_JUNK_DAYS)]);
+}
+
 /** Steps d–q for one verified SES notification. Never throws. */
 export async function handleInbound(message: string): Promise<void> {
   let ses: SesReceipt;
@@ -179,7 +201,21 @@ async function decide(ses: SesReceipt, log: InboundLog): Promise<void> {
 
   // h. Authenticated: DMARC pass, one From, no differing Sender.
   const senders = [...addressesIn(ses.mail?.commonHeaders?.sender), ...(ses.mail?.commonHeaders?.sender ? [] : addressesIn(header("sender")))];
-  if (lower(receipt.dmarcVerdict?.status) !== "pass" || fromList.length !== 1 || senders.some((s) => s !== from)) {
+  // SF-6: and the raw message agrees: exactly one From header, whose address
+  // is the one SES reports, and at most one Sender, so DMARC and we can't
+  // have judged different senders.
+  const rawFroms = mail.headers.filter((h) => h.key === "from").length;
+  const rawSenders = mail.headers.filter((h) => h.key === "sender").length;
+  const parsedFrom = lower(mail.from && "address" in mail.from ? mail.from.address : "");
+  if (
+    lower(receipt.dmarcVerdict?.status) !== "pass" ||
+    fromList.length !== 1 ||
+    senders.some((s) => s !== from) ||
+    rawFroms !== 1 ||
+    rawSenders > 1 ||
+    parsedFrom !== from ||
+    !PLAIN_ADDRESS.test(from)
+  ) {
     return log.finish("unauthenticated");
   }
 
@@ -213,6 +249,8 @@ async function decide(ses: SesReceipt, log: InboundLog): Promise<void> {
   if (!config.EMAIL_NEST_REPLIES || !config.HOOTIE_ENABLED || !nest.emailReplies) return refuse(ctx, "off");
   // n. A model.
   if (!resolveModelCredential()) return log.finish("no_model");
+  // Every link in an answer comes from PUBLIC_BASE_URL: without it nothing can be sent, so spend nothing (N-2).
+  if (!base) return log.finish("failed", "no_base_url");
   await getDb().run("UPDATE nest_email_addresses SET last_used_at = ? WHERE id = ?", [now(), addr.id]);
 
   // p. The question (checked before the caps so an empty mail spends nothing).

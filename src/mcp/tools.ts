@@ -5813,7 +5813,7 @@ async function runTool(
         return runNestEmailTool(args, ctx);
       }
       if (toolName === EMAIL_SETTINGS_TOOL) {
-        return runEmailSettingsTool(args, { userId: ctx.userId, capability: ctx.capability, onlyNestId: ctx.nestId, perNest: true });
+        return runEmailSettingsTool(args, { userId: ctx.userId, capability: ctx.capability, onlyNestId: ctx.nestId, perNest: true, keyScoped: ctx.crossNest === false });
       }
       // The nest's Stream (PO-1629): always registered (mcp/routes.ts).
       if (isNestStreamTool(toolName)) {

@@ -884,6 +884,10 @@ export const config = {
   get EMAIL_REPLY_SECRET(): string {
     return process.env.EMAIL_REPLY_SECRET || "";
   },
+  /** "2": accept only SNS SignatureVersion 2 (SHA256). Unset: 1 or 2. Set the topic's SignatureVersion to 2 first. */
+  get EMAIL_SNS_SIGNATURE_VERSION(): string {
+    return (process.env.EMAIL_SNS_SIGNATURE_VERSION || "").trim();
+  },
   /** Emailed questions per person per nest, per nest, and per server, per UTC day (PRD §5.4). */
   get EMAIL_ASK_PER_PERSON_DAY(): number {
     return positiveInt(process.env.EMAIL_ASK_PER_PERSON_DAY, 20);

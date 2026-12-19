@@ -20,14 +20,25 @@ import { newReplyRowId, replyToken } from "./address.js";
 export const REPLY_ADDRESS_TTL_MS = 180 * 86_400_000;
 
 /** The server is set up for replies (prd §10: the switch and the three settings) and Hootie is on. */
+/** The reply-address MAC key must be at least this long (N-10). */
+export const REPLY_SECRET_MIN_BYTES = 32;
+const secretStrong = () => Buffer.byteLength(config.EMAIL_REPLY_SECRET, "utf8") >= REPLY_SECRET_MIN_BYTES;
+
 export function repliesConfigured(): boolean {
   return (
     config.EMAIL_NEST_REPLIES &&
     !!config.EMAIL_REPLY_DOMAIN &&
     !!config.EMAIL_INBOUND_TOPIC_ARN &&
-    !!config.EMAIL_REPLY_SECRET &&
+    secretStrong() &&
     config.HOOTIE_ENABLED
   );
+}
+
+/** Boot: say why email replies stay off when the secret is too short. */
+export function checkReplySecretAtBoot(): void {
+  if (config.EMAIL_NEST_REPLIES && !secretStrong()) {
+    console.error(`[email-in] EMAIL_REPLY_SECRET must be at least ${REPLY_SECRET_MIN_BYTES} bytes; email replies stay off until it is.`);
+  }
 }
 
 /** The nest exists, isn't archived, and is ordinary (not bound to a conversation, not a chat or sealed nest). */

@@ -20,6 +20,7 @@ import { forgetAccessLogSetting, readAccessLogSetting } from "../governance/acce
 import { rm } from "fs/promises";
 import type { Nest } from "../shared/types.js";
 import { bareTag, defaultTaskRules, doneTagSet, newNestTaskRules, parseTaskRules, serializeTaskRules, tagNamespace, type TaskRules } from "../nodes/task-rules.js";
+import { purgeEmailRows } from "../email-nest/schema-ddl.js";
 
 /**
  * On-disk storage root for a nest. Resolution lives in `shared/paths.ts`
@@ -1358,6 +1359,8 @@ export async function deleteNest(nestId: string): Promise<void> {
     await tx.run("DELETE FROM surface_personal_nests WHERE nest_id = ?", [id]);
     // A channel's own nest (PO-1555): its link goes with it (FK-cascaded too).
     await tx.run("DELETE FROM container_nests WHERE nest_id = ?", [id]);
+    // Email a nest: its emailed questions and answers, reply addresses and email choices (SF-4).
+    await purgeEmailRows(tx, { nestId: id });
     // A half-finished Slack connect homed here would keep sending a dead nest id to OAuth.
     await tx.run("DELETE FROM surface_installs WHERE home_nest_id = ? AND status = 'pending'", [id]);
     await tx.run("DELETE FROM nests WHERE id = ?", [id]);

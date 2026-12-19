@@ -75,6 +75,9 @@ export async function emailSettingsView(userId: string, onlyNestId: string | nul
 }
 
 /** Validate everything first, then write: a bad zone never leaves a half-applied mode. */
+/** SF-2 / prd-s4 §11: a nest-scoped key sets its own nest's mode only. */
+export const SCOPED_KEY_ACCOUNT_REFUSAL = "This key is scoped to one nest; account email settings need an account key.";
+
 export async function updateEmailSettings(
   userId: string,
   body: { mode?: unknown; time_zone?: unknown; source?: "browser" | "manual"; nest?: string | null; nest_mode?: unknown },

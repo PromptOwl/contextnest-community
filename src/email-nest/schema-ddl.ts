@@ -174,6 +174,27 @@ export function emailNestR2Data(nowIso: string): Array<{ sql: string; params: un
               ON CONFLICT (user_id, nest_id) DO NOTHING`,
       params: [],
     },
-    { sql: "DELETE FROM nest_email_optouts", params: [] },
+    // Only rows now held in email_prefs: an opt-out written after the copy stays for the next boot (N-9).
+    {
+      sql: `DELETE FROM nest_email_optouts WHERE EXISTS (
+              SELECT 1 FROM email_prefs p WHERE p.user_id = nest_email_optouts.user_id AND p.nest_id = nest_email_optouts.nest_id)`,
+      params: [],
+    },
   ];
+}
+
+/**
+ * The email rows that go with a deleted nest or person (SF-4): inbound
+ * questions and answers, reply addresses, email choices, and the gate's
+ * batches and day counts. Run inside the delete's own transaction.
+ */
+export async function purgeEmailRows(
+  tx: { run: (sql: string, params: string[]) => Promise<unknown> },
+  of: { nestId: string } | { userId: string },
+): Promise<void> {
+  if ("nestId" in of) {
+    for (const t of ["nest_email_log", "nest_email_addresses", "email_prefs"]) await tx.run(`DELETE FROM ${t} WHERE nest_id = ?`, [of.nestId]);
+    return;
+  }
+  for (const t of ["nest_email_log", "nest_email_addresses", "email_prefs", "email_batches", "email_days"]) await tx.run(`DELETE FROM ${t} WHERE user_id = ?`, [of.userId]);
 }

@@ -1895,7 +1895,10 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
     await db.exec(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${column} ${type}`);
   }
   await db.exec(emailNestR2Ddl());
-  for (const step of emailNestR2Data(new Date().toISOString())) await db.run(step.sql, step.params as any[]);
+  // One transaction, so a crash between the copy and the delete loses no opt-out (N-9).
+  await db.transaction(async (tx) => {
+    for (const step of emailNestR2Data(new Date().toISOString())) await tx.run(step.sql, step.params as any[]);
+  });
 
   // Migration 005 parity: anon-owned nests default to public visibility.
   await db.run(
