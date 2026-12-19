@@ -31,11 +31,27 @@ export async function countedUserOf(userId: string): Promise<string> {
   return row?.hired_by_user_id || userId;
 }
 
-/** The refusal for the first cap this ask is over (its own row counted), or null. */
-async function overCap(countedUserId: string, nestId: string): Promise<string | null> {
+/** The email sub-cap refusals (PRD §5.4). */
+export const EMAIL_NEST_CAPPED = "This nest has answered all the email questions it can today. Try tomorrow, or open the nest.";
+export const emailPersonCapped = (n: number) => `You've asked ${n} questions by email today. Ask again tomorrow, or open the nest.`;
+
+/**
+ * The refusal for the first cap this ask is over (its own row counted), or
+ * null. An emailed question also meets the email sub-caps first: per person
+ * per nest, per nest, per server.
+ */
+async function overCap(countedUserId: string, nestId: string, surface: AskSurface): Promise<string | null> {
   const db = getDb();
   const day = utcDayStart();
   const count = async (sql: string, params: string[]) => Number(((await db.get(sql, params)) as { n?: number } | undefined)?.n ?? 0);
+  if (surface === "email") {
+    const mine = config.EMAIL_ASK_PER_PERSON_DAY;
+    if ((await count("SELECT COUNT(*) AS n FROM hootie_asks WHERE surface = 'email' AND counted_user_id = ? AND nest_id = ? AND created_at >= ?", [countedUserId, nestId, day])) > mine) {
+      return emailPersonCapped(mine);
+    }
+    if ((await count("SELECT COUNT(*) AS n FROM hootie_asks WHERE surface = 'email' AND nest_id = ? AND created_at >= ?", [nestId, day])) > config.EMAIL_ASK_PER_NEST_DAY) return EMAIL_NEST_CAPPED;
+    if ((await count("SELECT COUNT(*) AS n FROM hootie_asks WHERE surface = 'email' AND created_at >= ?", [day])) > config.EMAIL_ASK_PER_SERVER_DAY) return EMAIL_NEST_CAPPED;
+  }
   const name = effectiveHootieBrand().name;
   const person = config.ASK_PER_PERSON_DAY;
   if ((await count("SELECT COUNT(*) AS n FROM hootie_asks WHERE counted_user_id = ? AND created_at >= ? AND surface <> 'summary'", [countedUserId, day])) > person) {
@@ -68,7 +84,7 @@ async function insertAsk(a: { surface: AskSurface; userId: string | null; counte
  */
 export async function reserveAsk(a: { surface: AskSurface; userId: string; countedUserId: string; nestId: string }): Promise<{ id: string } | { refusal: string }> {
   const id = await insertAsk({ ...a, status: "pending" });
-  const refusal = await overCap(a.countedUserId, a.nestId);
+  const refusal = await overCap(a.countedUserId, a.nestId, a.surface);
   if (refusal) {
     await dropAsk(id);
     return { refusal };

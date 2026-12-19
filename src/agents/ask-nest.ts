@@ -92,6 +92,8 @@ const MAX_QUESTION_CHARS = 4000;
  *  F12): the per-person budget bounds one asker, this bounds a team. */
 export const MAX_INFLIGHT_PER_NEST = 4;
 export const MAX_INFLIGHT_TOTAL = 16;
+/** The burst refusal an emailed question gets (PRD §5.4). */
+export const EMAIL_BURST = "You've asked a lot of questions in a short time. Try again in a few minutes.";
 const BUSY = "Hootie is busy with other questions right now — try again in a moment.";
 
 export interface AskCaller {
@@ -112,6 +114,9 @@ export interface AskInput {
   /** Post the answer (and any proposal cards) into the thread. Without a
    *  thread, a new post in the channel. */
   post?: boolean;
+  /** Placeless only: earlier questions and answers the asker had with the
+   *  nest (an email thread, PRD §5.3.8), fenced as quoted text. */
+  conversation?: string;
 }
 
 /** A change the turn proposed, as the card lists it. */
@@ -135,6 +140,8 @@ export interface AskResult {
   shaped?: ShapedCard;
   /** Asked without a place: nothing could be written (askText says so). */
   read_only?: boolean;
+  /** The turn failed: `answer` is the "I couldn't answer" line. */
+  failed?: boolean;
 }
 
 // ─── Addressing ─────────────────────────────────────────────────────────
@@ -516,7 +523,7 @@ const given = (v: unknown) => v !== undefined && v !== null && v !== "";
  * for a place), NoModelKeyError (503), AppError 429 (a cap, busy, over
  * budget), ValidationError (no question, post without a place).
  */
-export async function askNest(caller: AskCaller & { surface?: "mcp" | "rest" }, input: AskInput): Promise<AskResult> {
+export async function askNest(caller: AskCaller & { surface?: "mcp" | "rest" | "email" }, input: AskInput): Promise<AskResult> {
   if (!config.HOOTIE_ENABLED) throw new NotFoundError("Not found");
   const placed = given(input.thread) || given(input.channel);
   if (!placed && input.post === true) throw new ValidationError(POST_NEEDS_PLACE);
@@ -550,7 +557,7 @@ export async function askNest(caller: AskCaller & { surface?: "mcp" | "rest" }, 
   if (!reserveSlot(caller.nestId)) return refuse(BUSY);
   if (!tryConsume(`hootie:${caller.userId}`, CHAT_BUDGET)) {
     releaseSlot(caller.nestId);
-    return refuse("Too many questions in a short time — give it a few minutes.");
+    return refuse(caller.surface === "email" ? EMAIL_BURST : "Too many questions in a short time — give it a few minutes.");
   }
   if (place) {
     const at = place;
@@ -560,8 +567,8 @@ export async function askNest(caller: AskCaller & { surface?: "mcp" | "rest" }, 
   return track(async (signal) => {
     let status = "failed";
     try {
-      const r = await answerPlaceless(caller, question, signal);
-      status = "answered";
+      const r = await answerPlaceless(caller, question, signal, typeof input.conversation === "string" ? input.conversation : "");
+      status = r.failed ? "failed" : "answered";
       return r;
     } finally {
       releaseSlot(caller.nestId);
@@ -571,12 +578,12 @@ export async function askNest(caller: AskCaller & { surface?: "mcp" | "rest" }, 
 }
 
 /** A placeless turn: no conversation, nowhere to post, no write tools. */
-async function answerPlaceless(caller: AskCaller, question: string, signal: AbortSignal): Promise<AskResult> {
+async function answerPlaceless(caller: AskCaller, question: string, signal: AbortSignal, conversation = ""): Promise<AskResult> {
   const deadline = new AbortController();
   const timer = setTimeout(() => deadline.abort(), turnDeadline.ms(EFFORT_PRESETS[DEFAULT_EFFORT]));
   (timer as { unref?: () => void }).unref?.();
   try {
-    const outcome = await runTurn(caller, question, "", AbortSignal.any([signal, deadline.signal]), { writes: false, postsIn: null });
+    const outcome = await runTurn(caller, question, conversation, AbortSignal.any([signal, deadline.signal]), { writes: false, postsIn: null });
     return {
       answer: outcome.failed ? couldNotAnswer(outcome.answer) : outcome.answer,
       cited: outcome.cited.map((n) => ({ id: n.id, title: n.title })),
@@ -584,6 +591,7 @@ async function answerPlaceless(caller: AskCaller, question: string, signal: Abor
       posted: null,
       trail: outcome.trail,
       read_only: true,
+      ...(outcome.failed ? { failed: true } : {}),
       ...(outcome.shaped ? { shaped: outcome.shaped } : {}),
     };
   } finally {
