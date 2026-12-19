@@ -10,7 +10,7 @@ In scope: 110 EX ids. Automated: 108. MANUAL: 2 (EX-132, EX-169).
 | EX-2 | `test/email-nest-r1-welcome.test.ts` | EX-2 a note with HTML and a CR/LF header injection is escaped in HTML, adds no header, and breaks the address in the text part |  |
 | EX-3 | `test/email-nest-r1-welcome.test.ts` | EX-3 a 501-character note is 400 'The note can be at most 500 characters.' and nobody is added |  |
 | EX-4 | `test/email-nest-r1-welcome.test.ts` | EX-4 an address with no account added as read gets the invite email plus the welcome email; the welcome says Viewer and holds no temp password |  |
-| EX-5 | `test/email-nest-r1-welcome.test.ts` | EX-5 sharing N with Growth: new Lee gets a welcome email (through your team "Growth", ?invite=), existing Sam the short email, both To only; Priya gets nothing |  |
+| EX-5 | `test/email-nest-r1-welcome.test.ts` | EX-5 sharing N with Growth: new Lee gets a welcome email (through your team "Growth", ?invite=), To only; existing Sam gets no email at once but an inbox row (prd-s4 EX-211); Priya gets nothing |  |
 | EX-6 | `test/email-nest-r1-welcome.test.ts` | EX-6 a document only Priya can open (a never-approved draft) appears nowhere in Dana's email or the summary facts | "Granted only to Priya" is modelled as a never-approved draft only Priya can open (no per-document restriction surface exists for a nest collaborator). |
 | EX-7 | `test/email-nest-r1-welcome.test.ts` | EX-7 a draft and an archived document appear neither in the email nor in the summary facts |  |
 | EX-8 | `test/email-nest-r1-welcome.test.ts` | EX-8 a private channel's text is in neither the summary facts nor the email |  |
@@ -36,7 +36,7 @@ In scope: 110 EX ids. Automated: 108. MANUAL: 2 (EX-132, EX-169).
 | EX-28 | `test/email-nest-r1-welcome.test.ts` | EX-28 the slug: a nest named 'Q3 / Pricing!!' gets the local label q3-pricing in claude mcp add | Only the q3-pricing half is tested; a nest named "!!!" is refused (400, name needs an ASCII alphanumeric), so the contextnest slug is unreachable through a nest. |
 | EX-29 | `test/email-nest-r1-welcome-variants.test.ts` | EX-29 the connect block says 'Your agent connects without signing in:' then the per-nest MCP URL, then the Connect link |  |
 | EX-62 | `test/email-nest-r1-welcome.test.ts` | EX-62 a link scanner's GET of the unsubscribe URL gets a page with a button and writes nothing |  |
-| EX-63 | `test/email-nest-r1-welcome.test.ts` | EX-63 POSTing the unsubscribe writes an opt-out row and says 'You won't get emails about <Nest> any more.' |  |
+| EX-63 | `test/email-nest-r1-welcome.test.ts` | EX-63 POSTing the unsubscribe writes an opt-out row and says 'You won't get emails about <Nest> any more.' | Opt-out row is email_prefs(…,'off') per prd-s4 §8 C4, EX-237 (TD-7) |
 | EX-65 | `test/email-nest-r1-ui.test.tsx` | EX-65 (UI) the Connect modal has the 'Emails about this nest' row, reading and writing /nests/:id/email/me |  |
 | EX-65 | `test/email-nest-r1-welcome.test.ts` | EX-65 Eve, holding a forwarded copy, POSTs Dana's link: Dana is opted out, and Dana turns it back on (GET/PUT /nests/:id/email/me) |  |
 | EX-68 | `test/email-nest-r1-welcome.test.ts` | EX-68 a non-member superadmin reading the message log sees recipients, channel, status and time; subject and body are null |  |
@@ -103,11 +103,11 @@ In scope: 110 EX ids. Automated: 108. MANUAL: 2 (EX-132, EX-169).
 | EX-170 | `test/email-nest-r1-welcome.test.ts` | EX-170 Priya adds new Dana with welcome_email: false: no welcome and no short email; the invite email still goes out; the nest_invite row is written; email: not_requested |  |
 | EX-171 | `test/email-nest-r1-welcome.test.ts` | EX-171 context_share_nest with no welcome_email sends the welcome email; email: welcome |  |
 | EX-172 | `test/email-nest-r1-welcome.test.ts` | EX-172 context_share_nest with welcome_email: false sends no share email; email: not_requested |  |
-| EX-173 | `test/email-nest-r1-welcome.test.ts` | EX-173 existing Sam added as write gets today's short email, unchanged; no summary, note or connect block; email: short |  |
-| EX-174 | `test/email-nest-r1-welcome.test.ts` | EX-174 existing Sam added with welcome_email: false and a note gets the same short email without the note; email: short |  |
+| EX-173 | `test/email-nest-r1-welcome.test.ts` | EX-173 (superseded by prd-s4 EX-211) existing Sam added as write: no email at once, a nest_invite inbox row for the digest; email: short |  |
+| EX-174 | `test/email-nest-r1-welcome.test.ts` | EX-174 (superseded by prd-s4 EX-211) existing Sam added with welcome_email: false and a note: no email at once, the inbox row is written; email: short |  |
 | EX-175 | `test/email-nest-r1-welcome.test.ts` | EX-175 (MCP parity) the context_nest_teams share action takes welcome_email: false |  |
-| EX-175 | `test/email-nest-r1-welcome.test.ts` | EX-175 sharing with Growth with welcome_email: false: Lee gets no share email but his inbox row is written; Sam gets the short email |  |
-| EX-176 | `test/email-nest-r1-welcome.test.ts` | EX-176 an existing user added to a team already shared with N gets the short email |  |
+| EX-175 | `test/email-nest-r1-welcome.test.ts` | EX-175 sharing with Growth with welcome_email: false: Lee gets no share email but his inbox row is written; Sam gets no email at once but an inbox row (prd-s4 EX-211) |  |
+| EX-176 | `test/email-nest-r1-welcome.test.ts` | EX-176 (superseded by prd-s4 EX-211) an existing user added to a team already shared with N: no email at once, a nest_invite inbox row |  |
 | EX-177 | `test/email-nest-r1-welcome.test.ts` | EX-177 Dana, invited to another nest earlier and never signed in, gets a welcome email whose Open line points to the earlier sign-in email or a reset |  |
 | EX-178 | `test/email-nest-r1-ui.test.tsx` | EX-178 on load 'Send a welcome email' is checked, the helper matches §7.6, and the note field with its 500-character counter is visible |  |
 | EX-179 | `test/email-nest-r1-ui.test.tsx` | EX-179 unchecking hides the note and Share sends welcome_email: false (the client sends welcome_email) | Checks the client sends welcome_email; see QA steps below. |

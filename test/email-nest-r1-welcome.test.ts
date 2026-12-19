@@ -256,28 +256,29 @@ describe("S1 the welcome email to a new user", () => {
     expect(mailsTo(sendMail, dana).filter((m) => isWelcome(m) || isShort(m))).toHaveLength(0);
   });
 
-  it("EX-173 existing Sam added as write gets today's short email, unchanged; no summary, note or connect block; email: short", async () => {
+  // Superseded by prd-s4 EX-211 and prd-s4 §6 row 1 (TD-6): an existing user no longer gets the short
+  // email at once; a `nest_invite` inbox row is written and goes out as "Added to the nest" in the next
+  // digest (the digest line itself is tested in email-nest-r2-digest.test.ts, EX-211).
+  it("EX-173 (superseded by prd-s4 EX-211) existing Sam added as write: no email at once, a nest_invite inbox row for the digest; email: short", async () => {
     const n = await makeNest(priya, "Short email nest", ["One"]);
     const r = await add(n.id, sam.email, { permission: "write" });
     expect(r.status, JSON.stringify(r.data)).toBe(201);
     expect(r.data.email).toBe("short");
-    const m = await waitFor(() => mailsTo(sendMail, sam.email).find(isShort), 5000, "short email");
-    expect(m.subject).toBe(`You've been added to ${n.name}`);
-    expect(m.text).toContain(`You've been given Editor access to ${n.name} by priya@example.com. Open it below to start collaborating.`);
-    expect(m.text).not.toContain("SUMMARY");
-    expect(m.text).not.toContain("Note from");
-    expect(m.text).not.toContain("CONNECT YOUR AGENT");
-    expect(mailsTo(sendMail, sam.email).filter(isWelcome)).toHaveLength(0);
+    await sleep(QUIET_MS);
+    expect(mailsTo(sendMail, sam.email).filter((m) => isShort(m) || isWelcome(m))).toHaveLength(0);
+    expect(await nestInviteCount(sam.email, n.id)).toBeGreaterThanOrEqual(1);
   });
 
-  it("EX-174 existing Sam added with welcome_email: false and a note gets the same short email without the note; email: short", async () => {
+  it("EX-174 (superseded by prd-s4 EX-211) existing Sam added with welcome_email: false and a note: no email at once, the inbox row is written; email: short", async () => {
     const n = await makeNest(priya, "Short email with note", ["One"]);
     const r = await add(n.id, sam.email, { welcome_email: false, note: "Read the tiers doc first" });
     expect(r.status, JSON.stringify(r.data)).toBe(201);
     expect(r.data.email).toBe("short");
-    const m = await waitFor(() => mailsTo(sendMail, sam.email).find(isShort), 5000, "short email");
-    expect(m.text).not.toContain("Read the tiers doc first");
-    expect(m.html).not.toContain("Read the tiers doc first");
+    await sleep(QUIET_MS);
+    const mails = mailsTo(sendMail, sam.email);
+    expect(mails.filter((m) => isShort(m) || isWelcome(m))).toHaveLength(0);
+    for (const m of mails) expect(`${m.text}\n${m.html}`).not.toContain("Read the tiers doc first");
+    expect(await nestInviteCount(sam.email, n.id)).toBeGreaterThanOrEqual(1);
   });
 
   it("EX-2 a note with HTML and a CR/LF header injection is escaped in HTML, adds no header, and breaks the address in the text part", async () => {
@@ -697,7 +698,8 @@ describe("S1 team shares: one email per member, To only", () => {
     }
   });
 
-  it("EX-5 sharing N with Growth: new Lee gets a welcome email (through your team \"Growth\", ?invite=), existing Sam the short email, both To only; Priya gets nothing", async () => {
+  // TD-6: Sam's half is superseded by prd-s4 EX-211 / §6 row 2 (team members: existing user → digest).
+  it("EX-5 sharing N with Growth: new Lee gets a welcome email (through your team \"Growth\", ?invite=), To only; existing Sam gets no email at once but an inbox row (prd-s4 EX-211); Priya gets nothing", async () => {
     const n = await makeNest(priya, "Team share nest", ["A", "B"]);
     const s = await jsonRequest(app, "POST", `/nests/${n.id}/teams`, { team_id: growth }, priya.apiKey);
     expect(s.status, JSON.stringify(s.data)).toBe(201);
@@ -708,10 +710,9 @@ describe("S1 team shares: one email per member, To only", () => {
     expect(w.text).toContain(`You get this because you're in the team "Growth", which has access to ${n.name}.`);
     expect(w.subject).toBe(`Priya Shah invited you to ${n.name} on ContextNest`);
     expect(w.text).toContain(`&invite=${encodeURIComponent(lee)}`);
-    const short = await waitFor(() => mailsTo(sendMail, sam.email).find(isShort), 5000, "Sam's short email");
-    expect(toList(short)).toEqual([sam.email]);
-    expect(bccList(short)).toEqual([]);
     await sleep(QUIET_MS);
+    expect(mailsTo(sendMail, sam.email).filter((m) => isShort(m) || isWelcome(m))).toHaveLength(0);
+    expect(await nestInviteCount(sam.email, n.id)).toBeGreaterThanOrEqual(1);
     expect(mailsTo(sendMail, priya.email).filter((m) => isWelcome(m) || isShort(m))).toHaveLength(0);
     // One email per person, never a Bcc batch.
     for (const call of sendMail.mock.calls) expect(bccList(call[0] as Mail)).toEqual([]);
@@ -725,12 +726,14 @@ describe("S1 team shares: one email per member, To only", () => {
     expect(mailsTo(sendMail, ops.email)).toHaveLength(0);
   });
 
-  it("EX-175 sharing with Growth with welcome_email: false: Lee gets no share email but his inbox row is written; Sam gets the short email", async () => {
+  // TD-6: Sam's half is superseded by prd-s4 EX-211 / §6 row 2.
+  it("EX-175 sharing with Growth with welcome_email: false: Lee gets no share email but his inbox row is written; Sam gets no email at once but an inbox row (prd-s4 EX-211)", async () => {
     const n = await makeNest(priya, "Team share unchecked nest", ["A"]);
     const s = await jsonRequest(app, "POST", `/nests/${n.id}/teams`, { team_id: growth, welcome_email: false }, priya.apiKey);
     expect(s.status, JSON.stringify(s.data)).toBe(201);
-    await waitFor(() => mailsTo(sendMail, sam.email).find(isShort), 5000, "Sam's short email");
     await sleep(QUIET_MS);
+    expect(mailsTo(sendMail, sam.email).filter((m) => (isWelcome(m) || isShort(m)) && m.subject.includes(n.name))).toHaveLength(0);
+    expect(await nestInviteCount(sam.email, n.id)).toBeGreaterThanOrEqual(1);
     expect(mailsTo(sendMail, lee).filter((m) => isWelcome(m) || isShort(m))).toHaveLength(0);
     expect(await nestInviteCount(lee, n.id)).toBeGreaterThanOrEqual(1);
   });
@@ -739,8 +742,10 @@ describe("S1 team shares: one email per member, To only", () => {
     const n = await makeNest(priya, "Team share MCP nest", ["A"]);
     const r = await callTool(app, `/nests/${n.id}/mcp`, "context_nest_teams", { action: "share", team_id: growth, welcome_email: false, confirm_billing: true }, priya.apiKey);
     expect(r.isError, r.all).toBe(false);
-    await waitFor(() => mailsTo(sendMail, sam.email).find(isShort), 5000, "Sam's short email");
     await sleep(QUIET_MS);
+    // TD-6: Sam (existing) gets no email at once, only the inbox row (prd-s4 EX-211 / §6 row 2).
+    expect(mailsTo(sendMail, sam.email).filter((m) => (isWelcome(m) || isShort(m)) && m.subject.includes(n.name))).toHaveLength(0);
+    expect(await nestInviteCount(sam.email, n.id)).toBeGreaterThanOrEqual(1);
     expect(mailsTo(sendMail, lee).filter((m) => (isWelcome(m) || isShort(m)) && m.subject.includes(n.name))).toHaveLength(0);
     expect(await nestInviteCount(lee, n.id)).toBeGreaterThanOrEqual(1);
   });
@@ -761,7 +766,8 @@ describe("S1 team shares: one email per member, To only", () => {
     expect(mailsTo(sendMail, newLee).filter((x) => isWelcome(x) && x.subject.includes(n.name))).toHaveLength(1);
   });
 
-  it("EX-176 an existing user added to a team already shared with N gets the short email", async () => {
+  // TD-6: superseded by prd-s4 EX-211 / §6 row 2 (team members: existing user → digest).
+  it("EX-176 (superseded by prd-s4 EX-211) an existing user added to a team already shared with N: no email at once, a nest_invite inbox row", async () => {
     const t = await jsonRequest(app, "POST", "/teams", { name: "Ops guild" }, priya.apiKey);
     const team = t.data.team.id;
     const n = await makeNest(priya, "Already shared nest 176", ["A"]);
@@ -770,9 +776,9 @@ describe("S1 team shares: one email per member, To only", () => {
     sendMail.mockClear();
     const m = await jsonRequest(app, "POST", `/teams/${team}/members`, { email: paula.email, role: "viewer" }, priya.apiKey);
     expect(m.status, JSON.stringify(m.data)).toBe(201);
-    const s = await waitFor(() => mailsTo(sendMail, paula.email).find((x) => isShort(x) && x.subject.includes(n.name)), 5000, "short email");
-    expect(s.subject).toBe(`You've been added to ${n.name}`);
-    expect(mailsTo(sendMail, paula.email).filter(isWelcome)).toHaveLength(0);
+    await sleep(QUIET_MS);
+    expect(mailsTo(sendMail, paula.email).filter((x) => (isShort(x) || isWelcome(x)) && x.subject.includes(n.name))).toHaveLength(0);
+    expect(await nestInviteCount(paula.email, n.id)).toBeGreaterThanOrEqual(1);
   });
 });
 
@@ -792,8 +798,10 @@ describe("S1 unsubscribe and the per-nest email switch", () => {
       link = unsubscribeUrl(await welcomeFor(dana, n.name));
     })());
 
+  // TD-7: superseded by prd-s4 §8 "Opt-out migration (C4)", EX-237 and EX-297: a per-nest opt-out is
+  // email_prefs(user, nest, 'off'); turning it back on leaves no 'off' row.
   const optouts = async (nestId: string, email: string) =>
-    (await dbAll("SELECT * FROM nest_email_optouts WHERE nest_id = ? AND user_id = ?", [nestId, await userIdOf(email)])).length;
+    (await dbAll("SELECT * FROM email_prefs WHERE nest_id = ? AND user_id = ? AND mode = 'off'", [nestId, await userIdOf(email)])).length;
 
   it("EX-62 a link scanner's GET of the unsubscribe URL gets a page with a button and writes nothing", async () => {
     await setup();

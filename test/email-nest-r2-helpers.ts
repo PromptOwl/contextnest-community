@@ -23,7 +23,7 @@ import { createSign, randomUUID, randomBytes } from "crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
-import { defaultEnv, header, mailsTo, type Mail } from "./email-nest-r1-helpers.js";
+import { defaultEnv, header, mailsTo, model, type Mail } from "./email-nest-r1-helpers.js";
 
 export * from "./email-nest-r1-helpers.js";
 
@@ -439,6 +439,12 @@ export async function seedAsks(n: number, row: { surface: string; userId: string
   }
 }
 
+/** Delete the asks seeded for `userId` (TD-3: keeps a server-wide seed from leaking into later examples). */
+export async function clearSeededAsks(userId: string) {
+  const db = await dbLazy();
+  await db.run("DELETE FROM hootie_asks WHERE user_id = ?", [userId]);
+}
+
 // ─── Time (S4) ────────────────────────────────────────────────────────────
 
 /** Offset (ms) of `tz` from UTC at instant `t`. */
@@ -713,8 +719,10 @@ function lazyHelpers() {
 }
 
 /** Everything the scripted model was shown in rounds after `from` (system + messages). */
+// TD-1: read the statically imported `model`. A dynamic import after
+// createTestApp's vi.resetModules() would evaluate the helper again and return
+// a fresh `model` whose calls stay empty; the model mock closes over this one.
 export async function modelInputSince(from: number): Promise<string> {
-  const { model } = await import("./email-nest-r1-helpers.js");
   return model.calls
     .slice(from)
     .map((c) => c.system + "\n" + JSON.stringify(c.messages))
@@ -830,7 +838,8 @@ export function groupLines(text: string, label: string): string[] {
   const out: string[] = [];
   for (let k = i + 1; k < lines.length; k++) {
     if (!lines[k].startsWith("- ") && !lines[k].startsWith("  ")) break;
-    if (lines[k].startsWith("- ")) out.push(lines[k].slice(2));
+    // TD-4: "- and N more" (prd-s4 §7.1) is the overflow line, not an item.
+    if (lines[k].startsWith("- ") && !/^- and \d+ more$/.test(lines[k])) out.push(lines[k].slice(2));
   }
   return out;
 }

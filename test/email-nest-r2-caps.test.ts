@@ -30,6 +30,7 @@ import {
   header,
   replyAddressOf,
   seedAsks,
+  clearSeededAsks,
   userIdOf,
   callTool,
   type Mail,
@@ -150,12 +151,18 @@ describe("S2 the email sub-caps (§5.4)", () => {
     const n = await nestFor();
     const lee = await fx.addNew(n, priya, { email: fx.fresh("lee") });
     const other = await nestFor();
-    for (let i = 0; i < 50; i++) await seedAsks(20, { surface: "email", userId: randomUUID(), nestId: i < 5 ? randomUUID() : other.id });
-    const since = fx.mark();
-    const r = await fx.reply(lee, "What did we decide?");
-    const m = await reTo(lee.email, since, "the server sub-cap refusal");
-    expect(await outcome(r.sesId)).toMatch(/^capped\|/);
-    expect(m.text).toContain("This nest has answered all the email questions it can today. Try tomorrow, or open the nest.");
+    // TD-3: one seed user, deleted afterwards, so the server's day is not used up for EX-100.
+    const seedUser = randomUUID();
+    try {
+      for (let i = 0; i < 50; i++) await seedAsks(20, { surface: "email", userId: seedUser, nestId: i < 5 ? randomUUID() : other.id });
+      const since = fx.mark();
+      const r = await fx.reply(lee, "What did we decide?");
+      const m = await reTo(lee.email, since, "the server sub-cap refusal");
+      expect(await outcome(r.sesId)).toMatch(/^capped\|/);
+      expect(m.text).toContain("This nest has answered all the email questions it can today. Try tomorrow, or open the nest.");
+    } finally {
+      await clearSeededAsks(seedUser);
+    }
   });
 
   it("EX-44 (config) EMAIL_ASK_PER_NEST_DAY=2: the third email question in N is refused", async () => {

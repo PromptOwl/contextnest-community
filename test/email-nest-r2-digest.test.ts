@@ -524,28 +524,45 @@ describe("S4 the digest shows only what Dana can open now, with current titles",
   });
 
   it("EX-307 a private channel 'Leads' (a chat nest) has 2 mentions and 5 replies for Dana: PRIVATE CHANNEL \"Leads\", counts only, no titles or text, only the Open link", async () => {
-    const mon = week();
-    setNow(ny(mon, "12:00"));
-    const sc = await s4.scene({ nests: ["Pricing research", "Leads"], docs: [{ title: "Lead list TITLE_SENTINEL", content: "x" }] });
-    const [parent, leads] = sc.nests;
-    const { getDb } = await import("../src/db/client.js");
-    await getDb().run(
-      "INSERT INTO container_nests (nest_id, parent_nest_id, container_id, kind, created_by, created_at, sync_pending) VALUES (?, ?, ?, 'channel', ?, ?, 0)",
-      [leads.id, parent.id, `nodes/channels/leads-${randomUUID().slice(0, 6)}`, sc.priya.userId, new Date().toISOString()],
-    );
-    for (let i = 0; i < 2; i++) await inbox({ nestId: leads.id, userEmail: sc.dana.email, kind: "mention", subjectId: sc.docs[1][0], message: `MESSAGE_SENTINEL mention ${i}` }, sc.priya.email);
-    for (let i = 0; i < 5; i++) await inbox({ nestId: leads.id, userEmail: sc.dana.email, kind: "comment_reply", subjectId: sc.docs[1][0], message: `MESSAGE_SENTINEL reply ${i}` }, sc.priya.email);
-    const since = s4.mark();
-    await s4.at(ny(addDays(mon, 1), "08:00:30"));
-    const all = s4.gatedTo(sc.dana.email, since);
-    const m = all.find(isDigest) ?? one(all);
-    expect(m.text).toContain('PRIVATE CHANNEL "Leads"');
-    expect(m.text).toContain("Mentions (2)");
-    expect(m.text).toContain("Replies and comments (5)");
-    for (const part of [m.text, m.html]) {
-      expect(part).not.toContain("TITLE_SENTINEL");
-      expect(part).not.toContain("MESSAGE_SENTINEL");
-      expect(part).not.toContain(encodeURIComponent(sc.docs[1][0]));
+    // TD-5: the chat nest is made through the channel API and Dana is a member of the channel,
+    // so she can read the chat nest (a chat nest's rows go only to people who can read it).
+    const prevChat = process.env.TEAM_CHAT_ENABLED;
+    process.env.TEAM_CHAT_ENABLED = "true";
+    try {
+      const mon = week();
+      setNow(ny(mon, "12:00"));
+      const sc = await s4.scene({ nests: ["Pricing research"] });
+      const parent = sc.nests[0];
+      const ch = await s4.req("POST", `/nests/${parent.id}/channels`, { name: "Leads", purpose: "Leads", private: true, own_nest: true }, sc.priya.apiKey);
+      expect(ch.status, JSON.stringify(ch.data)).toBe(201);
+      const channelName = String(ch.data.channel.name);
+      const leadsId = String(ch.data.channel.nest?.id ?? "");
+      expect(leadsId, JSON.stringify(ch.data)).not.toBe("");
+      const leadsName = String(ch.data.channel.nest?.name ?? channelName);
+      expect(leadsName.toLowerCase()).toBe("leads");
+      const join = await s4.req("POST", `/nests/${parent.id}/channels/${encodeURIComponent(channelName)}/members`, { member: sc.dana.email, confirm_nest: true }, sc.priya.apiKey);
+      expect(join.status, JSON.stringify(join.data)).toBeLessThan(300);
+      const doc = await s4.req("POST", `/nests/${leadsId}/nodes`, { title: "Lead list TITLE_SENTINEL", content: "x" }, sc.priya.apiKey);
+      expect(doc.status, JSON.stringify(doc.data)).toBeLessThan(300);
+      const docId = String(doc.data.node.id);
+      await s4.readAll(sc.dana);
+      for (let i = 0; i < 2; i++) await inbox({ nestId: leadsId, userEmail: sc.dana.email, kind: "mention", subjectId: docId, message: `MESSAGE_SENTINEL mention ${i}` }, sc.priya.email);
+      for (let i = 0; i < 5; i++) await inbox({ nestId: leadsId, userEmail: sc.dana.email, kind: "comment_reply", subjectId: docId, message: `MESSAGE_SENTINEL reply ${i}` }, sc.priya.email);
+      const since = s4.mark();
+      await s4.at(ny(addDays(mon, 1), "08:00:30"));
+      const all = s4.gatedTo(sc.dana.email, since);
+      const m = all.find(isDigest) ?? one(all);
+      expect(m.text).toContain(`PRIVATE CHANNEL "${leadsName}"`);
+      expect(m.text).toContain("Mentions (2)");
+      expect(m.text).toContain("Replies and comments (5)");
+      for (const part of [m.text, m.html]) {
+        expect(part).not.toContain("TITLE_SENTINEL");
+        expect(part).not.toContain("MESSAGE_SENTINEL");
+        expect(part).not.toContain(encodeURIComponent(docId));
+      }
+    } finally {
+      if (prevChat === undefined) delete process.env.TEAM_CHAT_ENABLED;
+      else process.env.TEAM_CHAT_ENABLED = prevChat;
     }
   });
 });

@@ -29,7 +29,7 @@ Run (Docker only): `docker run --rm --user 1000:1000 -e HOME=/tmp -v $PWD:/app -
 | EX-45 | S2 | AUTOMATED | email-nest-r2-settings.test.ts | EX-45 email_replies is off and Dana replies: the `off` refusal with the Open URL |
 | EX-46 | S2 | AUTOMATED | email-nest-r2-inbound.test.ts | EX-46 with EMAIL_NEST_REPLIES false, a POST to /email/inbound/sns is 404 ; EX-46 (control) with EMAIL_NEST_REPLIES true the same POST is acknowledged 200 |
 | EX-47 | S2 | AUTOMATED | email-nest-r2-inbound.test.ts | EX-47 no model is configured: nothing is sent, verdict `no_model` |
-| EX-48 | S2 | AUTOMATED | email-nest-r2-answer.test.ts | EX-48 the model errors with 'rate limited': "I couldn't answer: rate limited", verdict failed |
+| EX-48 | S2 | AUTOMATED | email-nest-r2-answer.test.ts | EX-48 the model errors with 'rate limited' (a 429): "I couldn't answer: <reason>", verdict failed, no raw provider text (TD-2) |
 | EX-49 | S2 | AUTOMATED | email-nest-r2-inbound.test.ts | EX-49 an out-of-office mail with Auto-Submitted: auto-replied is `loop`, nothing sent ; EX-49 (variants) Precedence bulk, X-Autoreply, X-Autorespond and List-Id are each `loop` ; EX-49 (control) Auto-Submitted: no is not a loop by itself |
 | EX-50 | S2 | AUTOMATED | email-nest-r2-inbound.test.ts | EX-50 a bounce with an empty Return-Path is `loop` ; EX-50 (variant) Return-Path MAILER-DAEMON is `loop` |
 | EX-51 | S2 | AUTOMATED | email-nest-r2-inbound.test.ts | EX-51 mail from NOTIFY_EMAIL_FROM is `loop` ; EX-51 (variant) mail from an address @EMAIL_REPLY_DOMAIN is `loop` |

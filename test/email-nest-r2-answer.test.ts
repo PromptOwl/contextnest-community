@@ -509,16 +509,20 @@ describe("S2 what the answer may hold (§5.6, §5.7)", () => {
 // ─── Failures (§5.3.5 q, §7.5) ────────────────────────────────────────────
 
 describe("S2 when the turn fails", () => {
-  it("EX-48 the model errors with 'rate limited': \"I couldn't answer: rate limited\", verdict failed", async () => {
+  // TD-2: prd.md §7.5 says `couldNotAnswer(reason)`; "rate limited" is the example's shorthand for the
+  // reason, not a licence to put the provider's raw error text in an email (§8: verdicts and ids only).
+  it("EX-48 the model errors with 'rate limited' (a 429): \"I couldn't answer: <reason>\", verdict failed, no raw provider text", async () => {
     const n = await pricing(tag());
     const dana = await fx.addNew(n, priya);
     model.mode = "error";
-    model.error = new Error("rate limited");
+    model.error = Object.assign(new Error("rate limited: upstream req_internal_7f3a org-secret-xyz"), { status: 429 });
     const since = fx.mark();
     const r = await fx.reply(dana, "What did we decide on the Team tier?");
     const m = await answerTo(dana.email, since, "the failed refusal");
     expect(await outcome(r.sesId)).toMatch(/^failed\|/);
-    expect(m.text).toContain("I couldn't answer: rate limited");
+    expect(m.text).toMatch(/I couldn't answer: \S/);
+    expect(m.text).not.toContain("req_internal_7f3a");
+    expect(m.text).not.toContain("org-secret-xyz");
     expect(m.subject).toBe(`Re: ${dana.subject}`);
   });
 
