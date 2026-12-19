@@ -393,12 +393,26 @@ async function applyMyNestRecipeOnce(
   if (seeded) throw new ConflictError("This nest already has a recipe.");
   // The pick itself is the guard: one conditional UPDATE wins, across server
   // processes too (the per-person chain above only orders calls in this one).
-  const pick = recipe.libraryNestId ? `${recipe.libraryNestId}:${recipe.seedId}` : recipe.seedId;
-  const won = await db.run("UPDATE user_onboarding SET recipe_pick = ? WHERE user_id = ? AND nest_id = ? AND recipe_pick IS NULL", [pick, userId, nest.id]);
+  // Keyed on the nest ("<nest id>|<recipe>"), so a pick for an earlier
+  // onboarding nest never blocks the one the person has now.
+  const pick = `${nest.id}|${recipe.libraryNestId ? `${recipe.libraryNestId}:${recipe.seedId}` : recipe.seedId}`;
+  const won = await db.run(
+    "UPDATE user_onboarding SET recipe_pick = ? WHERE user_id = ? AND nest_id = ? AND (recipe_pick IS NULL OR recipe_pick NOT LIKE ?)",
+    [pick, userId, nest.id, `${nest.id}|%`],
+  );
   if (!won.changes) throw new ConflictError("This nest already has a recipe.");
-  const applied = await applyRecipe(nest.id, recipe, userId, { keyId, agentSurface });
-  // A failed apply leaves nothing to keep: free the pick so the person can try again.
-  if (applied.status === "failed") await db.run("UPDATE user_onboarding SET recipe_pick = NULL WHERE user_id = ? AND recipe_pick = ?", [userId, pick]);
+  const free = () => db.run("UPDATE user_onboarding SET recipe_pick = NULL WHERE user_id = ? AND recipe_pick = ?", [userId, pick]);
+  let applied: RecipeApplied;
+  try {
+    applied = await applyRecipe(nest.id, recipe, userId, { keyId, agentSurface });
+  } catch (err) {
+    // applyRecipe reports failures in its result; anything thrown past it leaves nothing applied either.
+    await free();
+    throw err;
+  }
+  // A failed apply made nothing to keep: free the pick so the person can try again.
+  // A partial apply made something, so the pick stays and the nest keeps that recipe.
+  if (applied.status === "failed") await free();
   return { nest, recipe: applied };
 }
 

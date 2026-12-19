@@ -145,7 +145,8 @@ describe("EX-7 the pick is guarded in the database", () => {
     await jsonRequest(app, "POST", "/onboarding/nest", {}, rex.apiKey);
     const { getDb } = await import("../src/db/client.js");
     // Another process's pick landed first: its conditional UPDATE set the column.
-    await getDb().run("UPDATE user_onboarding SET recipe_pick = 'operations' WHERE user_id = ?", [rex.userId]);
+    const rexNest = ((await getDb().get("SELECT nest_id FROM user_onboarding WHERE user_id = ?", [rex.userId])) as { nest_id: string }).nest_id;
+    await getDb().run("UPDATE user_onboarding SET recipe_pick = ? WHERE user_id = ?", [`${rexNest}|operations`, rex.userId]);
     const r = await jsonRequest(app, "POST", "/onboarding/recipe", { recipe: "ideation" }, rex.apiKey);
     expect(r.status).toBe(409);
     const nestId = ((await getDb().get("SELECT nest_id FROM user_onboarding WHERE user_id = ?", [rex.userId])) as { nest_id: string }).nest_id;
@@ -155,7 +156,27 @@ describe("EX-7 the pick is guarded in the database", () => {
   it("EX-7 records the pick it applied", async () => {
     const { getDb } = await import("../src/db/client.js");
     const row = (await getDb().get("SELECT recipe_pick FROM user_onboarding WHERE user_id = ?", [pia.userId])) as { recipe_pick: string | null };
-    expect(row.recipe_pick).toBe("operations");
+    expect(row.recipe_pick).toBe(`${piaNest}|operations`);
+  });
+
+  it("EX-7 a pick for an earlier onboarding nest does not block the nest the person has now", async () => {
+    const lee = await registerUser(app, "lee@firstrun.test", "Lee");
+    await jsonRequest(app, "POST", "/onboarding/nest", {}, lee.apiKey);
+    const { getDb } = await import("../src/db/client.js");
+    await getDb().run("UPDATE user_onboarding SET recipe_pick = 'an-old-nest|operations' WHERE user_id = ?", [lee.userId]);
+    const r = await jsonRequest(app, "POST", "/onboarding/recipe", { recipe: "ideation" }, lee.apiKey);
+    expect(r.status).toBe(200);
+    expect(r.data.recipe.id).toBe("ideation");
+  });
+
+  it("EX-7 a nest that got a recipe when it was created answers 409 to a later pick", async () => {
+    await resetAuthRateLimit();
+    const kim = await registerUser(app, "kim@firstrun.test", "Kim");
+    const made = await jsonRequest(app, "POST", "/onboarding/nest", { recipe: "ideation" }, kim.apiKey);
+    expect(made.status).toBe(201);
+    const r = await jsonRequest(app, "POST", "/onboarding/recipe", { recipe: "operations" }, kim.apiKey);
+    expect(r.status).toBe(409);
+    expect(r.data.error).toBe("This nest already has a recipe.");
   });
 });
 

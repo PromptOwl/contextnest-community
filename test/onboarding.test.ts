@@ -477,6 +477,13 @@ describe("credentials that are not the person's own full credential", () => {
         body: JSON.stringify({ jsonrpc: "2.0", id: rpc++, method: "tools/call", params: { name: "context_onboarding_update", arguments: { action: "dismiss" } } }),
       });
       expect(await res.text()).not.toMatch(/Welcome screen: not shown/);
+      // apply_recipe is refused the same way (PO-1977).
+      const pick = await app.request("/mcp", {
+        method: "POST",
+        headers: { ...MCP_HEADERS, ...authed(key) },
+        body: JSON.stringify({ jsonrpc: "2.0", id: rpc++, method: "tools/call", params: { name: "context_onboarding_update", arguments: { action: "apply_recipe", recipe: "ideation" } } }),
+      });
+      expect(await pick.text()).not.toMatch(/Recipe ideation/);
     }
     // Nothing changed for the person.
     expect((await jsonRequest(app, "GET", "/onboarding", undefined, newbie.apiKey)).data.dismissed).toBe(false);
