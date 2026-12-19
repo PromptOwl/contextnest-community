@@ -261,8 +261,10 @@ describe("S3 context_ask_nest without a place (team chat off)", () => {
     expect(r.data.cited.map((c: any) => c.id)).not.toContain(salariesId);
     expect(model.calls.length).toBeGreaterThan(afterPanel);
     // One retrieval for one person: both turns were shown the same readable documents.
-    const panelInput = JSON.stringify(model.calls[afterPanel - 1].messages);
-    const mcpInput = JSON.stringify(model.calls[model.calls.length - 1].messages);
+    // Retrieved documents may sit in the system prompt or in messages; compare everything shown.
+    const shown = (c: { system: string; messages: any[] }) => c.system + "\n" + JSON.stringify(c.messages);
+    const panelInput = shown(model.calls[afterPanel - 1]);
+    const mcpInput = shown(model.calls[model.calls.length - 1]);
     for (const input of [panelInput, mcpInput]) {
       expect(input).toContain("three tiers");
       expect(input).not.toContain("SALARY_SENTINEL");

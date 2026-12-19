@@ -234,7 +234,7 @@ describe("S1 the welcome email to a new user", () => {
     expect(mails.filter(isWelcome)).toHaveLength(0);
     expect(mails.filter(isShort)).toHaveLength(0);
     expect(mails.filter(isInvite)).toHaveLength(1);
-    expect(await nestInviteCount(await userIdOf(dana), n.id)).toBeGreaterThanOrEqual(1);
+    expect(await nestInviteCount(dana, n.id)).toBeGreaterThanOrEqual(1);
   });
 
   it("EX-171 context_share_nest with no welcome_email sends the welcome email; email: welcome", async () => {
@@ -732,7 +732,7 @@ describe("S1 team shares: one email per member, To only", () => {
     await waitFor(() => mailsTo(sendMail, sam.email).find(isShort), 5000, "Sam's short email");
     await sleep(QUIET_MS);
     expect(mailsTo(sendMail, lee).filter((m) => isWelcome(m) || isShort(m))).toHaveLength(0);
-    expect(await nestInviteCount(await userIdOf(lee), n.id)).toBeGreaterThanOrEqual(1);
+    expect(await nestInviteCount(lee, n.id)).toBeGreaterThanOrEqual(1);
   });
 
   it("EX-175 (MCP parity) the context_nest_teams share action takes welcome_email: false", async () => {
@@ -742,7 +742,7 @@ describe("S1 team shares: one email per member, To only", () => {
     await waitFor(() => mailsTo(sendMail, sam.email).find(isShort), 5000, "Sam's short email");
     await sleep(QUIET_MS);
     expect(mailsTo(sendMail, lee).filter((m) => (isWelcome(m) || isShort(m)) && m.subject.includes(n.name))).toHaveLength(0);
-    expect(await nestInviteCount(await userIdOf(lee), n.id)).toBeGreaterThanOrEqual(1);
+    expect(await nestInviteCount(lee, n.id)).toBeGreaterThanOrEqual(1);
   });
 
   it("EX-141 a new person added to a team already shared with N gets one welcome email through the team", async () => {
@@ -818,15 +818,14 @@ describe("S1 unsubscribe and the per-nest email switch", () => {
     const row = (roster.data.collaborators as any[]).find((c) => c.email === dana);
     expect(row).toBeTruthy();
     await jsonRequest(app, "DELETE", `/nests/${n.id}/collaborators/${row.id}`, undefined, priya.apiKey);
-    const danaId = await userIdOf(dana);
-    const before = await nestInviteCount(danaId, n.id);
+    const before = await nestInviteCount(dana, n.id);
     sendMail.mockClear();
     const r = await add(n.id, dana);
     expect(r.status).toBe(201);
     expect(r.data.email).toBe("none");
     await sleep(QUIET_MS);
     expect(mailsTo(sendMail, dana).filter((m) => isWelcome(m) || isShort(m))).toHaveLength(0);
-    expect(await nestInviteCount(danaId, n.id)).toBeGreaterThan(before);
+    expect(await nestInviteCount(dana, n.id)).toBeGreaterThan(before);
   });
 
   it("EX-149 a bad unsubscribe token is 404 with the fixed text", async () => {
@@ -843,9 +842,28 @@ describe("S1 unsubscribe and the per-nest email switch", () => {
     const res = await app.request(pathOf(l2), { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: "" });
     expect(res.status).toBe(200);
     expect(await optouts(n2.id, d2)).toBe(1);
-    // Dana claims her invited account (is_invited → 0) and gets a credential.
+    // Dana claims her invited account the product's way: the temporary password from
+    // her invite email, then POST /auth/login (is_invited → 0), then she mints a key.
+    // (/auth/register answers 409 for an invited address by design.)
+    const invite = await waitFor(() => mailsTo(sendMail, d2).find(isInvite), 5000, "invite email");
+    const temp = invite.text.match(/Temporary password:\s*(\S+)/)?.[1];
+    expect(temp, "the invite email carries a temp password").toBeTruthy();
     await resetAuthRateLimit();
-    const danaUser = await registerUser(app, d2, "Dana Two");
+    const login = await app.request("/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: d2, password: temp }),
+    });
+    expect(login.status).toBe(200);
+    const cookie = (login.headers.get("set-cookie") || "").split(";")[0];
+    const keyRes = await app.request("/auth/keys", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookie },
+      body: JSON.stringify({ label: "dana-two" }),
+    });
+    const keyData: any = await keyRes.json();
+    expect(keyRes.status, JSON.stringify(keyData)).toBeLessThan(300);
+    const danaUser = { apiKey: keyData.key ?? keyData.apiKey ?? keyData.api_key };
     const me = await jsonRequest(app, "GET", `/nests/${n2.id}/email/me`, undefined, danaUser.apiKey);
     expect(me.status).toBe(200);
     expect(me.data.subscribed).toBe(false);

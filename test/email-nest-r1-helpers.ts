@@ -238,8 +238,12 @@ export async function userIdOf(email: string): Promise<string> {
   expect(row?.id, `user ${email} exists`).toBeTruthy();
   return row.id;
 }
-export async function nestInviteCount(userId: string, nestId: string): Promise<number> {
-  const row = await dbGet("SELECT COUNT(*) AS n FROM notifications WHERE kind = 'nest_invite' AND user_id = ? AND nest_id = ?", [userId, nestId]);
+/** The notifications inbox keys on user_email (migration 022), not user_id. */
+export async function nestInviteCount(email: string, nestId: string): Promise<number> {
+  const row = await dbGet(
+    "SELECT COUNT(*) AS n FROM notifications WHERE kind = 'nest_invite' AND LOWER(user_email) = LOWER(?) AND nest_id = ?",
+    [email, nestId],
+  );
   return Number(row?.n ?? 0);
 }
 
