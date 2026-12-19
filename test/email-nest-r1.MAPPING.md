@@ -124,6 +124,24 @@ In scope: 110 EX ids. Automated: 108. MANUAL: 2 (EX-132, EX-169).
 | EX-132 | MANUAL | Staging, clean Claude Code: connect with the deep link, authenticate as Dana, ask | See QA steps |
 | EX-169 | MANUAL | Staging, claude.ai custom connector with the deep link, sign in as Dana, ask | See QA steps |
 
+## Access-table gaps (rollup 1 access table, "Coverage gaps"; prd.md §11, D16, §21 A4)
+
+| Gap | Test file | Test name | Note |
+|---|---|---|---|
+| GAP R1-1 | `test/email-nest-r1-access-gaps.test.ts` | GAP R1-1 a stranger's GET /nests/:id/email/me is refused and hides the nest (404 or 403, no name, no subscribed) | Hidden: 403 or 404, no nest name |
+| GAP R1-2 | `test/email-nest-r1-access-gaps.test.ts` | GAP R1-2 a stranger's PUT /nests/:id/email/me { subscribed: false } is refused and writes nothing | Hidden: 403 or 404, no nest name |
+| GAP R1-3 | `test/email-nest-r1-access-gaps.test.ts` | GAP R1-3 context_nest_email on a nest the caller can't read: 'Nest not found or not accessible', read and set; nothing written |  |
+| GAP R1-4 | `test/email-nest-r1-access-gaps.test.ts` | GAP R1-4 (public) a reader who was never added: GET and PUT /nests/:id/email/me are 403, nothing changes | prd.md §21 A4: 403 on REST, UNAUTHORIZED_ACTION on MCP |
+| GAP R1-4 | `test/email-nest-r1-access-gaps.test.ts` | GAP R1-4 (org-visible) a reader who was never added: GET and PUT /nests/:id/email/me are 403, nothing changes | prd.md §21 A4: 403 on REST, UNAUTHORIZED_ACTION on MCP |
+| GAP R1-4 | `test/email-nest-r1-access-gaps.test.ts` | GAP R1-4 (public) the same reader: context_nest_email read and set are UNAUTHORIZED_ACTION, nothing changes | prd.md §21 A4: 403 on REST, UNAUTHORIZED_ACTION on MCP |
+| GAP R1-4 | `test/email-nest-r1-access-gaps.test.ts` | GAP R1-4 (org-visible) the same reader: context_nest_email read and set are UNAUTHORIZED_ACTION, nothing changes | prd.md §21 A4: 403 on REST, UNAUTHORIZED_ACTION on MCP |
+| GAP R1-5 | `test/email-nest-r1-access-gaps.test.ts` | GAP R1-5 (public) the same reader: context_ask_nest is refused 'Not found' (D16) on /mcp, /nests/<id>/mcp and the deep link; no model call, no ask counted |  |
+| GAP R1-5 | `test/email-nest-r1-access-gaps.test.ts` | GAP R1-5 (org-visible) the same reader: context_ask_nest is refused 'Not found' (D16) on /mcp, /nests/<id>/mcp and the deep link; no model call, no ask counted |  |
+| GAP R1-6 | `test/email-nest-r1-access-gaps.test.ts` | GAP R1-6 Ops (license admin, not added): GET and PUT /nests/:id/email/me are refused; nothing written |  |
+| GAP R1-6 | `test/email-nest-r1-access-gaps.test.ts` | GAP R1-6 Ops: context_nest_email read and set on N are hidden (not found), and nothing is written |  |
+| GAP R1-7 | `test/email-nest-r1-access-gaps.test.ts` | GAP R1-7 Ops: context_ask_nest at the deep link /mcp/nests/<N> is refused (D16); no model call, no ask counted |  |
+| GAP R1-8 | `test/email-nest-r1-access-gaps.test.ts` | GAP R1-8 PUT /nests/:id/email/me with Dana's read-only key is 403; her switch is unchanged |  |
+
 ## MANUAL QA steps
 
 **EX-132 (Claude Code, staging).** Staging must have `MCP_OAUTH_ENABLED=true`, `PUBLIC_BASE_URL` set exactly, `HOOTIE_ENABLED=true` and a model credential.
