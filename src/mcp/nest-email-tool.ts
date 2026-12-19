@@ -23,6 +23,7 @@ import { isNestEmailMode, nestMode, NEST_MODE_REFUSAL, setNestMode, type NestEma
 import { emailSettingsText, emailSettingsView, findMemberNest, SCOPED_KEY_ACCOUNT_REFUSAL, updateEmailSettings } from "../notify/email-settings.js";
 import { nestEmailReplies, repliesAvailable, setNestEmailReplies } from "../email-nest/replies.js";
 import { READ_ONLY_KEY_REFUSAL } from "./channel-tools.js";
+import { mayManageNestEmail, NEST_EMAIL_NOT_MEMBER } from "../email-nest/member.js";
 import { toolError, type McpToolContext, type ToolResult } from "./tools.js";
 
 export const NEST_EMAIL_TOOL = "context_nest_email";
@@ -121,6 +122,13 @@ export const AGENTS_NO_EMAIL = "Agents don't receive email.";
 const ONLY_ADMIN = "Only the owner or an admin of this nest can turn email to it on or off.";
 
 export async function runNestEmailTool(args: Record<string, any>, ctx: McpToolContext): Promise<ToolResult> {
+  // Only a person added to the nest reads or sets their own email for it (prd.md
+  // §11, §21 A4; prd-s4 §11): not a public or org-visible reader, not a server
+  // admin through the override. The replies switch alone is the nest's setting,
+  // with its own rule below (owner, admin, license-admin).
+  const member = await mayManageNestEmail(ctx.nestId, ctx.userId);
+  const repliesOnly = given(args.email_replies) && !given(args.mode) && !given(args.subscribed);
+  if (!member && !repliesOnly) return toolError(NEST_EMAIL_NOT_MEMBER, "UNAUTHORIZED_ACTION");
   const read = async (prefix?: string): Promise<ToolResult> => {
     const mode = await nestMode(ctx.userId, ctx.nestId);
     const email_replies = await nestEmailReplies(ctx.nestId);
@@ -149,6 +157,10 @@ export async function runNestEmailTool(args: Record<string, any>, ctx: McpToolCo
     await setNestMode(ctx.userId, ctx.nestId, mode);
   }
   if (given(args.email_replies)) await setNestEmailReplies(ctx.nestId, args.email_replies === true);
+  if (!member) {
+    const on = args.email_replies === true;
+    return { text: `Saved. Email to this nest is ${on ? "on" : "off"}.`, data: { email_replies: on } };
+  }
   return read("Saved.");
 }
 
@@ -180,7 +192,7 @@ export async function runEmailSettingsTool(
   let nestId: string | null = null;
   if (given(args.nest_mode)) {
     const ref = typeof args.nest === "string" ? args.nest.trim() : "";
-    if (ctx.perNest && (!ref || ref === ctx.onlyNestId)) nestId = ctx.onlyNestId;
+    if (ctx.perNest && (!ref || ref === ctx.onlyNestId) && ctx.onlyNestId && (await mayManageNestEmail(ctx.onlyNestId, ctx.userId))) nestId = ctx.onlyNestId;
     else {
       const found = ref ? await findMemberNest(ctx.userId, ref, ctx.onlyNestId) : null;
       if (!found) {

@@ -50,7 +50,12 @@ async function memberNests(userId: string, onlyNestId: string | null): Promise<A
     seen.add(n.id);
     all.push({ id: n.id, name: n.name });
   }
-  return onlyNestId ? all.filter((n) => n.id === onlyNestId) : all;
+  const { mayManageNestEmail } = await import("../email-nest/member.js");
+  // Only nests the person was added to: not one they read through its
+  // visibility or a server admin's override (prd.md §21 A4, prd-s4 §11).
+  const mine: Array<{ id: string; name: string }> = [];
+  for (const n of onlyNestId ? all.filter((x) => x.id === onlyNestId) : all) if (await mayManageNestEmail(n.id, userId)) mine.push(n);
+  return mine;
 }
 
 export async function emailSettingsView(userId: string, onlyNestId: string | null): Promise<EmailSettingsView> {

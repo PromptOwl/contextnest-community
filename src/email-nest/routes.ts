@@ -21,6 +21,7 @@ import { escapeHtml } from "../notify/email-render.js";
 import { ValidationError } from "../shared/errors.js";
 import { parseAnyUnsubscribeToken, verifyAnyUnsubscribeMac } from "./address.js";
 import { isNestEmailMode, nestMode, setAccountMode, setNestMode, NEST_MODE_REFUSAL } from "../notify/email-prefs.js";
+import { requireNestEmailMember } from "./member.js";
 import { tryConsume } from "../shared/rate-limit.js";
 import { config } from "../config.js";
 import { connectPageUrl } from "../shared/connect-copy.js";
@@ -204,12 +205,14 @@ export const emailMeRoutes = new Hono<AuthEnv>();
 
 /** `{ mode, subscribed }`: the nest's override (or inherit), and rollup 1's shorthand (not off). */
 emailMeRoutes.get("/email/me", async (c) => {
+  await requireNestEmailMember(c.req.param("nestId")!, c.get("userId"));
   const mode = await nestMode(c.get("userId"), c.req.param("nestId")!);
   return c.json({ mode, subscribed: mode !== "off" });
 });
 
 /** `{ mode }` (digest, digest_twice, now, off or inherit), or rollup 1's `{ subscribed }` (false → off, true → inherit). */
 emailMeRoutes.put("/email/me", async (c) => {
+  await requireNestEmailMember(c.req.param("nestId")!, c.get("userId"));
   const body = await c.req.json<{ subscribed?: unknown; mode?: unknown }>().catch(() => ({}) as { subscribed?: unknown; mode?: unknown });
   const nestId = c.req.param("nestId")!;
   let mode: string;
