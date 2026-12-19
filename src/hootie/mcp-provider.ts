@@ -45,6 +45,7 @@ import {
 import { READ_KEY_TOOL_VIEWS } from "../mcp/channel-tools.js";
 import { CHAT_READ_KEY_TOOL_VIEWS } from "../mcp/chat-tools.js";
 import { HIRE_READ_KEY_TOOL_VIEWS } from "../mcp/hire-tools.js";
+import { NEST_EMAIL_READ_KEY_VIEWS } from "../mcp/nest-email-tool.js";
 import { STREAM_TOOL, streamToolEnabled } from "../mcp/stream-tool.js";
 import { isAgentOrgTool } from "../mcp/agent-tools.js";
 import { isMyWorkTool, runMyWorkTool } from "../mcp/my-work-tools.js";
@@ -81,7 +82,7 @@ export interface RegistryEntry {
   asks?: true;
 }
 
-const VIEWS = { ...READ_KEY_TOOL_VIEWS, ...CHAT_READ_KEY_TOOL_VIEWS, ...HIRE_READ_KEY_TOOL_VIEWS };
+const VIEWS = { ...READ_KEY_TOOL_VIEWS, ...CHAT_READ_KEY_TOOL_VIEWS, ...HIRE_READ_KEY_TOOL_VIEWS, ...NEST_EMAIL_READ_KEY_VIEWS };
 
 /** Reads by the same two allowlists the MCP endpoints keep (fail-safe: a new
  *  tool nobody classified is a write). */

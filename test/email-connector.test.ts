@@ -108,13 +108,16 @@ describe("email connector", () => {
     const temp = /Temporary password: (\w+)/.exec(signIn.text)![1];
     const login = await jsonRequest(app, "POST", "/auth/login", { email: "bob@acme.com", password: temp });
     expect(login.status).toBe(200);
-    expect(msg.from).toBe("nest@test.local");
+    // Bob is new to ContextNest, so the share email is the welcome email
+    // (Email a nest §5.1): From "ContextNest" at NOTIFY_EMAIL_FROM.
+    expect(msg.from).toEqual({ name: "ContextNest", address: "nest@test.local" });
     expect(msg.subject).toContain("Mail Nest");
-    expect(msg.text).toContain("You've been given Editor access to Mail Nest");
+    expect(msg.text).toContain("Editor (read and edit)");
     // Multipart: a branded HTML part is sent alongside the plain-text fallback,
-    // *bold* markup is rendered, and the raw shortcode markers don't leak.
+    // and the raw shortcode markers don't leak. (The welcome email has no
+    // *bold* markup to render; the governance-email bold check lives in the
+    // nest-name test below and in email-template tests.)
     expect(msg.html).toContain("ContextNest");
-    expect(msg.html).toContain("<strong>");
     expect(msg.html).not.toContain(":key:");
     expect(msg.text).not.toContain("*");
     // The document/nest link is derived from the request origin — no
@@ -123,7 +126,7 @@ describe("email connector", () => {
     expect(msg.html).toContain("http://localhost/?nest=");
     // Bob has never signed in → the link prefills and guides the login page.
     expect(msg.html).toContain("invite=bob%40acme.com");
-    expect(msg.html).toContain(">Open nest<");
+    expect(msg.html).toContain(">Open the nest<");
     expect(msg.disableFileAccess).toBe(true);
     expect(msg.disableUrlAccess).toBe(true);
     expect(msg.raw).toBeUndefined();

@@ -11,7 +11,7 @@ import { isSystemUser } from "../auth/systems.js";
 import { v4 as uuid } from "uuid";
 import { getDb } from "../db/client.js";
 import { notifyNestEvent } from "../notify/notify.js";
-import { sendEmailToRecipient } from "../notify/email.js";
+import { sendShareEmail, type ShareEmail } from "../email-nest/share.js";
 import { findOrCreateInvitedUser } from "../auth/invited-user.js";
 import { notifyNestInvite } from "../governance/notify-service.js";
 import { nestName, docLink } from "../governance/title-resolver.js";
@@ -42,7 +42,11 @@ export async function addCollaborator(params: {
   callerPermission?: NestPermission;
   /** Request origin, for building the notification's nest link. */
   baseUrl?: string;
-}): Promise<NestCollaborator> {
+  /** Send the welcome email to a person new to ContextNest (default true; PRD §5.1). */
+  welcome?: boolean;
+  /** The sharer's note, for the welcome email only (≤500 characters, checked by the caller). */
+  note?: string | null;
+}): Promise<{ collaborator: NestCollaborator; email: ShareEmail }> {
   await (await import("./system-nest-guard.js")).assertNotSystemNest(params.nestId, "share");
   const { nestId } = params;
   // A channel's own nest (PO-1555): its people come from the channel only.
@@ -88,6 +92,7 @@ export async function addCollaborator(params: {
   // Resolve the target user, creating a placeholder for an unregistered email
   // (they claim it by registering with the same address — see auth claim flow).
   let userId = params.userId;
+  let createdNow = false;
   if (!userId && params.email) {
     // Reject a malformed address BEFORE it becomes a placeholder user — the
     // client validates too, but a direct API call must not slip junk in.
@@ -95,12 +100,12 @@ export async function addCollaborator(params: {
       throw new ValidationError("Enter a valid email address.");
     }
     // A new address gets an account + the sign-in email (temp password).
-    userId = (
-      await findOrCreateInvitedUser(params.email, {
-        invitedBy: params.grantedByEmail,
-        baseUrl: params.baseUrl,
-      })
-    ).id;
+    const invited = await findOrCreateInvitedUser(params.email, {
+      invitedBy: params.grantedByEmail,
+      baseUrl: params.baseUrl,
+    });
+    userId = invited.id;
+    createdNow = invited.created;
   }
   if (!userId) {
     throw new ValidationError("user_id or email is required");
@@ -200,29 +205,26 @@ export async function addCollaborator(params: {
   );
 
   // Direct-to-invitee surfaces, independent of the team-channel notifyNestEvent
-  // above: a rich email at the invitee's OWN address + a Hootie inbox row, so
-  // the person added actually hears about it (not just a shared team inbox).
-  // Both best-effort — a delivery failure must never fail the invite.
-  const invitee = (await db.get(
-    "SELECT email, is_invited FROM users WHERE id = ?",
-    [userId],
-  )) as { email?: string; is_invited?: number } | undefined;
+  // above: the share email at the invitee's OWN address (src/email-nest/share.ts:
+  // the welcome email for someone new, today's short email otherwise) + an
+  // inbox row, so the person added actually hears about it. Best-effort — a
+  // delivery failure must never fail the invite.
+  const invitee = (await db.get("SELECT email FROM users WHERE id = ?", [userId])) as { email?: string } | undefined;
   const inviteeEmail = params.email || invitee?.email;
+  let email: ShareEmail = "none";
   if (inviteeEmail) {
-    // Never signed in yet → ?invite= so the login page prefills and guides them.
-    const nestLink = docLink(nestId, undefined, params.baseUrl);
-    void sendEmailToRecipient(inviteeEmail, {
-      status: "shared",
-      docTitle: shareNestName,
-      path: shareNestName,
-      link:
-        nestLink && invitee?.is_invited === 1
-          ? `${nestLink}&invite=${encodeURIComponent(inviteeEmail)}`
-          : nestLink,
-      actor: inviteeEmail,
+    email = await sendShareEmail(nestId, userId, {
       permission: params.permission,
-      by: params.grantedByEmail || undefined,
-    }, { nestId });
+      by: granterId,
+      note: params.note ?? null,
+      viaTeam: null,
+      welcome: params.welcome !== false,
+      baseUrl: params.baseUrl,
+      createdNow,
+    }).catch((err) => {
+      console.error("[share] share email failed", err instanceof Error ? err.message : err);
+      return "none" as const;
+    });
     const granter = (await db.get("SELECT name, email FROM users WHERE id = ?", [granterId])) as { name?: string | null; email?: string } | undefined;
     // Awaited, unlike the email: a local insert, there for their very next inbox read.
     await notifyNestInvite({
@@ -234,8 +236,9 @@ export async function addCollaborator(params: {
     });
   }
 
-  return (await db.get(
+  const collaborator = (await db.get(
     "SELECT * FROM nest_collaborators WHERE id = ?",
     [collabId],
   )) as NestCollaborator;
+  return { collaborator, email };
 }

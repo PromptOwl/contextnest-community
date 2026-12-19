@@ -16,8 +16,8 @@ import { getDb } from "../db/client.js";
 import type { Querier } from "../db/adapter.js";
 import { normalizeEmail } from "../shared/email.js";
 import { config, isEmailish } from "../config.js";
-import { sendEmailToRecipient } from "../notify/email.js";
-import { nestName, docLink } from "./title-resolver.js";
+import { sendTeamShareEmails, type ShareEmail } from "../email-nest/share.js";
+import { nestName } from "./title-resolver.js";
 import { notifyNestInvite } from "./notify-service.js";
 import { collabPermToRole, teamRoleToPermission } from "./roles.js";
 import { assertCanGrant, permissionClass } from "../auth/seats.js";
@@ -396,7 +396,7 @@ export async function addMember(params: {
     throw new ValidationError("Enter a valid email address.");
   }
   await assertTeamRolesFit(params.teamId, [params]);
-  const { userId: resolvedId, email: resolvedEmail } =
+  const { userId: resolvedId, email: resolvedEmail, created } =
     await resolveMemberIdentity(params);
   await mutateMembers(params.teamId, (members) => {
     if (members.some((m) => m.userId === resolvedId)) {
@@ -409,7 +409,15 @@ export async function addMember(params: {
       { userId: resolvedId, email: resolvedEmail, role: params.role as TeamMemberRole },
     ];
   });
-  await settleGainedTeamAccess(await nestsSharingTeam(params.teamId), [resolvedId]);
+  const sharing = await nestsSharingTeam(params.teamId);
+  await settleGainedTeamAccess(sharing, [resolvedId]);
+  // A member joining a team that is already shared hears about each nest (PRD §5.1.2).
+  await sendTeamShareEmails({
+    nestIds: sharing,
+    teamName: row.name,
+    members: [{ userId: resolvedId, role: params.role, createdNow: created }],
+    by: params.callerUserId,
+  }).catch(() => {});
   return enrichTeam(rowToTeam(await loadTeamRow(params.teamId)));
 }
 
@@ -430,7 +438,7 @@ export async function addMember(params: {
 export async function resolveMemberIdentity(params: {
   email?: string;
   userId?: string;
-}): Promise<{ userId: string; email: string }> {
+}): Promise<{ userId: string; email: string; created?: boolean }> {
   const db = getDb();
   if (params.userId) {
     const u = (await db.get("SELECT email FROM users WHERE id = ?", [
@@ -445,8 +453,8 @@ export async function resolveMemberIdentity(params: {
     throw new ValidationError("user_id or email is required");
   }
   const { findOrCreateInvitedUser } = await import("../auth/invited-user.js");
-  const { id } = await findOrCreateInvitedUser(requested);
-  return { userId: id, email: requested };
+  const { id, created } = await findOrCreateInvitedUser(requested);
+  return { userId: id, email: requested, created };
 }
 
 /**
@@ -494,6 +502,12 @@ export async function replaceTeamRoster(params: {
   const nests = await nestsSharingTeam(params.teamId);
   await settleLostTeamAccess(nests, dropped);
   await settleGainedTeamAccess(nests, added);
+  await sendTeamShareEmails({
+    nestIds: nests,
+    teamName: row.name,
+    members: params.members.filter((m) => added.includes(m.userId)),
+    by: params.callerUserId,
+  }).catch(() => {});
   return enrichTeam(rowToTeam(await loadTeamRow(params.teamId)));
 }
 
@@ -653,7 +667,11 @@ export async function shareTeamWithNest(params: {
    *  the share grants nothing new, so it asks no billing confirm, does not
    *  turn stewardship on and tells nobody they were given access. */
   fromNestMembers?: boolean;
-}): Promise<SharedTeamRef[]> {
+  /** Send the welcome email to members new to ContextNest (default true; PRD §5.1). */
+  welcome?: boolean;
+  /** The sharer's note, for welcome emails only. */
+  note?: string | null;
+}): Promise<{ teams: SharedTeamRef[]; email: Record<string, ShareEmail> }> {
   await (await import("../nests/system-nest-guard.js")).assertNotSystemNest(params.nestId, "share");
   const db = getDb();
   let sharedMembers: TeamMember[] = [];
@@ -727,57 +745,45 @@ export async function shareTeamWithNest(params: {
     return refs;
   });
   // Made from the nest's own people: nobody gained anything, so nothing to settle or tell.
-  if (params.fromNestMembers) return refs;
+  if (params.fromNestMembers) return { teams: refs, email: {} };
   await settleGainedAccess(params.nestId, sharedMembers.map((m) => m.userId));
 
-  // Tell every team member the nest was shared with them: an email per
-  // distinct role (each carries a different access level) plus an inbox row
-  // each, the same surface a direct invite lands in. Best-effort so neither a
-  // dead SMTP nor a failed insert fails the share. Skip the person sharing.
+  // Tell every team member the nest was shared with them: one email each, To
+  // only (src/email-nest/share.ts: the welcome email for someone new, the
+  // short email otherwise), plus an inbox row each, the same surface a direct
+  // invite lands in. Best-effort so neither a dead SMTP nor a failed insert
+  // fails the share. Skip the person sharing.
+  let email: Record<string, ShareEmail> = {};
   try {
-    const caller = (await db.get("SELECT email FROM users WHERE id = ?", [
-      params.callerUserId,
-    ])) as { email?: string } | undefined;
-    const callerEmail = caller?.email?.toLowerCase();
+    const members = sharedMembers.filter((m) => m.email && m.userId !== params.callerUserId);
+    email = await sendTeamShareEmails({
+      nestIds: [params.nestId],
+      teamName: sharedTeamName,
+      members,
+      by: params.callerUserId,
+      note: params.note ?? null,
+      welcome: params.welcome,
+      baseUrl: params.baseUrl,
+    });
     const shareNestName = await nestName(params.nestId);
-    const link = docLink(params.nestId, undefined, params.baseUrl);
-    const byRole = new Map<string, string[]>();
-    for (const m of sharedMembers) {
-      if (!m.email || m.email.toLowerCase() === callerEmail) continue;
-      const arr = byRole.get(m.role) ?? [];
-      arr.push(m.email);
-      byRole.set(m.role, arr);
-    }
-    for (const [role, emails] of byRole) {
-      if (emails.length === 0) continue;
-      void sendEmailToRecipient(emails, {
-        status: "shared",
-        docTitle: shareNestName,
-        path: shareNestName,
-        link,
-        permission: role,
-        by: caller?.email || undefined,
-      }, { nestId: params.nestId });
+    for (const m of members) {
       // The inbox message names the access level in collaborator terms, so a
       // team viewer reads "Viewer" the way a directly invited one does.
-      const permission = teamRoleToPermission(role) ?? role;
       // Awaited, unlike the email: a local insert costs nothing and the row
       // is then there for the member's very next inbox read.
-      for (const email of emails) {
-        await notifyNestInvite({
-          nestId: params.nestId,
-          inviteeEmail: email,
-          permission,
-          nestName: shareNestName,
-          viaTeam: sharedTeamName,
-        });
-      }
+      await notifyNestInvite({
+        nestId: params.nestId,
+        inviteeEmail: m.email,
+        permission: teamRoleToPermission(m.role) ?? m.role,
+        nestName: shareNestName,
+        viaTeam: sharedTeamName,
+      });
     }
   } catch (err) {
     console.error("[notify] team-share email fan-out failed", params.nestId, err);
   }
 
-  return refs;
+  return { teams: refs, email };
 }
 
 /**
@@ -823,7 +829,7 @@ export async function createTeamFromNest(params: {
   const team = await createTeam({ name: params.name, ownerId: params.callerUserId });
   try {
     const made = members.length ? await replaceTeamRoster({ teamId: team.id, members, callerUserId: params.callerUserId }) : await enrichTeam(team);
-    const teams = await shareTeamWithNest({ ...params, teamId: team.id, fromNestMembers: true });
+    const { teams } = await shareTeamWithNest({ ...params, teamId: team.id, fromNestMembers: true });
     return { team: made, teams };
   } catch (err) {
     await deleteTeam({ teamId: team.id, callerUserId: params.callerUserId }).catch(() => {});

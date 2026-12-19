@@ -371,11 +371,36 @@ export type EmailOutcome = "sent" | "failed" | "skipped" | "off";
 
 import { anySealedNest, nestIdFromLink, sealedNest } from "../surfaces/sealed.js";
 
+/**
+ * A nest email rendered by its own module (src/email-nest): the welcome email.
+ * Sent through the same path as every other email, with the extras it needs:
+ * `From: <fromName> <NOTIFY_EMAIL_FROM>`, extra headers (List-Unsubscribe),
+ * its own Message-ID, and a metadata-only log row (recipients, status, time;
+ * never the subject or body, PRD §5.7). No `raw` message, ever.
+ */
+export interface RenderedNestEmail {
+  subject: string;
+  text: string;
+  html: string;
+  fromName: string;
+  headers?: Record<string, string>;
+  messageId?: string;
+  /** Tokens to keep out of the log (the unsubscribe token). */
+  secrets?: string[];
+}
+const isRendered = (c: EmailEventDetails | RenderedNestEmail): c is RenderedNestEmail => "html" in c;
+/** CR/LF never reaches a header value. */
+const headerSafe = (v: string) => v.replace(/[\r\n]+/g, " ").trim();
+
 export async function sendEmailToRecipient(
   rawTo: string | string[],
-  details: EmailEventDetails,
+  content: EmailEventDetails | RenderedNestEmail,
   ctx: OutboundContext = {},
 ): Promise<EmailOutcome> {
+  const nestEmail = isRendered(content) ? content : null;
+  const details: EmailEventDetails = nestEmail
+    ? ({ status: "shared", docTitle: nestEmail.subject, path: "", link: "" } as EmailEventDetails)
+    : (content as EmailEventDetails);
   const from = config.NOTIFY_EMAIL_FROM;
   // A sealed personal nest (re-review R3-H1a/b): only its owner is emailed,
   // and the message log keeps metadata only (recordOutbound, via nestId).
@@ -409,7 +434,10 @@ export async function sendEmailToRecipient(
   const to = deliverableRecipients(rawTo);
   const hasRecipient = to.length > 0;
   if (!transportSettings() || !from) return "off";
-  const secrets = [details.tempPassword];
+  const secrets = [details.tempPassword, ...(nestEmail?.secrets ?? [])];
+  // Nest emails keep metadata only in the message log (PRD §5.7).
+  const logged = (subject: string | null, body: string | null) =>
+    nestEmail ? { subject: null, body: null } : { subject, body };
   if (!hasRecipient) {
     // Every address was a service identity (.invalid) — nothing to deliver,
     // but the log should still show the message was addressed and dropped.
@@ -417,7 +445,7 @@ export async function sendEmailToRecipient(
       channel: "email",
       ...ctx,
       recipients: Array.isArray(rawTo) ? rawTo : [rawTo],
-      subject: details.docTitle,
+      subject: logged(details.docTitle, null).subject,
       status: "skipped",
       error: "No deliverable recipient (service identities only).",
       secrets,
@@ -428,14 +456,18 @@ export async function sendEmailToRecipient(
   try {
     const transporter = await getTransporter();
     if (!transporter) return "off";
-    const { subject, text, html } = renderEmail(details);
+    const { subject, text, html } = nestEmail ?? renderEmail(details);
     rendered = { subject, text };
     const info = await sendMailWithRetry(transporter, {
-      from,
+      from: nestEmail ? { name: headerSafe(nestEmail.fromName), address: from } : from,
       ...recipientEnvelope(to, from),
-      subject,
+      subject: headerSafe(subject),
       text,
       html,
+      ...(nestEmail?.messageId ? { messageId: headerSafe(nestEmail.messageId) } : {}),
+      ...(nestEmail?.headers
+        ? { headers: Object.fromEntries(Object.entries(nestEmail.headers).map(([k, v]) => [k, headerSafe(v)])) }
+        : {}),
       disableFileAccess: true,
       disableUrlAccess: true,
     });
@@ -443,8 +475,7 @@ export async function sendEmailToRecipient(
       channel: "email",
       ...ctx,
       recipients: to,
-      subject,
-      body: text,
+      ...logged(subject, text),
       status: "sent",
       providerId: info?.messageId ?? null,
       secrets,
@@ -455,8 +486,7 @@ export async function sendEmailToRecipient(
       channel: "email",
       ...ctx,
       recipients: to,
-      subject: rendered.subject,
-      body: rendered.text,
+      ...logged(rendered.subject, rendered.text),
       status: "failed",
       error: err instanceof Error ? err.message : String(err),
       secrets,
