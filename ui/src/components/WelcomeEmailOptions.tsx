@@ -43,10 +43,12 @@ export const NEW_PERSON_LINE =
   "Someone new to ContextNest gets an account right away and a sign-in email with a temporary password.";
 
 /**
- * What the dialog says after an add (as a toast), from the server's `email` outcome. Only
- * the two cases a person would not expect; every other outcome is silent.
+ * What the dialog says after an add (as a toast), from the server's `email` outcome: the
+ * welcome that went out, and the two cases a person would not expect; every other
+ * outcome is silent.
  */
-export function shareEmailNotice(email: unknown, limit = 20): string | null {
+export function shareEmailNotice(email: unknown, limit = 20, who?: string): string | null {
+  if (email === "welcome") return `Added ${who || "them"} and sent them a welcome email.`;
   if (email === "not_requested") return "Added. No welcome email was sent; they'll see the nest when they sign in.";
   if (email === "not_sent_daily_limit") return `Added. We didn't send a welcome email: you've sent today's limit of ${limit}.`;
   return null;
@@ -56,7 +58,9 @@ export function shareEmailNotice(email: unknown, limit = 20): string | null {
 export function teamShareEmailNotice(email: unknown, limit = 20): string | null {
   if (!email || typeof email !== "object") return null;
   const outcomes = Object.values(email as Record<string, unknown>);
-  return shareEmailNotice(outcomes.find((o) => o === "not_sent_daily_limit") ?? outcomes.find((o) => o === "not_requested"), limit);
+  const notice = shareEmailNotice(outcomes.find((o) => o === "not_sent_daily_limit") ?? outcomes.find((o) => o === "not_requested"), limit);
+  if (notice) return notice;
+  return outcomes.includes("welcome") ? "Team shared. Members new to ContextNest got a welcome email." : null;
 }
 
 interface WelcomeEmailOptionsProps {

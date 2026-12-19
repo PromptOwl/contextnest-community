@@ -245,7 +245,7 @@ export function CollaboratorManager({
     try {
       const added = await api.addCollaborator(nestId, { email, permission: invitePermission, ...welcomeEmailFields(welcome) });
       // What happened to the welcome email, when it isn't what they'd expect (mock 04/05: a toast).
-      const emailNotice = shareEmailNotice(added?.email, welcomeEmailsPerSharerDay);
+      const emailNotice = shareEmailNotice(added?.email, welcomeEmailsPerSharerDay, email);
       if (emailNotice) toast.success(emailNotice);
       if (reviewers && inviteReviewer) {
         try {
