@@ -127,14 +127,15 @@ export function nestToolDefinitions() {
  * SDK answers an unregistered name "Tool … not found", which sends an agent
  * looking for a tool that exists; say what is actually wrong. Only for a
  * single tools/call naming a tool this endpoint really defines — an unknown
- * name stays unknown — and nothing is executed.
+ * name stays unknown — and nothing is executed. One code path for every MCP
+ * endpoint: per nest, server-level and the /mcp/nests/<id> deep link.
  */
-async function readOnlyKeyRefusal(req: Request): Promise<Response | null> {
+export async function readOnlyKeyRefusal(req: Request, defines: (name: string) => boolean): Promise<Response | null> {
   const msg = await peekJsonRpc(req);
   if (!msg || msg.method !== "tools/call") return null;
   const name = (msg.params as { name?: unknown } | undefined)?.name;
   if (typeof name !== "string" || MCP_READ_TOOLS.has(name)) return null;
-  if (!nestToolDefinitions().some((t) => t.name === name)) return null;
+  if (!defines(name)) return null;
   return Response.json({
     jsonrpc: "2.0",
     id: msg.id ?? null,
@@ -262,7 +263,7 @@ mcpRoutes.post("/", async (c) => {
   const nestId = c.req.param("nestId")!;
   const userId = c.get("userId");
   if (c.get("keyCapability") === "read") {
-    const refused = await readOnlyKeyRefusal(c.req.raw);
+    const refused = await readOnlyKeyRefusal(c.req.raw, (name) => nestToolDefinitions().some((t) => t.name === name));
     if (refused) return refused;
   }
   const caller = await getCaller(userId);

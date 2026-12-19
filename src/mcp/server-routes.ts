@@ -29,7 +29,7 @@
  */
 import { Hono } from "hono";
 import { DOCUMENTS_ONLY_SQL, NOT_ARCHIVED_SQL } from "../governance/stream-service.js";
-import { mcpNoStream, readKeyToolView } from "./routes.js";
+import { mcpNoStream, readKeyToolView, readOnlyKeyRefusal } from "./routes.js";
 import { credentialMayContribute } from "../governance/org-contribution.js";
 import type { Context } from "hono";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -982,6 +982,14 @@ async function serveServerMcp(c: Context<AuthEnv>, scope: { id: string; name: st
   const userEmail = await getUserEmail(userId);
   const headless = await isHeadlessIdentity(userId);
   const capability = c.get("keyCapability") ?? "write";
+  if (capability === "read") {
+    // A read-only key calling a write tool gets the same refusal as on
+    // /nests/<id>/mcp (routes.ts), never "Tool not found".
+    const refused = await readOnlyKeyRefusal(c.req.raw, (name) =>
+      SERVER_TOOL_DEFINITIONS.some((t) => t.name === name) && (name !== ASK_NEST_TOOL || config.HOOTIE_ENABLED),
+    );
+    if (refused) return refused;
+  }
   const baseUrl = requestBaseUrl(c.req.url);
   const nestScope = scope?.id ?? c.get("nestScope");
   // Every readable nest's standing instructions, on the initialize request
