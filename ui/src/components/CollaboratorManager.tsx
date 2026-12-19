@@ -60,6 +60,7 @@ import {
   TEAM_WELCOME_HELPER,
   WelcomeEmailOptions,
   shareEmailNotice,
+  NEW_PERSON_LINE,
   teamShareEmailNotice,
   welcomeChoiceValid,
   welcomeEmailFields,
@@ -165,7 +166,6 @@ export function CollaboratorManager({
   const [error, setError] = useState<string | null>(null);
   // The welcome email (Email a nest): asked for per add, then what happened.
   const [welcome, setWelcome] = useState<WelcomeEmailChoice>(DEFAULT_WELCOME_CHOICE);
-  const [notice, setNotice] = useState<string | null>(null);
   const [inviteReviewer, setInviteReviewer] = useState(false);
   // The steward roster's read (shared cache) — backs each row's Reviewer switch.
   const stewardsQuery = useQuery({ ...reads.stewards(nestId), enabled: reviewers });
@@ -242,10 +242,11 @@ export function CollaboratorManager({
     if (!welcomeChoiceValid(welcome)) return;
     setAdding(true);
     setError(null);
-    setNotice(null);
     try {
       const added = await api.addCollaborator(nestId, { email, permission: invitePermission, ...welcomeEmailFields(welcome) });
-      setNotice(shareEmailNotice(added?.email, welcomeEmailsPerSharerDay));
+      // What happened to the welcome email, when it isn't what they'd expect (mock 04/05: a toast).
+      const emailNotice = shareEmailNotice(added?.email, welcomeEmailsPerSharerDay);
+      if (emailNotice) toast.success(emailNotice);
       if (reviewers && inviteReviewer) {
         try {
           await makeReviewer(email);
@@ -296,13 +297,11 @@ export function CollaboratorManager({
     if (!selectedTeam || !welcomeChoiceValid(welcome)) return;
     setTeamBusy(true);
     setError(null);
-    setNotice(null);
     try {
       const shared = await api.shareNestWithTeam(nestId, selectedTeam, welcomeEmailFields(welcome));
-      setNotice(teamShareEmailNotice(shared?.email, welcomeEmailsPerSharerDay));
       setWelcome(DEFAULT_WELCOME_CHOICE);
       setSelectedTeam("");
-      toast.success("Team shared");
+      toast.success(teamShareEmailNotice(shared?.email, welcomeEmailsPerSharerDay) ?? "Team shared");
       await loadTeams();
       onChanged();
     } catch (err: any) {
@@ -519,15 +518,9 @@ export function CollaboratorManager({
             )}
             <WelcomeEmailOptions value={welcome} onChange={setWelcome} helper={PEOPLE_WELCOME_HELPER} disabled={adding} idPrefix="collab-person" />
             <p className="text-xs text-muted-foreground">
-              If they don't have an account yet, they'll get access when they
-              register with this email.
+              {NEW_PERSON_LINE}
             </p>
           </form>
-        )}
-        {notice && (
-          <p className="text-xs text-muted-foreground" role="status" data-testid="collab-email-notice">
-            {notice}
-          </p>
         )}
       </div>
 

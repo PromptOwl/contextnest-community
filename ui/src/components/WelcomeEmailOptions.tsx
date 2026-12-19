@@ -38,8 +38,12 @@ export function welcomeEmailFields(c: WelcomeEmailChoice): { welcome_email: bool
   return { welcome_email: c.welcome, ...(c.welcome && note ? { note } : {}) };
 }
 
+/** The People tab's line about someone new (the add creates their account and emails the invite). */
+export const NEW_PERSON_LINE =
+  "Someone new to ContextNest gets an account right away and a sign-in email with a temporary password.";
+
 /**
- * What the dialog says after an add, from the server's `email` outcome. Only
+ * What the dialog says after an add (as a toast), from the server's `email` outcome. Only
  * the two cases a person would not expect; every other outcome is silent.
  */
 export function shareEmailNotice(email: unknown, limit = 20): string | null {

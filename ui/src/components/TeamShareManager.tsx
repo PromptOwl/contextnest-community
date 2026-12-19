@@ -53,7 +53,6 @@ export function TeamShareManager({ nestId, onChanged }: TeamShareManagerProps) {
   const [error, setError] = useState<string | null>(null);
   // The welcome email for members new to ContextNest (Email a nest).
   const [welcome, setWelcome] = useState<WelcomeEmailChoice>(DEFAULT_WELCOME_CHOICE);
-  const [notice, setNotice] = useState<string | null>(null);
 
   const fetchAll = async () => {
     setLoading(true);
@@ -85,13 +84,11 @@ export function TeamShareManager({ nestId, onChanged }: TeamShareManagerProps) {
   const share = async () => {
     if (!selected || !welcomeChoiceValid(welcome)) return;
     setBusy(true);
-    setNotice(null);
     try {
       const res = await api.shareNestWithTeam(nestId, selected, welcomeEmailFields(welcome));
-      setNotice(teamShareEmailNotice(res?.email, welcomeEmailsPerSharerDay));
       setWelcome(DEFAULT_WELCOME_CHOICE);
       setSelected("");
-      toast.success("Team shared");
+      toast.success(teamShareEmailNotice(res?.email, welcomeEmailsPerSharerDay) ?? "Team shared");
       await fetchAll();
       onChanged();
     } catch (err: any) {
@@ -135,11 +132,6 @@ export function TeamShareManager({ nestId, onChanged }: TeamShareManagerProps) {
       )}
 
       <WelcomeEmailOptions value={welcome} onChange={setWelcome} helper={TEAM_WELCOME_HELPER} disabled={busy} idPrefix="team-share" />
-      {notice && (
-        <p className="text-xs text-muted-foreground" role="status" data-testid="team-share-email-notice">
-          {notice}
-        </p>
-      )}
 
       {loading ? (
         <div className="flex justify-center py-4">
