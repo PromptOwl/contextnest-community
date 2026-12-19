@@ -1815,7 +1815,7 @@ export const TOOL_DEFINITIONS = [
         welcome_email: {
           type: "boolean",
           description:
-            "Send the welcome email to a person new to ContextNest (default true). Ignored for people who already use it; they get the usual short notice.",
+            "Send the welcome email to a person new to ContextNest (default true). Ignored for people who already use it; they see the nest in the app and in their next email digest.",
         },
         note: { type: "string", description: "A note for the welcome email (at most 500 characters). Used only when a welcome email goes out." },
       },
@@ -1928,7 +1928,7 @@ export const TOOL_DEFINITIONS = [
         welcome_email: {
           type: "boolean",
           description:
-            "share: send the welcome email to members new to ContextNest (default true). Ignored for people who already use it; they get the usual short notice.",
+            "share: send the welcome email to members new to ContextNest (default true). Ignored for people who already use it; they see the nest in the app and in their next email digest.",
         },
         note: { type: "string", description: "share: a note for the welcome emails (at most 500 characters)." },
       },
