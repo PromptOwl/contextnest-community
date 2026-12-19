@@ -73,3 +73,107 @@ export function emailNestDdl(): string {
 export function utcDayStart(now = new Date()): string {
   return now.toISOString().slice(0, 10);
 }
+
+/**
+ * Migration 125 (Email a nest, rollup 2: PRD §8 rollup 2, prd-s4 §8). Shared
+ * by SQLite and Postgres. Columns are added by the caller (each dialect
+ * checks for the column first); this is the tables and indexes, all
+ * IF NOT EXISTS.
+ *
+ * - nest_email_addresses: one active reply address per (nest, person).
+ * - email_prefs: a person's email mode, account-wide (nest_id '') or per nest.
+ *   The account row is never 'inherit'. Replaces rollup 1's
+ *   nest_email_optouts: an opt-out is a nest row 'off' (C4).
+ * - email_batches: one row per gated email (a digest slot or a "needs you"
+ *   window). The unique digest slot and the single open window are the races'
+ *   guards (prd-s4 §8 Races).
+ * - email_days: gated emails sent per person per local day (the cap).
+ */
+export function emailNestR2Ddl(): string {
+  return `
+    CREATE TABLE IF NOT EXISTS nest_email_addresses (
+      id TEXT PRIMARY KEY,
+      nest_id TEXT NOT NULL REFERENCES nests(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL,
+      last_used_at TEXT,
+      revoked_at TEXT,
+      revoked_reason TEXT
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_nest_email_addresses_active ON nest_email_addresses(nest_id, user_id) WHERE revoked_at IS NULL;
+    CREATE TABLE IF NOT EXISTS email_prefs (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      nest_id TEXT NOT NULL DEFAULT '',
+      mode TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (user_id, nest_id)
+    );
+    CREATE TABLE IF NOT EXISTS email_batches (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      local_day TEXT NOT NULL,
+      slot INTEGER,
+      window_start TEXT,
+      due_at TEXT NOT NULL,
+      status TEXT NOT NULL,
+      skip_reason TEXT,
+      claimed_at TEXT,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      policy_hash TEXT,
+      item_count INTEGER,
+      nest_count INTEGER,
+      message_id TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_email_batches_slot ON email_batches(user_id, kind, local_day, slot) WHERE kind = 'digest';
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_email_batches_open_window ON email_batches(user_id) WHERE kind = 'now' AND status = 'open';
+    CREATE INDEX IF NOT EXISTS idx_email_batches_due ON email_batches(status, due_at);
+    CREATE TABLE IF NOT EXISTS email_days (
+      user_id TEXT NOT NULL,
+      local_day TEXT NOT NULL,
+      sent INTEGER NOT NULL,
+      PRIMARY KEY (user_id, local_day)
+    );
+    CREATE INDEX IF NOT EXISTS idx_notifications_email_state ON notifications(email_state, user_email, created_at);
+    CREATE INDEX IF NOT EXISTS idx_sessions_last_active ON sessions(user_id, last_active_at);
+  `;
+}
+
+/** Columns migration 125 adds: [table, column, type]. */
+export const EMAIL_NEST_R2_COLUMNS: Array<[string, string, string]> = [
+  ["notifications", "actor_email", "TEXT"],
+  ["notifications", "email_class", "TEXT NOT NULL DEFAULT 'none'"],
+  ["notifications", "email_state", "TEXT NOT NULL DEFAULT 'none'"],
+  ["notifications", "email_batch_id", "TEXT"],
+  ["notifications", "emailed_at", "TEXT"],
+  ["users", "time_zone", "TEXT"],
+  ["users", "time_zone_source", "TEXT"],
+  ["sessions", "last_active_at", "TEXT"],
+  ["nests", "email_replies", "INTEGER NOT NULL DEFAULT 1"],
+];
+
+/** The server setting that holds when the gate started: rows older than it are never emailed (prd-s4 §8). */
+export const EMAIL_GATE_SINCE_SETTING = "EMAIL_GATE_SINCE";
+
+/**
+ * Data steps of migration 125, both dialects, idempotent: record when the
+ * gate started (once), and move rollup 1's opt-outs into email_prefs as
+ * per-nest 'off' rows (C4), so there is one store for a person's email
+ * choices.
+ */
+export function emailNestR2Data(nowIso: string): Array<{ sql: string; params: unknown[] }> {
+  return [
+    {
+      sql: "INSERT INTO server_settings (key, value, env_at_write, updated_at) VALUES (?, ?, NULL, ?) ON CONFLICT (key) DO NOTHING",
+      params: [EMAIL_GATE_SINCE_SETTING, nowIso, nowIso],
+    },
+    {
+      sql: `INSERT INTO email_prefs (user_id, nest_id, mode, updated_at)
+              SELECT user_id, nest_id, 'off', created_at FROM nest_email_optouts WHERE 1 = 1
+              ON CONFLICT (user_id, nest_id) DO NOTHING`,
+      params: [],
+    },
+    { sql: "DELETE FROM nest_email_optouts", params: [] },
+  ];
+}

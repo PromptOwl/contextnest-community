@@ -865,6 +865,39 @@ export const config = {
   get EMAIL_UNSUB_SECRET(): string {
     return process.env.EMAIL_UNSUB_SECRET || "";
   },
+  /**
+   * Email a nest, rollup 2 (PRD §5.3, §10.3): replies to nest emails go to
+   * Hootie. Needs all four: the switch, the reply domain SES receives for,
+   * the SNS topic SES publishes inbound mail to (POST /email/inbound/sns
+   * accepts only that topic), and the secret that signs reply addresses.
+   * Changing EMAIL_REPLY_SECRET invalidates every reply address.
+   */
+  get EMAIL_NEST_REPLIES(): boolean {
+    return process.env.EMAIL_NEST_REPLIES === "true";
+  },
+  get EMAIL_REPLY_DOMAIN(): string {
+    return (process.env.EMAIL_REPLY_DOMAIN || "").trim().toLowerCase();
+  },
+  get EMAIL_INBOUND_TOPIC_ARN(): string {
+    return (process.env.EMAIL_INBOUND_TOPIC_ARN || "").trim();
+  },
+  get EMAIL_REPLY_SECRET(): string {
+    return process.env.EMAIL_REPLY_SECRET || "";
+  },
+  /** Emailed questions per person per nest, per nest, and per server, per UTC day (PRD §5.4). */
+  get EMAIL_ASK_PER_PERSON_DAY(): number {
+    return positiveInt(process.env.EMAIL_ASK_PER_PERSON_DAY, 20);
+  },
+  get EMAIL_ASK_PER_NEST_DAY(): number {
+    return positiveInt(process.env.EMAIL_ASK_PER_NEST_DAY, 200);
+  },
+  get EMAIL_ASK_PER_SERVER_DAY(): number {
+    return positiveInt(process.env.EMAIL_ASK_PER_SERVER_DAY, 1000);
+  },
+  /** Refusal emails the whole server sends per hour (PRD §5.3.10); past it they are logged, not sent. */
+  get EMAIL_REFUSALS_PER_SERVER_HOUR(): number {
+    return positiveInt(process.env.EMAIL_REFUSALS_PER_SERVER_HOUR, 100);
+  },
   get HOOTIE_PROACTIVE(): boolean {
     return process.env.HOOTIE_PROACTIVE !== "false";
   },
