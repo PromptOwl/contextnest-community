@@ -9,6 +9,46 @@ import { getDb } from "../db/client.js";
 import { recordOutbound, senderFor, type OutboundContext } from "./outbound-log.js";
 import { announceWorkTo } from "../me/work-events.js";
 
+/**
+ * Every inbox kind (prd-s4 §3.2). `InboxRow.kind` is this union, so a new
+ * kind can't be written without being listed here, and the policy file
+ * (email-policy.default.json) gives each one an email class; a test checks
+ * that every kind has one.
+ */
+export const NOTIFICATION_KINDS = [
+  "review_requested",
+  "review_escalated",
+  "access_requested",
+  "deletion_requested",
+  "mention",
+  "pending_push",
+  "mention_reader_review",
+  "access_approved",
+  "access_denied",
+  "review_approved",
+  "review_rejected",
+  "deletion_deleted",
+  "deletion_declined",
+  "deletion_archived",
+  "assigned",
+  "task_due",
+  "comment",
+  "comment_reply",
+  "external_edit",
+  "nest_invite",
+  "doc_shared",
+  "steward",
+  "agent_notify",
+  "agent_cost_limit",
+  "surfaces_notice",
+  "channel_nest",
+  "dm_nest",
+  "approve_always_saved",
+  "approve_always_stopped",
+  "nest_agent_name_clash",
+] as const;
+export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
+
 export interface InboxRow {
   /** The nest the row is about; null for an account-level notice, which is
    *  about the person and no nest (W-1: "You no longer have access to …"). */
