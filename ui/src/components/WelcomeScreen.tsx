@@ -627,8 +627,9 @@ export function WelcomeScreen({ state, logoUrl, userName, onOpenNest, onOpenDocu
     try {
       const out = await api.applyMyNestRecipe(id);
       qc.setQueryData(ONBOARDING_QUERY_KEY, out.state);
+      // Stay on the step so the person reads what was added; Continue moves on.
       if (out.recipe) setApplied({ result: out.recipe, name: cards.find((c) => c.id === id)?.label ?? "The recipe" });
-      finish("recipe");
+      else finish("recipe");
     } catch (err) {
       const msg = err instanceof Error ? err.message : "The recipe could not be applied.";
       // A nest that already has a recipe keeps it; the flow goes on.
