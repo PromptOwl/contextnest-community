@@ -12,6 +12,7 @@ import {
   listThreads,
   syncAnnotationsNode,
   readArtifact,
+  AWAITING_REVIEW_HTML,
   resolveHostedNodeId,
 } from "./service.js";
 import { deleteComment, editComment } from "./comment-edits.js";
@@ -263,7 +264,9 @@ annotationRoutes.get("/:nodeId{.+}/hosted", async (c) => {
     return c.json({ error: "Version not found" }, 404);
   }
 
-  const { html, version: served, type } = await readArtifact(
+  // readArtifact serves only a release (PO-1925): a draft `v` is refused, and
+  // a page never approved runs nothing — it says it is waiting for review.
+  const { html, version: served, type, refused } = await readArtifact(
     nestId,
     nodeId,
     version,
@@ -273,6 +276,11 @@ annotationRoutes.get("/:nodeId{.+}/hosted", async (c) => {
   // doc is gone (type === null) we still serve the reconstructed snapshot.
   if (type !== null && type !== ARTIFACT_NODE_TYPE) {
     return c.json({ error: "Not a hosted artifact" }, 404);
+  }
+  if (refused === "version_not_approved") return c.json({ error: "Version not found" }, 404);
+  if (html === null) {
+    applyArtifactSandboxHeaders(c);
+    return c.html(AWAITING_REVIEW_HTML, 404);
   }
   // Strict, self-contained CSP — shared with the node `?format=raw` artifact
   // path so the sandbox policy can't drift between the two HTML-serving

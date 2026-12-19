@@ -27,6 +27,7 @@ import {
   canReadNode,
   seesOwnDraft,
   approvedOnlyFor,
+  canReadVersionNumber,
 } from "../governance/access-guard.js";
 import { isNestArchived, isPublicReader, permissionLevel } from "../shared/access.js";
 import { requestBaseUrl } from "../shared/base-url.js";
@@ -45,6 +46,8 @@ import {
 } from "../nests/push-confirmation-service.js";
 import { resolveNodeGrant } from "../governance/grants-service.js";
 import { applyArtifactSandboxHeaders } from "../shared/artifact-sandbox.js";
+import { AWAITING_REVIEW_HTML, readArtifact } from "../annotations/service.js";
+import { ARTIFACT_NODE_TYPE } from "../annotations/types.js";
 import {
   nodeToMarkdown,
   isMarkdownFormat,
@@ -162,6 +165,42 @@ function rawNodeBody(c: any, response: any, storedRaw: string | undefined) {
   return c.body(payload, 200, {
     "Content-Type": rawContentType(response.type),
   });
+}
+
+/**
+ * `?format=raw` of an artifact serves bytes that run as a page, so it takes
+ * the same check and the same `?v=N` as `/hosted` (PO-1925, readArtifact):
+ * the approved version (or an earlier release pinned by `v`), a draft or
+ * pending `v` → 404, never approved → 404 with the waiting page. Null: the
+ * stored bytes already ARE what runs (`servedVersion`), serve them as before.
+ * A substituted body carries no stored frontmatter (that block describes the
+ * live copy); rawNodeBody derives no other header from the node.
+ */
+async function rawArtifact(
+  c: any,
+  nestId: string,
+  nodeId: string,
+  userId: string,
+  userEmail: string,
+  response: any,
+  servedVersion: number | null,
+) {
+  const vRaw = c.req.query("v");
+  const vNum = vRaw !== undefined ? Number(vRaw) : NaN;
+  const v = Number.isFinite(vNum) && vNum > 0 ? Math.floor(vNum) : undefined;
+  const missing = () => c.json({ error: "Version not found" }, 404);
+  if (v !== undefined) {
+    const { storage } = await engineCache.get(nestId);
+    if (!(await canReadVersionNumber(nestId, nodeId, userId, userEmail, v, storage))) return missing();
+  }
+  const run = await readArtifact(nestId, nodeId, v);
+  if (run.html === null) {
+    if (v !== undefined && run.refused === "version_not_approved") return missing();
+    applyArtifactSandboxHeaders(c);
+    return c.html(AWAITING_REVIEW_HTML, 404);
+  }
+  if (run.version === null || run.version === servedVersion) return null;
+  return rawNodeBody(c, { ...response, content: run.html }, undefined);
 }
 
 // GET /nests/:nestId/nodes?type=&tag=&status=&limit=
@@ -817,6 +856,10 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
         else delete response.last_edit;
       }
       if (isRawFormat(c)) {
+        if (response.type === ARTIFACT_NODE_TYPE) {
+          const ran = await rawArtifact(c, nestId, nodeId, userId, userEmail, response, approved);
+          if (ran) return ran;
+        }
         return rawNodeBody(c, response, approvedRaw);
       }
       if (isMarkdownFormat(c)) {
@@ -881,6 +924,10 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
     nodeId,
   );
   if (isRawFormat(c)) {
+    if (response.type === ARTIFACT_NODE_TYPE) {
+      const ran = await rawArtifact(c, nestId, nodeId, userId, userEmail, response, node.frontmatter?.version ?? null);
+      if (ran) return ran;
+    }
     // node.rawContent is the exact stored bytes (readDocument and the
     // drift-path loadLatestApprovedNode both come through parseDocument),
     // so frontmatter=1 prepends the block exactly as stored.
