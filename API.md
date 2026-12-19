@@ -59,14 +59,15 @@ Discovery:
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/.well-known/oauth-protected-resource/mcp` | RFC 9728. `resource` equals the MCP URL exactly; `authorization_servers[0]` is this server. |
+| GET | `/.well-known/oauth-protected-resource/mcp/nests/:nestId` | The same document for a nest's deep link: `resource` is `<PUBLIC_BASE_URL>/mcp/nests/<nestId>`. Never checks that the nest exists (the same answer for any UUID); a `nestId` that is not a UUID is `404`. `503` without `PUBLIC_BASE_URL`. |
 | GET | `/.well-known/oauth-authorization-server` | RFC 8414. Advertises `S256` PKCE, `none` token-endpoint auth, and `client_id_metadata_document_supported: false` (clients register through `/oauth/register`). |
 
 Flow:
 
 | Method | Path | Notes |
 |---|---|---|
-| POST | `/oauth/register` | RFC 7591 dynamic client registration. Public client — no secret is issued. Up to 10 redirect URIs of at most 2048 characters, each `https` or `http(s)` loopback. Control and bidi characters are removed from `client_name`. Rate-limited per IP. Clients with no codes or tokens are purged 30 days after registering. |
-| GET | `/oauth/authorize` | `response_type=code`, `code_challenge_method=S256` and a 43-character `code_challenge` required. `resource`, when sent, must be `<PUBLIC_BASE_URL>/mcp` (else `invalid_target`). A signed-out browser gets the app's login page at the same URL; after sign-in, the consent page. An unregistered `redirect_uri` is shown to the user, never redirected to. Sent with `frame-ancestors 'none'`. |
+| POST | `/oauth/register` | RFC 7591 dynamic client registration. Public client — no secret is issued. Up to 10 redirect URIs of at most 2048 characters, each `https` or `http(s)` loopback. Control and bidi characters are removed from `client_name`. Rate-limited per IP and redirect host (so a team behind one NAT connecting from a shared email doesn't share one bucket). Clients with no codes or tokens are purged 30 days after registering. |
+| GET | `/oauth/authorize` | `response_type=code`, `code_challenge_method=S256` and a 43-character `code_challenge` required. `resource`, when sent, must be `<PUBLIC_BASE_URL>/mcp` or a nest deep link `<PUBLIC_BASE_URL>/mcp/nests/<uuid>` (else `invalid_target`). Either way the grant is the person's, not the nest's: a deep-link token also works on `/mcp`. A signed-out browser gets the app's login page at the same URL; after sign-in, the consent page. An unregistered `redirect_uri` is shown to the user, never redirected to. Sent with `frame-ancestors 'none'`. |
 | POST | `/oauth/authorize/decision` | The consent form target. Re-validates the client and redirect, and requires a CSRF token that binds the client, redirect, scope, state, challenge and resource the page showed — a changed field is refused with `403`. |
 | POST | `/oauth/token` | `application/x-www-form-urlencoded`. Grants: `authorization_code`, `refresh_token`. Client, redirect and PKCE verifier (43–128 characters) are checked before a code is spent. A code redeemed twice by a presenter with the right verifier revokes the whole grant. Refresh tokens rotate; presenting a replaced one revokes the grant. Responses carry `Cache-Control: no-store`. Rate-limited per IP. |
 | POST | `/oauth/revoke` | RFC 7009. Always `200`, including for an unknown token, so it is not an oracle. |
@@ -1187,9 +1188,11 @@ Write-tier (not read) so a public nest's read tier can't enumerate member emails
 
 ### POST `/nests/:nestId/collaborators` (write+)
 ```json
-{ "email": "c@x.com", "permission": "read" }
+{ "email": "c@x.com", "permission": "read", "welcome_email": true, "note": "Start with the pricing doc." }
 ```
+→ `201 { "collaborator": { … }, "email": "welcome" }`
 - `permission` ∈ `read` / `write` / `admin`.
+- **Share email** (Email a nest). `welcome_email` (default `true`) asks for the welcome email for someone **new to ContextNest** (an account created by this add, or an invited account never signed in): the nest's name, their role, the note, a short summary of what they can read (written by Hootie when a model is configured, else a fixed line; only documents they can open), up to five START HERE links, how to connect an agent (the nest deep link `/mcp/nests/<id>` with OAuth on), and an unsubscribe link. Sent in the background, from "ContextNest", To that person only. Someone who already uses ContextNest gets the usual short "shared with you" email whatever the box says, without the note. `note`: optional, at most 500 characters (`400 "The note can be at most 500 characters."`, nobody added); plain text, escaped, addresses and links broken. `email` in the response says what happened: `welcome`, `short`, `not_requested` (box unchecked for a new person: no share email), `not_sent_daily_limit` (the sharer's `WELCOME_EMAILS_PER_SHARER_DAY`, default 20 a day, is used up: added, no email), `off` (no mail transport) or `none` (nothing to send: the owner, a service or agent identity, a sealed personal nest, or the person turned emails about this nest off). The invite email for a new account and the `nest_invite` inbox row are unchanged.
 - **Inviting no longer requires admin** — any **write+** collaborator can add people, but only **up to their own level** (escalation cap). A `write` collaborator can grant `read`/`write`; only an `admin`/owner can grant `admin`. Exceeding your level → `403`. Read-only collaborators can't invite.
 - Auto-creates placeholder user (`is_invited = 1`) if email unknown.
 - `{ "user_id": "…" }` (in place of `email`, or with it: the add uses the id): on a shared deployment (`SHARED_DEPLOYMENT=true`) an id is taken only for someone the caller already works with (the people `GET /people/suggest` offers them), a service identity, or from a server or license admin. Any other id answers `400 "User not found"`, the same as an id nobody has, so an id can't be turned into an email. The same rule applies to `POST /teams/:teamId/members`.
@@ -1202,6 +1205,12 @@ Changing an existing collaborator's level stays admin-only.
 
 ### DELETE `/nests/:nestId/collaborators/:collabId` (admin)
 Removing a collaborator stays admin-only. In a private nest, the same transaction removes the person's DM and channel memberships in it (their share rows on `nodes/channels/*` and `nodes/conversations/*`) unless they still reach the nest another way (owner, a nest-wide steward, a shared team). So the nest leaves their list and answers them `404`, as it does a stranger. Migration `120_orphan_chat_memberships` clears rows earlier removals left on conversations and private channels. It leaves public-channel shares alone, since one may be an owner's deliberate share to a guest.
+
+### Emails about a nest — `GET`/`PUT /nests/:nestId/email/me` (read+)
+
+`{ "subscribed": true }`. Your own switch for emails about this nest (being added, and what is for you there); `PUT { "subscribed": false }` turns them off, `true` back on. Read tier: every member may set their own. MCP twin: `context_nest_email`.
+
+**Unsubscribe link** — `GET`/`POST /email/unsubscribe/:token` (no auth; the signed token in the email is the credential). `GET` shows a page with one button and writes nothing (link scanners open every URL). `POST` (the button, or a mail client's `List-Unsubscribe=One-Click`) turns that person's emails about that nest off and answers "You won't get emails about <Nest> any more." A bad or forged token is `404` "This link isn't valid. Change nest emails from the Connect panel in the nest." Every nest email carries `List-Unsubscribe` and `List-Unsubscribe-Post: List-Unsubscribe=One-Click` with this URL.
 
 The roster rows carry `principal_kind` (`human` | `system`). A named system can't be added through `POST …/collaborators` (use `POST /systems/:id/nests`) and can't be promoted to `admin` (400).
 
@@ -1397,7 +1406,7 @@ An imported team carries `source: "promptowl"` and `external_id` (its PromptOwl 
 ### Nest team-share (`/nests/:nestId/teams`)
 
 - **GET** `(write+)` — teams shared onto the nest, enriched with members: `{ teams: [{ teamId, teamName, members: [{ userId, email, role }] }] }`. Write-tier (like the collaborator roster) so a read tier can't enumerate emails.
-- **POST** `(admin)` — `{ "team_id": "..." }` share a team → `201 { teams }`. Already shared → `409`. The caller must also be **editor+ on the team** (editor/admin/owner, or server admin); a view-only member sharing → `403`, so a viewer can't project a whole team onto a nest they own.
+- **POST** `(admin)` — `{ "team_id": "...", "welcome_email"?: true, "note"?: "…" }` share a team → `201 { teams, email }`. One share email per member, To that member only (never Bcc): a member new to ContextNest gets the welcome email "through your team <Team>" (with `welcome_email: false`, none), everyone else the short email; the sharer gets nothing. `email` maps each member's user id to the outcome `POST …/collaborators` reports. Members added to a team later get theirs the same way. Already shared → `409`. The caller must also be **editor+ on the team** (editor/admin/owner, or server admin); a view-only member sharing → `403`, so a viewer can't project a whole team onto a nest they own.
 - **DELETE `/nests/:nestId/teams/:teamId`** `(admin)` — unshare → `{ teams }`.
 
 ---
@@ -3405,6 +3414,20 @@ A **seed** is data, not code: a manifest node `seeds/<seed-id>/seed` (YAML front
 ### `/nests/:nestId/mcp/*`
 Model Context Protocol endpoints — JSON-RPC over HTTP. Not exercised manually; LLM clients connect here.
 
+#### The nest deep link — `/mcp/nests/:nestId` (Email a nest)
+
+One URL per nest that signs a person in and lands scoped to that nest: the server-level MCP, fenced to the path's nest the way a nest-scoped key is. It is what the welcome email and the Connect modal give when `MCP_OAUTH_ENABLED` is on.
+
+- **Auth.** OAuth, a `cnst_` key (user-level, or scoped to this nest) or a ticket, like `/mcp`. No credential: `401` with `WWW-Authenticate: Bearer resource_metadata="<base>/.well-known/oauth-protected-resource/mcp/nests/<id>", scope="nests:read nests:write offline_access"` (the same for any UUID). With OAuth off, the plain `401` `/mcp` gives. A browser page load with no credential is a `302` to `<base>/?nest=<id>&connect=1` (the nest, with Connect open). A path that is not `/mcp/nests/<uuid>` is `404`. `POST` only (`405` otherwise).
+- **Scoped.** `initialize` instructions start with `This connection is scoped to the nest "<Nest>" (id <id>). Every tool acts on it; you don't need to pass nest. Start with context_init. To ask Hootie, call context_ask_nest.` (the branded name), then the nest's CONTEXT.md and always-include documents. `tools/list` is the `/mcp` list with `nest` optional ("Defaults to this connection's nest.") and no `nest_create`. `nest_index` and fan-out reads cover this nest only; naming another nest gets `Nest not found or not accessible`.
+- **No access** (the nest missing or archived, not readable, or a key scoped to another nest): `initialize` succeeds with only "You can't open this nest, or it doesn't exist. Ask the person who shared it to add you, then reconnect.", `tools/list` is empty, and every call returns that sentence as `DOCUMENT_NOT_FOUND`. The same for a UUID that names no nest.
+
+On `/mcp` a nest-scoped key no longer needs `nest` on targeted tools: it defaults to the key's nest. `Nest not found or not accessible: "<nest>"…` is now a tool error (`isError`, `DOCUMENT_NOT_FOUND`).
+
+**Asking over MCP.** `context_ask_nest` is offered whenever `HOOTIE_ENABLED` (team chat not needed) on `/nests/:id/mcp`, on `/mcp` (with `nest`) and on the deep link; see `POST /nests/:nestId/ask` for the placeless, read-only ask and its caps. Its description names the branded assistant. A read-only key is refused with "This key is read-only. Asking Hootie uses the server's AI model, so it needs a read-write key."; an OAuth grant without `nests:write` with "This connection is read-only. Asking Hootie needs the nests:write permission; reconnect and approve it." `context_init` is also on `/mcp` (with `nest`) and the deep link.
+
+**`context_nest_email`** (per nest; on `/mcp` with `nest`) — `{ subscribed? }`. Omit to read `{ subscribed }` (a read-only key may); pass `subscribed` to set your own switch (write tier). Mirrors `GET/PUT /nests/:id/email/me`.
+
 #### Always-include documents (standing instructions)
 
 The server pushes a nest's rules to agents instead of waiting for them to call `context_init` (CU-wdqcq05rn0). A document is **always-include** when its approved version has `metadata.always_include: true`, or carries one of the nest's `always_include_tags` (default `always-include`) without `always_include: false`. Wherever an agent or model enters the server it gets those documents' **approved** text:
@@ -3475,7 +3498,7 @@ Both are **read-tier**, matching REST (`isAnnotationAction` in `app.ts`): a revi
 
 **Headless publishing, visibility and systems** (nest owner/admin only, and **advertised only to them** in `tools/list` — a viewer, an editor, a read-only key, a headless access key or a system key never sees them, and a direct call is refused by the same service layer the REST routes use):
 - `context_headless` — `action`: `status` (on/off, keys, `shared_with`) | `enable` | `disable` | `create_key` (`label`; returns the token once) | `revoke_key` (`key_id`). Mirrors `/nests/:id/headless` (§2).
-- `context_nest_teams` — `action` (`list` | `share` | `unshare`), `team_id` (share, unshare). Mirrors `GET/POST/DELETE /nests/:id/teams`: nest owner/admin only, same team gate (on a shared deployment only a team the caller is editor+ on; on a single-organization server any team), same sealed-nest refusal. `list` returns `structuredContent.shared` (teams with members) and `structuredContent.available` (teams the caller can still share).
+- `context_nest_teams` — `action` (`list` | `share` | `unshare`), `team_id` (share, unshare), and for share `welcome_email` (default true) and `note` (at most 500 characters), as `POST /nests/:id/teams`; the share result adds `structuredContent.email`, each member's share-email outcome by user id. Mirrors `GET/POST/DELETE /nests/:id/teams`: nest owner/admin only, same team gate (on a shared deployment only a team the caller is editor+ on; on a single-organization server any team), same sealed-nest refusal. `list` returns `structuredContent.shared` (teams with members) and `structuredContent.available` (teams the caller can still share).
 - `context_set_visibility` — `visibility` (`private` | `org` | `public`), `acknowledge` (boolean, the `acknowledge_public` of REST). Mirrors `PATCH /nests/:id/visibility` (§2): same acknowledgement rule, same server cap (`nest_public_visibility` / `nest_org_visibility`), same headless refusal. A refusal is a tool error — `UNAUTHORIZED_ACTION` for the cap, `VALIDATION_FAILED` for a missing acknowledgement (its text carries the warning to put to the user). Refusals also carry machine-readable fields in `structuredContent`: `reason: "visibility_restricted"` for the cap, `requires_acknowledgement: true`, or `conflict: true` (headless, or a concurrent change — re-read the nest first).
 - `context_systems` — `action`: `list` (systems in this nest) | `create` (`name`, `capability`, `nest_ids` — defaults to this nest) | `rotate` / `revoke` (`system_id`) | `add_nest` / `remove_nest` (`system_id`, `nest_id`). Mirrors `/systems` (§3c).
 
@@ -4018,7 +4041,9 @@ With `HOOTIE_ENABLED` on and a model credential configured (as for `POST /chat`)
 
 `model_answer: true` marks model text: a client renders it with the untrusted-text renderer (links as text, never fetched) and shows a citation chip only for an id in `citations` — the nodes the server resolved from what it retrieved for the asker. The body is already inert (URLs replaced by `[link removed]`, markdown link syntax escaped, `[[wiki links]]` kept, cut at 4,000 characters). The thread's earlier messages (the newest 30, each cut to 1,000 characters, 8,000 in all) are given to the model only inside the turn's random data fence, marked as quoted, untrusted text; an instruction written in a message is not followed, and a document named in one is not readable unless the turn retrieved it. The answer is attributed to the agent, never to a person: it fans out to nobody (no notification, no mention row, no wake-up, no further Hootie turn), and an `@name` inside it is not a mention (`mentions: []`). `@hootie` is answered only for a message a **person** posted (a message a declared agent wrote — `client.agent` — does not trigger it: an agent asks through `context_ask_nest` and gets the answer itself); model text never triggers it. Rate-limited per asker with the Hootie chat budget (30 questions per 5 minutes across nests), and at most 4 turns in flight per nest (16 server-wide); over either, the model failing, the question missing or over 4,000 characters, the reply is a short `hootie` message `I couldn't answer: <reason>` rather than silence. Nothing is posted when `HOOTIE_ENABLED` is off, no credential is configured, or the asker was removed from the nest while the model answered. The asker's own post is accepted (`201`) whatever Hootie does; the answer arrives in the thread a moment later (poll `?since=`).
 
-**POST** `/nests/:nestId/ask` `{ "question", "thread"? | "channel"?, "post"?: false }` → `200`:
+**POST** `/nests/:nestId/ask` `{ "question", "thread"? | "channel"?, "post"?: false }` → `200`.
+
+**Without a place** (no `thread`, no `channel`; Email a nest): a member asks the nest itself, and it works with team chat off (it needs only `HOOTIE_ENABLED`). Read-only by construction: the turn gets no write tools, so `proposals` is `[]`, `posted` is `null`, and the body adds `"read_only": true` (the MCP text ends with "Read-only: nothing in the nest was changed. To make changes, open the nest: <link>"). `post: true` without a place is `400` "Say where to post: pass `channel` or `thread`." A non-member (a server admin included) gets `404`. Each placeless ask is logged in `hootie_asks` (ids and counts, never text) and counted against durable daily caps checked before the turn: `ASK_PER_PERSON_DAY` (100, all nests; a hired agent's asks count against the person who hired it), `ASK_PER_NEST_DAY` (500) and `ASK_PER_SERVER_DAY` (2,000), each `429` with its own sentence ("You've reached today's Hootie limit (100 questions). It resets at 00:00 UTC."). The burst budget and the in-flight limits below apply too. **With a place** (team chat only; `404` "Channels are an experimental feature…" while it is off), as follows:
 
 ```json
 { "answer": "…", "cited": [{ "id", "title" }],
