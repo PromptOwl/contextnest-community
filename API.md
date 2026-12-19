@@ -1208,7 +1208,7 @@ Removing a collaborator stays admin-only. In a private nest, the same transactio
 
 ### Emails about a nest — `GET`/`PUT /nests/:nestId/email/me` (read+)
 
-`{ "subscribed": true }`. Your own switch for emails about this nest (being added, and what is for you there); `PUT { "subscribed": false }` turns them off, `true` back on. Read tier: every member may set their own. MCP twin: `context_nest_email`.
+`{ "subscribed": true }`. Your own switch for emails about this nest (being added, and what is for you there); `PUT { "subscribed": false }` turns them off, `true` back on. Read tier: every member may set their own. Members only: a public or org-visible reader who was never added, and a server admin who isn't a member, get `403` "Nest not found or not accessible. Only people added to a nest manage its emails." and nothing is written (prd.md §11, §21 A4). MCP twin: `context_nest_email` (the same refusal, `UNAUTHORIZED_ACTION`).
 
 **Unsubscribe link** — `GET`/`POST /email/unsubscribe/:token` (no auth; the signed token in the email is the credential). `GET` shows a page with one button and writes nothing (link scanners open every URL). `POST` (the button, or a mail client's `List-Unsubscribe=One-Click`) turns that person's emails about that nest off and answers "You won't get emails about <Nest> any more." A bad or forged token is `404` "This link isn't valid. Change nest emails from the Connect panel in the nest." Rate limited per IP (60 per 10 minutes; past it `429`). Every nest email carries `List-Unsubscribe` and `List-Unsubscribe-Post: List-Unsubscribe=One-Click` with this URL.
 

@@ -17,6 +17,7 @@ import { escapeHtml } from "../notify/email-render.js";
 import { ValidationError } from "../shared/errors.js";
 import { parseUnsubscribeToken, verifyUnsubscribeMac } from "./address.js";
 import { isOptedOut, setOptOut } from "./share.js";
+import { requireNestEmailMember } from "./member.js";
 import { tryConsume } from "../shared/rate-limit.js";
 import { config } from "../config.js";
 import { connectPageUrl } from "../shared/connect-copy.js";
@@ -108,10 +109,12 @@ ${nextLinks(target.nestId, true)}`,
 export const emailMeRoutes = new Hono<AuthEnv>();
 
 emailMeRoutes.get("/email/me", async (c) => {
+  await requireNestEmailMember(c.req.param("nestId")!, c.get("userId"));
   return c.json({ subscribed: !(await isOptedOut(c.req.param("nestId")!, c.get("userId"))) });
 });
 
 emailMeRoutes.put("/email/me", async (c) => {
+  await requireNestEmailMember(c.req.param("nestId")!, c.get("userId"));
   const body = await c.req.json<{ subscribed?: unknown }>().catch(() => ({}) as { subscribed?: unknown });
   if (typeof body.subscribed !== "boolean") throw new ValidationError("subscribed must be true or false.");
   const nestId = c.req.param("nestId")!;
