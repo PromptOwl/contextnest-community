@@ -45,6 +45,7 @@ import {
   revokeByToken,
   revokeGrant,
   listConnectedApps,
+  claimsToBeUs,
   ACCESS_TTL_SECONDS,
   type OAuthClient,
 } from "./oauth-store.js";
@@ -542,7 +543,7 @@ oauthRoutes.get("/authorize", async (c, next) => {
     restLine = `<p class="dest">${esc(client.client_name)} wants to use ${esc(what)} as you (${how}), including files, comments and public links.</p>`;
   }
   // Registration is open, so a name that claims to be us is a warning sign.
-  const impersonates = /context\s*nest|prompt\s*owl/i.test(client.client_name)
+  const impersonates = claimsToBeUs(client.client_name)
     ? `<p class="err">This app calls itself “${esc(client.client_name)}”, but anyone can pick that name. Connect only if you trust the address below.</p>`
     : "";
 

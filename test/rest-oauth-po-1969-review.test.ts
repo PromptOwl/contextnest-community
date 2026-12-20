@@ -7,7 +7,8 @@
  * nests:read or nests:write to read anything (RV-4), it may not change what
  * steers the nest's agents (RV-5), and a server admin's app reaches nests as
  * the person is in them — no less, no more (RV-6). The cross-origin check
- * reads the registered origins at most once a minute (RV-8).
+ * reads the registered origins at most once a minute (RV-8). A look-alike
+ * app name is marked unverified in history (BOT-1).
  *
  * RV-2 (grantee assets) and RV-7 (disconnect listing) are product decisions,
  * not covered here.
@@ -263,5 +264,19 @@ describe("PO-1969 review fixes", () => {
       for (const s of spies) s.mockRestore();
     }
     expect(seen.length).toBe(0);
+  });
+
+  it("BOT-1: an app whose name claims ContextNest/PromptOwl is marked unverified in history, as on the consent page", async () => {
+    expect(store.claimsToBeUs("Context Nest Official")).toBe(true);
+    expect(store.claimsToBeUs("Product canvas")).toBe(false);
+    const token = await mint(misha, { clientName: "ContextNest Sync", clientId: "po-1969-bot1-app" });
+    const edit = await bearer("PATCH", `/nests/${N}/nodes/${SPEC}`, token, {
+      content: "# Canvas spec\n\nThe canvas body. Edited by a look-alike app.",
+    });
+    expect(edit.status, await edit.clone().text()).toBeLessThan(300);
+    const versions = await jsonRequest(app, "GET", `/nests/${N}/nodes/${SPEC}/versions`, undefined, misha.apiKey);
+    expect(versions.status).toBe(200);
+    const latest = JSON.stringify((versions.data.versions ?? versions.data)[0] ?? versions.data);
+    expect(latest).toContain('via \\"ContextNest Sync\\" (unverified, po-1969-bot1-app)');
   });
 });

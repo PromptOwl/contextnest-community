@@ -257,7 +257,7 @@ import {
   type Audience,
 } from "./auth/oauth-metadata.js";
 import { oauthRoutes } from "./auth/oauth-routes.js";
-import { isRegisteredClientOrigin, resolveAccessToken } from "./auth/oauth-store.js";
+import { appAttribution, isRegisteredClientOrigin, resolveAccessToken } from "./auth/oauth-store.js";
 import { isEnterpriseIssuer, isOidcReady } from "./auth/oidc.js";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { fileURLToPath } from "node:url";
@@ -594,6 +594,8 @@ function oauthBearer(accepts: ReadonlyArray<Audience["kind"]>, fallThrough: Midd
     // reads nothing (RV-4).
     if (!scopes.includes(SCOPE_READ) && !scopes.includes(SCOPE_WRITE))
       return insufficientScope(c, SCOPE_READ, "This app was not given access to your nests. Reconnect it with nests:read.");
+    // Per process: the limiter is an in-memory Map, so N instances behind a
+    // load balancer allow up to N × the limit. Enforce a global cap at the proxy.
     const bucket = `oauth-rest:${grant.userId}:${grant.clientId}`;
     if (!tryConsume(bucket, OAUTH_REST_RATE_LIMIT)) {
       c.header("Retry-After", String(retryAfterSeconds(bucket, OAUTH_REST_RATE_LIMIT)));
@@ -612,8 +614,9 @@ function oauthBearer(accepts: ReadonlyArray<Audience["kind"]>, fallThrough: Midd
     c.set("nestScope", audience.nestId);
     c.set("keyCapability", scopes.includes(SCOPE_WRITE) ? "write" : "read");
     // Who did it, in the trace and the version history (SF-9). The name is the
-    // client's own choice, so the client id rides along.
-    c.set("apiKeyLabel", `via ${grant.clientName} (${grant.clientId})`);
+    // client's own choice, so the client id rides along, and a name claiming
+    // to be ContextNest/PromptOwl is marked unverified (as on the consent page).
+    c.set("apiKeyLabel", appAttribution(grant.clientName, grant.clientId));
     return next();
   });
 }

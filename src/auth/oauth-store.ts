@@ -108,6 +108,22 @@ async function registeredClientOrigins(): Promise<Set<string>> {
   return origins;
 }
 
+/** Registration is open (RFC 7591), so a client_name is whatever the
+ *  registering party typed. One that claims to be ContextNest or PromptOwl is
+ *  a warning sign wherever the name is shown: the consent page and the
+ *  "via <app>" attribution in history (PO-1969). */
+export function claimsToBeUs(clientName: string): boolean {
+  return /context\s*nest|prompt\s*owl/i.test(clientName);
+}
+
+/** How an app is named in the trace and version history: its own name, with
+ *  the client id alongside, flagged unverified when the name claims to be us. */
+export function appAttribution(clientName: string, clientId: string): string {
+  return claimsToBeUs(clientName)
+    ? `via "${clientName}" (unverified, ${clientId})`
+    : `via ${clientName} (${clientId})`;
+}
+
 /**
  * Is `origin` where some registered client sends its users back to (an https
  * redirect URI's origin)? The REST API's bearer-only CORS policy (PO-1969
