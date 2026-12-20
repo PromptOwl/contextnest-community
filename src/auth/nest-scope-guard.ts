@@ -81,7 +81,7 @@ export function nestKeyVerdict(
   if (path === "/index" && isGet) return { allowed: true };
 
   // Read-only cross-nest views — each narrows itself to the key's nest.
-  if ((path === "/search" || path === "/stats" || path === "/nests") && isGet) {
+  if ((path === "/search" || path === "/stats" || path === "/nests" || path === "/me/stream") && isGet) {
     return { allowed: true };
   }
 
