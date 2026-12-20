@@ -37,6 +37,7 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import type { AuthEnv } from "../auth/middleware.js";
 import { engineCache } from "../nodes/engine.js";
 import { getDb } from "../db/client.js";
+import { ANON_USER_ID } from "../shared/constants.js";
 import { config } from "../config.js";
 import { requestBaseUrl } from "../shared/base-url.js";
 import {
@@ -1108,7 +1109,15 @@ nestIndexRoutes.get("/", async (c) => {
   const baseUrl = requestBaseUrl(c.req.url);
   const nests = await buildNestIndex(userId, c.get("nestScope"), baseUrl);
   if (c.req.query("format") === "json") {
-    return c.json({ count: nests.length, nests });
+    // PO-1983: tell a signed-in caller who they are — exactly id, email, name.
+    // Open mode's shared anonymous user is nobody, so it gets no `me`.
+    const me =
+      userId && userId !== ANON_USER_ID
+        ? ((await getDb().get("SELECT id, email, name FROM users WHERE id = ?", [userId])) as
+            | { id: string; email: string; name: string | null }
+            | undefined)
+        : undefined;
+    return c.json(me ? { count: nests.length, nests, me: { id: me.id, email: me.email, name: me.name } } : { count: nests.length, nests });
   }
   const md = renderNestIndexMarkdown(nests, baseUrl);
   return c.text(md, 200, { "Content-Type": "text/markdown; charset=utf-8" });

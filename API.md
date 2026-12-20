@@ -78,7 +78,7 @@ An unauthenticated request to `/mcp` is answered with `401` and `WWW-Authenticat
 
 Scopes: `nests:read`, `nests:write`, `offline_access` (ask for the last to receive a refresh token).
 
-Access tokens are accepted on `/mcp` and `/index` alongside `cnst_` keys and MCP tickets. A grant is never scoped to one nest — it reads across every nest that person can see. `/index` and the read tools need `nests:read` (or `nests:write`, which implies it); a grant without either gets `403 insufficient_scope`. A password change, an admin password reset or removing the user revokes every grant they hold.
+Access tokens are accepted on `/mcp` and `/index` alongside `cnst_` keys and MCP tickets. A grant is never scoped to one nest — it reads across every nest that person can see. `/index` and the read tools need `nests:read` (or `nests:write`, which implies it); a grant without either gets `403 insufficient_scope`. `GET /index?format=json` also tells a signed-in caller who they are: `me: { id, email, name }` (nothing else) for a session, a `cnst_` key's owner or an access token (nest-bound and read-only included); an anonymous caller gets no `me`. A password change, an admin password reset or removing the user revokes every grant they hold.
 
 **REST apps (PO-1969).** A token minted for the REST resource may make 1,000 requests a minute per app and person; past it, `429` `{ "code": "rate_limited" }` with `Retry-After`. In-memory, per server instance, like the key limiter: behind a load balancer, cap globally at the proxy. History and the trace name the app as `via <name> (<client_id>)`, or `via "<name>" (unverified, <client_id>)` when its self-chosen name claims ContextNest or PromptOwl (the same check as the consent page's warning).
 
