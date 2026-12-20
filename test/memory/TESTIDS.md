@@ -18,7 +18,7 @@ Add them to `tests/TEST_IDS.md` when the screen ships.
 | `memory-forget-empty` | Forget empty state (copy, two starters with "Set up with Hootie", "Add a Forget rule") | EX-1.5 |
 | `memory-error` | Error callout above the tables, contains a `Retry` button | EX-1.7, EX-1.8 |
 | `memory-rule-row` | One rule row (Learn or Forget); `data-stale="true"` when shown from a failed refresh; buttons by name: `Pause`, `Resume`, `Run now` | EX-1.2, EX-1.7, EX-1.8 |
-| `nest-setup-section-3` | Setup section 3 (titled "Memory") on `/nest/:id/setup` | EX-1.2 |
+| `nest-setup-section-agents` | Setup section 3 (titled "Memory") on `/nest/:id/setup` | EX-1.2 |
 | `memory-digest-pane` | The Forget digest pane in My Work (opened from the row "Forget digest · <rule> · N lines") | EX-3.2 |
 | `memory-digest-headline` | The pane headline | EX-3.2 |
 | `memory-digest-line` | One digest line, contains a `checkbox` role (absent on a withdrawn line) | EX-3.2, EX-3.3, EX-3.25 |

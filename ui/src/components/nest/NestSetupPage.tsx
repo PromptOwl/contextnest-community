@@ -118,8 +118,7 @@ function Step({
       >
         {done ? <Check className="h-3.5 w-3.5" strokeWidth={3} /> : n}
       </span>
-      {/* Numbered too (nest-setup-section-3 is Memory for an owner): links and tests name either. */}
-      <div className="min-w-0 flex-1" data-testid={`nest-setup-section-${n}`}>
+      <div className="min-w-0 flex-1">
         <h2 id={`setup-${id}-title`} className="mt-0.5 text-[15px] font-semibold leading-snug">
           {title}
         </h2>
