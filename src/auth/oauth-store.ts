@@ -72,6 +72,40 @@ export async function upsertClient(c: OAuthClient): Promise<void> {
        last_seen_at = ${nowExpr(db)}`,
     [c.client_id, c.client_name, JSON.stringify(c.redirect_uris), c.kind],
   );
+  clientOrigins = null;
+}
+
+/** The https origins registered clients redirect to, read at most once a
+ *  minute (and again after a registration on this instance), so a stream of
+ *  unauthenticated cross-origin requests never scans the table per request
+ *  (PO-1969 RV-8). */
+const CLIENT_ORIGINS_TTL_MS = 60_000;
+let clientOrigins: { at: number; origins: Set<string> } | null = null;
+
+async function registeredClientOrigins(): Promise<Set<string>> {
+  if (clientOrigins && Date.now() - clientOrigins.at < CLIENT_ORIGINS_TTL_MS) return clientOrigins.origins;
+  const rows = (await getDb().all("SELECT redirect_uris FROM oauth_clients")) as { redirect_uris: string }[];
+  const origins = new Set<string>();
+  for (const row of rows) {
+    let uris: unknown;
+    try {
+      uris = JSON.parse(row.redirect_uris);
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(uris)) continue;
+    for (const uri of uris) {
+      if (typeof uri !== "string") continue;
+      try {
+        const u = new URL(uri);
+        if (u.protocol === "https:") origins.add(u.origin);
+      } catch {
+        // not a URL: no origin
+      }
+    }
+  }
+  clientOrigins = { at: Date.now(), origins };
+  return origins;
 }
 
 /**
@@ -87,12 +121,7 @@ export async function isRegisteredClientOrigin(origin: string): Promise<boolean>
     return false;
   }
   if (parsed.protocol !== "https:" || parsed.origin !== origin) return false;
-  const like = `%"${origin.replace(/[\\%_]/g, (ch) => `\\${ch}`)}/%`;
-  const row = await getDb().get(
-    "SELECT 1 AS hit FROM oauth_clients WHERE redirect_uris LIKE ? ESCAPE '\\' LIMIT 1",
-    [like],
-  );
-  return !!row;
+  return (await registeredClientOrigins()).has(origin);
 }
 
 export async function getClient(

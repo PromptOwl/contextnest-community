@@ -6,7 +6,7 @@ import { backfillTicketNumbers } from "../nodes/ticket-backfill.js";
 import { syncTicketCounters } from "../nodes/ticket-numbers.js";
 import { Hono } from "hono";
 import { emailRepliesSettings, setNestEmailReplies } from "../email-nest/replies.js";
-import type { AuthEnv } from "../auth/middleware.js";
+import { writeCredential, type AuthEnv } from "../auth/middleware.js";
 import { isNestMember } from "../channels/channel-service.js";
 import {
   resolveNestPermission,
@@ -425,7 +425,7 @@ nestRoutes.post("/", async (c) => {
 
   const nest = await createNest(c.get("userId"), body.name, body.description);
   if (!ref) return c.json({ nest: withParsedBranding(nest) }, 201);
-  const recipe = await applyRecipe(nest.id, ref, c.get("userId"), { keyId: c.get("apiKeyId") ?? null, agentSurface: false });
+  const recipe = await applyRecipe(nest.id, ref, c.get("userId"), writeCredential(c));
   return c.json({ nest: withParsedBranding(nest), recipe }, 201);
 });
 

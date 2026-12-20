@@ -160,8 +160,9 @@ const higher = (
 export async function resolveNestAccess(
   nestId: string,
   userId: string,
+  opts: { asMember?: boolean } = {},
 ): Promise<NestAccess> {
-  const access = await resolveNestAccessRaw(nestId, userId);
+  const access = await resolveNestAccessRaw(nestId, userId, opts);
   return {
     ...access,
     rawPermission: access.permission,
@@ -248,6 +249,7 @@ export function capForArchive(
 async function resolveNestAccessRaw(
   nestId: string,
   userId: string,
+  opts: { asMember?: boolean },
 ): Promise<Omit<NestAccess, "rawPermission">> {
   const row = (await getDb().get(
     `SELECT n.user_id      AS owner_id,
@@ -394,7 +396,11 @@ async function resolveNestAccessRaw(
 
   // 2. The ungoverned commons: the license admin keeps full control of an
   //    anon-owned nest even once it is private — anon has no login path.
-  if (row.owner_id === ANON_USER_ID && licenseAdmin) {
+  //    `asMember` (an app signed in with OAuth, PO-1969 SF-10): the admin
+  //    overrides in steps 2 and 3 never apply; the caller resolves as the
+  //    person they are in this nest (step 4 on). The sealed refusal and its
+  //    audit still do.
+  if (row.owner_id === ANON_USER_ID && licenseAdmin && !opts.asMember) {
     return { ...base, permission: "owner", isPublicReader: false };
   }
 
@@ -405,11 +411,12 @@ async function resolveNestAccessRaw(
   //    content access at all — `none`, flagged `sealedAdmin` — and every such
   //    resolution is audit-logged (counts only). Nothing below step 3 changes,
   //    and non-sealed nests are exactly as before.
-  if (licenseAdmin || (email && isSuperAdmin(email))) {
-    if (await sealedNest(nestId)) {
-      void auditSealedRefusal(nestId, userId);
-      return { ...base, permission: "none", isPublicReader: false, sealedAdmin: true };
-    }
+  const serverAdmin = licenseAdmin || (!!email && isSuperAdmin(email));
+  if (serverAdmin && (await sealedNest(nestId))) {
+    void auditSealedRefusal(nestId, userId);
+    return { ...base, permission: "none", isPublicReader: false, sealedAdmin: true };
+  }
+  if (serverAdmin && !opts.asMember) {
     // Admin through the override alone, or also added to the nest? Only the
     // first is flagged: an admin who is a collaborator, steward or team member
     // is a chat member like anyone else added. Only a NEST steward counts.

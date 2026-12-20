@@ -179,7 +179,7 @@ import {
   accessRequestHint,
   writeTargetForPath,
 } from "./governance/access-request-service.js";
-import { authMiddleware, type AuthEnv } from "./auth/middleware.js";
+import { authMiddleware, isOAuthApp, type AuthEnv } from "./auth/middleware.js";
 import { nestScopedKeyGuard, nestKeyVerdict, NEST_SCOPED_KEY_CODE } from "./auth/nest-scope-guard.js";
 import { isValidTicketSub } from "./auth/sso-token.js";
 import { resolveMcpTicketUser, mcpTicketSecrets } from "./auth/mcp-ticket.js";
@@ -252,6 +252,7 @@ import {
   authorizationServerMetadata,
   mcpChallenge,
   audienceOf,
+  SCOPE_READ,
   SCOPE_WRITE,
   type Audience,
 } from "./auth/oauth-metadata.js";
@@ -402,6 +403,14 @@ const SYSTEM_DENIED_RESOURCES = new Set([
   "pins",
 ]);
 
+/** What an app signed in with OAuth (PO-1969) may read but never change —
+ *  each one steers the nest's agents or runs them, and would outlive
+ *  disconnecting the app: the standing instructions every agent loads, the
+ *  nest agent, agent profiles, and a channel's watch (a scheduled agent) and
+ *  approve-always (needs a person signed in in a browser, SF-8). The resource
+ *  segment: /nests/:id/<it>, or /nests/:id/channels/:name/<it>. */
+const APP_REFUSED_WRITES = new Set(["instructions", "nest-agent", "agent-profiles", "watch", "approve-always"]);
+
 // Unauth GETs in key mode: allow read-only access to a specific nest
 // (/nests/:id and its sub-routes) so public nests work without login.
 // The bare /nests list is excluded — anon callers must not discover the
@@ -501,9 +510,17 @@ function oauthAccessToken(c: Context<AuthEnv>): string | null {
   return /^[0-9a-f]{64}$/.test(token) ? token : null;
 }
 
-/** An app signed in with OAuth on the REST API (PO-1969). Only the REST step
- *  below sets oauthScope on /nests and /me/stream, so this is that caller. */
-const isOAuthApp = (c: Context<AuthEnv>) => c.get("oauthScope") !== undefined;
+/** 403 insufficient_scope (RFC 6750 §3.1) for an app whose grant lacks
+ *  `scope`, pointing at the REST resource's metadata when there is a base URL. */
+function insufficientScope(c: Context<AuthEnv>, scope: string, error: string) {
+  const base = config.PUBLIC_BASE_URL.replace(/\/+$/, "");
+  c.header(
+    "WWW-Authenticate",
+    `Bearer error="insufficient_scope", scope="${scope}"` +
+      (base ? `, resource_metadata="${base}/.well-known/oauth-protected-resource"` : ""),
+  );
+  return c.json({ error, code: "insufficient_scope" }, 403);
+}
 
 /** The metadata a refused token is pointed at: the REST API's own document on
  *  /nests and /me/stream (not a nest's MCP transport), else the MCP one. */
@@ -573,6 +590,10 @@ function oauthBearer(accepts: ReadonlyArray<Audience["kind"]>, fallThrough: Midd
       return next();
     }
 
+    // REST needs nests:read or nests:write; a grant of offline_access alone
+    // reads nothing (RV-4).
+    if (!scopes.includes(SCOPE_READ) && !scopes.includes(SCOPE_WRITE))
+      return insufficientScope(c, SCOPE_READ, "This app was not given access to your nests. Reconnect it with nests:read.");
     const bucket = `oauth-rest:${grant.userId}:${grant.clientId}`;
     if (!tryConsume(bucket, OAUTH_REST_RATE_LIMIT)) {
       c.header("Retry-After", String(retryAfterSeconds(bucket, OAUTH_REST_RATE_LIMIT)));
@@ -2935,8 +2956,10 @@ export function createApp(): Hono<AuthEnv> {
     const page = await streamForCaller({
       userId,
       userEmail: await resolveCallerEmail(userId),
-      // A nest-bound app token (PO-1969) streams its own nest only.
+      // A nest-bound app token (PO-1969) streams its own nest only, and any
+      // app token streams what the person reads as a member, not as an admin.
       onlyNest: c.get("nestScope") ?? undefined,
+      asMember: isOAuthApp(c),
       filters: {
         nest: list("nest"),
         tag: list("tag"),
@@ -3357,16 +3380,16 @@ export function createApp(): Hono<AuthEnv> {
     // surfaces that would outlive disconnecting it — people, keys, sharing,
     // visibility, automation, the nest's lifecycle (the system-key list, every
     // method; public links excepted, they are in scope) — nor the server-admin
-    // unsynced namespace. Checked before any switch so "off" never answers first.
+    // unsynced namespace. Nor may it change what steers the nest's agents
+    // (APP_REFUSED_WRITES; reading them is fine). Checked before any switch so
+    // "off" never answers first.
     if (
       isOAuthApp(c) &&
       (parts[0] === "unsynced" ||
         (parts.length === 1 && (c.req.method === "DELETE" || c.req.method === "POST")) ||
         parts[1] === "sync" ||
-        // Session-only acts (SF-8): turning on approve-always needs a person
-        // signed in in a browser.
-        parts[parts.length - 1] === "approve-always" ||
-        (SYSTEM_DENIED_RESOURCES.has(parts[1]) && parts[1] !== "publications"))
+        (SYSTEM_DENIED_RESOURCES.has(parts[1]) && parts[1] !== "publications") ||
+        (!isGetLike && APP_REFUSED_WRITES.has(parts[1] === "channels" ? parts[3] : parts[1])))
     ) {
       return c.json(
         {
@@ -3387,7 +3410,11 @@ export function createApp(): Hono<AuthEnv> {
     if (parts.length < 2) return next();
     // One access read per request: the chat checks below and the gate share it.
     let accessP: ReturnType<typeof resolveNestAccess> | undefined;
-    const nestAccess = () => (accessP ??= resolveNestAccess(parts[0], c.get("userId")));
+    // An app signed in with OAuth reaches a nest as the person is in it, never
+    // through the server-admin override (SF-10): one leaked app token must not
+    // read every nest.
+    const nestAccess = () =>
+      (accessP ??= resolveNestAccess(parts[0], c.get("userId"), { asMember: isOAuthApp(c) }));
 
     // Experimental document pins (CU-wdqcq02crw): while the switch is off the
     // routes do not exist — 404 before the license gate, the permission merge
@@ -3686,17 +3713,6 @@ export function createApp(): Hono<AuthEnv> {
     const access = await nestAccess();
     const permission = access.permission;
 
-    // A server admin reaches this nest through the admin override alone: an
-    // app holding their token gets the non-member answer here, whatever
-    // PO-1895 decides for their session (SF-10). The bare nest (its metadata)
-    // returned above. One leaked app token must not read every nest.
-    if (isOAuthApp(c) && access.serverAdmin) {
-      return deny(404, "Nest not found", {
-        reason:
-          "The nest id may be wrong, or these credentials have no access to it. Ask the nest owner to share the nest with you, then reconnect.",
-      });
-    }
-
     // An archived nest does not exist as far as agents are concerned. It is
     // already absent from every MCP listing (the list helpers skip archived
     // rows), and this closes the by-id path: a pinned nest id or a nest-scoped
@@ -3771,18 +3787,8 @@ export function createApp(): Hono<AuthEnv> {
         isMcpTransport;
       // An app's token with nests:read only (PO-1969): the same gate, in the
       // words of RFC 6750 §3.1, naming the scope that would do.
-      if (!isPureRead && isOAuthApp(c)) {
-        if (config.PUBLIC_BASE_URL)
-          c.header(
-            "WWW-Authenticate",
-            `Bearer error="insufficient_scope", scope="${SCOPE_WRITE}", resource_metadata="${config.PUBLIC_BASE_URL.replace(/\/+$/, "")}/.well-known/oauth-protected-resource"`,
-          );
-        else c.header("WWW-Authenticate", `Bearer error="insufficient_scope", scope="${SCOPE_WRITE}"`);
-        return c.json(
-          { error: "This app was connected to read only. Reconnect it with nests:write to make changes.", code: "insufficient_scope" },
-          403,
-        );
-      }
+      if (!isPureRead && isOAuthApp(c))
+        return insufficientScope(c, SCOPE_WRITE, "This app was connected to read only. Reconnect it with nests:write to make changes.");
       if (!isPureRead) {
         return deny(
           403,

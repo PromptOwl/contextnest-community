@@ -1209,7 +1209,7 @@ async function listSharedNestsRaw(userId: string): Promise<Nest[]> {
  */
 async function listVisibleNestsRaw(
   userId: string,
-  opts: { readable?: boolean } = {},
+  opts: { readable?: boolean; asMember?: boolean } = {},
 ): Promise<Nest[]> {
   const db = getDb();
 
@@ -1218,8 +1218,9 @@ async function listVisibleNestsRaw(
   // back in the same pass. Anon-owned nests (the ungoverned commons) join in
   // under open mode OR for a server admin — the only non-owned, non-shared
   // category an admin sees; another user's private nest still stays hidden.
+  // `asMember` (an app signed in with OAuth, PO-1969): never the admin's.
   const includeAnon =
-    config.AUTH_MODE === "open" || (await isServerAdminUserId(userId));
+    config.AUTH_MODE === "open" || (!opts.asMember && (await isServerAdminUserId(userId)));
   // Which visibilities alone confer read, mirroring resolveNestAccess: 'public'
   // to anyone, 'org' only to an authenticated member of this deployment. Anon
   // must not pick up org nests through the readable union.
@@ -1403,6 +1404,6 @@ export async function listSharedNests(userId: string): Promise<Nest[]> {
   return dropUnreadableChatNests(userId, await listSharedNestsRaw(userId));
 }
 
-export async function listVisibleNests(userId: string, opts: { readable?: boolean } = {}): Promise<Nest[]> {
+export async function listVisibleNests(userId: string, opts: { readable?: boolean; asMember?: boolean } = {}): Promise<Nest[]> {
   return dropUnreadableChatNests(userId, await listVisibleNestsRaw(userId, opts));
 }

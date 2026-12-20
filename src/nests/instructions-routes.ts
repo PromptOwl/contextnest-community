@@ -11,7 +11,7 @@
  * lands (and is recorded) when a reviewer confirms it.
  */
 import { Hono } from "hono";
-import type { AuthEnv } from "../auth/middleware.js";
+import { writeCredential, type AuthEnv } from "../auth/middleware.js";
 import { ValidationError } from "../shared/errors.js";
 import { resolveCallerEmail } from "../governance/access-guard.js";
 import { standingBlockFor, standingRefs } from "../governance/always-include-service.js";
@@ -66,8 +66,8 @@ instructionsRoutes.put("/instructions", async (c) => {
   const userId = c.get("userId");
   const email = await resolveCallerEmail(userId);
 
-  const keyId = c.get("apiKeyId") ?? null;
-  if (keyId) {
+  const { keyId, agentSurface: agent } = writeCredential(c);
+  if (agent) {
     const pending = await holdWriteIfGated({
       nestId,
       userId,
@@ -82,7 +82,7 @@ instructionsRoutes.put("/instructions", async (c) => {
   const revision = await writeInstructions(nestId, content, {
     authorEmail: email,
     note,
-    source: keyId ? "api" : "ui",
+    source: agent ? "api" : "ui",
     baseSeq,
   });
   return c.json({ content, revision });
@@ -106,8 +106,8 @@ instructionsRoutes.post("/instructions/revisions/:seq/restore", async (c) => {
   const email = await resolveCallerEmail(userId);
 
   // A restore is a write of old text: an agent's is held like any other.
-  const keyId = c.get("apiKeyId") ?? null;
-  if (keyId) {
+  const { keyId, agentSurface: agent } = writeCredential(c);
+  if (agent) {
     const { content } = await getInstructionsRevision(nestId, seq);
     const pending = await holdWriteIfGated({
       nestId,
