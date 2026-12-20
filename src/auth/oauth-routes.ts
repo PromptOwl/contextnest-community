@@ -30,6 +30,9 @@ import {
   SCOPE_READ,
   SCOPE_WRITE,
   SCOPE_OFFLINE,
+  audienceOf,
+  resourceOf,
+  type Audience,
 } from "./oauth-metadata.js";
 import {
   upsertClient,
@@ -66,18 +69,26 @@ const S256_CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
 /** RFC 7636 §4.1: 43–128 unreserved characters. */
 const PKCE_VERIFIER = /^[A-Za-z0-9._~-]{43,128}$/;
 
-/** This server's MCP resource (RFC 8707), as the metadata advertises it. */
-function mcpResource(): string {
-  return `${config.PUBLIC_BASE_URL.replace(/\/+$/, "")}/mcp`;
+/**
+ * A `resource` parameter (RFC 8707) as this server stores it: trailing slashes
+ * dropped, then classified by the one audience classifier (audienceOf) and
+ * rebuilt in canonical form (a nest id in lower case). undefined = not a
+ * resource of this server. The resources a grant may name: the server-level
+ * MCP, a nest's MCP deep link (Email a nest §5.9; still person-wide), the REST
+ * API, or the REST API bound to one nest (PO-1969).
+ */
+function canonicalResource(raw: string): { resource: string; audience: Audience } | undefined {
+  const audience = audienceOf(raw.replace(/\/+$/, ""), config.PUBLIC_BASE_URL);
+  return audience ? { resource: resourceOf(audience, config.PUBLIC_BASE_URL), audience } : undefined;
 }
 
-/** The resources a grant may name: the server-level MCP, or one nest's deep
- *  link (Email a nest §5.9). Either way the grant is person-wide. */
-function isMcpResource(resource: string): boolean {
-  const root = mcpResource();
-  if (resource === root) return true;
-  const prefix = `${root}/nests/`;
-  return resource.startsWith(prefix) && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(resource.slice(prefix.length));
+/** What `/oauth/token` was asked for, against the grant (RFC 8707 §2.2): a
+ *  token request may narrow nothing and switch nothing. Absent = the grant's. */
+function sameResource(presented: unknown, granted: string | null): boolean {
+  if (presented === undefined || presented === "") return true;
+  const asked = canonicalResource(String(presented));
+  const base = config.PUBLIC_BASE_URL.replace(/\/+$/, "");
+  return !!asked && asked.resource === (granted ?? `${base}/mcp`);
 }
 
 /** Loopback for a native client means http(s) on localhost — no custom schemes. */
@@ -294,6 +305,7 @@ interface AuthzParams {
   state: string;
   codeChallenge: string;
   resource: string | null;
+  audience: Audience | null;
 }
 
 /**
@@ -344,11 +356,18 @@ async function parseAuthz(
   if (!S256_CHALLENGE.test(codeChallenge))
     return fail("invalid_request", "code_challenge must be a 43-character S256 value.");
 
-  // RFC 8707: this server is one resource. Anything else is a token request
-  // for somewhere we are not, so refuse it rather than mint an ambiguous grant.
-  const resource = q.resource ? String(q.resource).replace(/\/+$/, "") : null;
-  if (resource && !isMcpResource(resource))
-    return fail("invalid_target", `resource must be ${mcpResource()} or ${mcpResource()}/nests/<nest id>.`);
+  // RFC 8707: a token request for somewhere we are not is refused rather than
+  // minted as an ambiguous grant. Shown to the person, never redirected
+  // (PO-1969 EX-19): the resource is the one value the client chose that says
+  // where the token will be spent.
+  const target = q.resource ? canonicalResource(String(q.resource)) : null;
+  if (target === undefined)
+    return {
+      ok: false,
+      showUser:
+        "invalid_target: this app asked for access to something that isn't this server. Connect it again from the app.",
+    };
+  const resource = target ? target.resource : null;
 
   const requested = String(q.scope ?? "")
     .split(/\s+/)
@@ -379,9 +398,10 @@ async function parseAuthz(
       scope: scopes.join(" "),
       state,
       codeChallenge,
-      // Validated above; recorded on the grant. Tokens are only accepted on
-      // /mcp and /index, so there is no second audience to confuse it with.
+      // Validated above and recorded on the grant: the token is accepted only
+      // by its own audience (app.ts oauthBearer).
       resource,
+      audience: target?.audience ?? null,
     },
     client,
   };
@@ -494,11 +514,43 @@ oauthRoutes.get("/authorize", async (c, next) => {
     userId,
   ])) as { email?: string } | undefined;
 
+  // A REST grant (PO-1969) says in plain words what the app gets: the person's
+  // nests, through the API, with files, comments and public links. A
+  // nest-bound one names the nest by its name on this server, and only a nest
+  // the person can open may be named at all.
+  let restLine = "";
+  const audience = params.audience;
+  if (audience?.kind === "rest") {
+    const how = params.scope.split(" ").includes(SCOPE_WRITE) ? "read and write" : "read";
+    let what = "your ContextNest nests";
+    if (audience.nestId) {
+      const { resolveNestAccess } = await import("../shared/access.js");
+      const access = await resolveNestAccess(audience.nestId, userId).catch(() => null);
+      const nest = (await getDb().get("SELECT name FROM nests WHERE id = ?", [audience.nestId])) as
+        | { name?: string }
+        | undefined;
+      if (!access || access.permission === "none" || !nest)
+        return c.html(
+          page(
+            "Can't continue",
+            `<h1>Can't continue</h1><p class="sub">invalid_target: this app asked for a nest you can't open. Connect it again from the app.</p>`,
+          ),
+          400,
+        );
+      what = `your ContextNest nest “${nest.name ?? audience.nestId}”`;
+    }
+    restLine = `<p class="dest">${esc(client.client_name)} wants to use ${esc(what)} as you (${how}), including files, comments and public links.</p>`;
+  }
+  // Registration is open, so a name that claims to be us is a warning sign.
+  const impersonates = /context\s*nest|prompt\s*owl/i.test(client.client_name)
+    ? `<p class="err">This app calls itself “${esc(client.client_name)}”, but anyone can pick that name. Connect only if you trust the address below.</p>`
+    : "";
+
   return c.html(
     page(
       "Authorize",
       `<h1>Connect ${esc(client.client_name)}?</h1>
-<p class="sub">Signed in as ${esc(email?.email ?? "you")}. It will be able to:</p>
+${restLine}${impersonates}<p class="sub">Signed in as ${esc(email?.email ?? "you")}. It will be able to:</p>
 <ul>${scopeList}</ul>
 <p class="dest">Your approval will be sent to <strong>${esc(destOrigin)}</strong>.</p>
 <p class="sub">Anyone can register a client under any name, so check that address is the app you meant. It sees exactly what you can see — nothing more. Disconnect it at any time under <strong>Connected apps</strong>.</p>
@@ -605,7 +657,11 @@ oauthRoutes.post("/token", async (c) => {
     const result = await rotateRefreshToken(
       String(form.refresh_token ?? ""),
       clientId,
+      // A refresh can never switch or widen the audience (PO-1969 SF-11).
+      (granted) => sameResource(form.resource, granted),
     );
+    if (!result.ok && result.reason === "invalid_target")
+      return oauthError(c, 400, "invalid_target", "resource must be the one this grant was made for.");
     // RFC 6749 error code, not a custom one: clients branch on invalid_grant
     // to decide whether to re-authorize rather than retry.
     if (!result.ok)
@@ -638,6 +694,7 @@ oauthRoutes.post("/token", async (c) => {
     (row) =>
       row.clientId === clientId &&
       row.redirectUri === redirectUri &&
+      sameResource(form.resource, row.resource) &&
       PKCE_VERIFIER.test(verifier) &&
       pkceMatches(verifier, row.codeChallenge),
   );
