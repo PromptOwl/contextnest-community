@@ -442,7 +442,7 @@ button{flex:1;padding:10px;border-radius:7px;border:1px solid var(--line);backgr
 button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
 .err{color:#c0392b;font-size:13px;margin-top:12px;min-height:1em}
 code{font-size:12px;color:var(--muted);word-break:break-all}
-p.dest{font-size:13px;margin:0 0 10px;padding:9px 11px;border:1px solid var(--line);border-radius:7px;word-break:break-all}
+p.dest{font-size:13px;margin:0 0 10px;padding:9px 11px;border:1px solid var(--line);border-radius:7px;overflow-wrap:anywhere}
 </style></head><body><div class="card">${inner}</div></body></html>`;
 }
 
