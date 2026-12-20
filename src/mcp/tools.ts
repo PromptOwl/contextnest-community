@@ -10,7 +10,7 @@ import { agentPrincipalOf, parseAgentPrincipalEmail } from "../agents/principals
 import { getDb } from "../db/client.js";
 import { isHidden as isSurfaceHidden } from "../surfaces/draft-visibility.js";
 import { approvedReadableBody, workingCopyIsPublished } from "../nodes/readable-body.js";
-import { parseDocument } from "@promptowl/contextnest-engine";
+import { parseDocument, isArchived } from "@promptowl/contextnest-engine";
 import * as stewardship from "../governance/stewardship-service.js";
 import * as reviews from "../governance/review-service.js";
 import * as teams from "../governance/teams-service.js";
@@ -174,6 +174,7 @@ import { OPENS_ON_TOOL, runOpensOnTool } from "./opens-on-tool.js";
 import { EMAIL_SETTINGS_TOOL, NEST_EMAIL_TOOL, runEmailSettingsTool, runNestEmailTool } from "./nest-email-tool.js";
 import { isNestStreamTool, runNestStreamTool } from "./nest-stream-tool.js";
 import { NEST_SETUP_TOOL, runNestSetupTool } from "./nest-setup-tool.js";
+import { MEMORY_RULE_TOOL_NAMES, runMemoryTool as runMemoryRulesTool } from "./memory-rules-tool.js";
 import { isMessageTool, runMessageTool } from "./message-tools.js";
 import { messageHitsForDocumentSearch } from "../channels/message-search.js";
 import { isMemoryTool, runMemoryTool } from "./memory-tools.js";
@@ -537,6 +538,8 @@ export const MCP_READ_TOOLS = new Set<string>([
   "context_table_query",
   "context_get",
   "context_list",
+  // Setup › Memory: list and get read; every other action refuses a read-only key itself.
+  "context_memory_rules",
   "context_resolve",
   "context_export",
   "context_comments",
@@ -619,7 +622,10 @@ export function toolShape(toolName: string, inputSchema: unknown): Record<string
     let field: z.ZodTypeAny;
     // A string enum validates and advertises its values; a list of
     // non-strings (or an empty one) falls back to a plain string.
-    if (def.type === "string" && Array.isArray(def.enum) && def.enum.length > 0 && def.enum.every((v: unknown) => typeof v === "string"))
+    // An open enum ("x-open-enum") advertises its values but leaves an unknown
+    // one to the tool, which answers it in its own words (context_memory_rules: invalid_action).
+    if (def.type === "string" && Array.isArray(def.enum) && def["x-open-enum"] === true) field = z.string().meta({ enum: def.enum });
+    else if (def.type === "string" && Array.isArray(def.enum) && def.enum.length > 0 && def.enum.every((v: unknown) => typeof v === "string"))
       field = z.enum(def.enum as [string, ...string[]]);
     else if (def.type === "string") field = z.string();
     else if (def.type === "number") field = z.number();
@@ -865,6 +871,7 @@ export const TOOL_DEFINITIONS = [
       properties: {
         title: { type: "string", description: "Title of the node" },
         id: { type: "string", description: "ID of the node" },
+        node_id: { type: "string", description: "Same as id" },
       },
     },
   },
@@ -1181,6 +1188,7 @@ export const TOOL_DEFINITIONS = [
           description:
             'Node id / path (e.g. "nodes/gtm/deals/win-loss-log"). Use instead of title when two nodes share a title or the title is unknown.',
         },
+        node_id: { type: "string", description: "Same as id" },
         content: {
           type: "string",
           description:
@@ -3496,20 +3504,30 @@ async function runTool(
       // find one node — an id lookup is a direct read, and only a title needs
       // to search.
       let node: ContextNode;
+      // node_id is accepted as id's alias (the name the Memory tools use).
+      const getId = args.id ?? args.node_id;
       try {
         node = await getNodeForCaller(
           nestId,
-          args.title ? { title: args.title } : { id: args.id },
+          args.title ? { title: args.title } : { id: getId },
           ctx.userId,
           userEmail,
         );
       } catch {
+        // A retired (archived) note the caller may read says so, without its
+        // body (Memory §11.13: retrieval excludes archived notes).
+        if (!args.title && getId) {
+          const archived = await getNodeForCaller(nestId, { id: getId }, ctx.userId, userEmail, { includeArchived: true }).catch(() => null);
+          if (archived && isArchived(archived)) {
+            return toolError(`Node ${getId} not found: it is archived (retired). Restore it to read it.`, "DOCUMENT_NOT_FOUND", { archived: true });
+          }
+        }
         // getNodeForCaller THROWS on a miss and on a denied id alike — both
         // answer "Node not found" so probing ids can't map a governed nest.
         // Flagging here is the only place it can be flagged: the call never
         // returns a falsy node, so a post-call guard would be dead code.
         return toolError(
-          `Node not found: ${args.title || args.id}`,
+          `Node not found: ${args.title || getId}`,
           "DOCUMENT_NOT_FOUND",
         );
       }
@@ -4304,6 +4322,8 @@ async function runTool(
       return runUploadTool(args, ctx);
 
     case "context_update": {
+      // node_id is accepted as id's alias (the name the Memory tools use).
+      if (args.id === undefined && typeof args.node_id === "string") args.id = args.node_id;
       const node = await resolveTargetNode(ctx, args);
       if (typeof node === "string") return toolError(node, "DOCUMENT_NOT_FOUND");
       // What the caller called it. Mirrors resolveTargetNode's precedence: an
@@ -5820,6 +5840,10 @@ async function runTool(
         return runNestStreamTool(toolName, args, ctx);
       }
       // The nest's Setup page, read (PO-1635): always registered.
+      // Setup › Memory (Memory story 5): rules, and the retire / merge / new proposals.
+      if (MEMORY_RULE_TOOL_NAMES.has(toolName)) {
+        return runMemoryRulesTool(toolName, args, ctx);
+      }
       if (toolName === NEST_SETUP_TOOL) {
         return runNestSetupTool(args, ctx);
       }

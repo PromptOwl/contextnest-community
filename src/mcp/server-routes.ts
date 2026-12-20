@@ -136,7 +136,7 @@ export const SERVER_LICENSED_READ_TOOLS = new Set<string>([STREAM_TOOL, "context
 
 /** Why a gated call is refused, worded for who asked: only an admin hears
  *  the reason (suspension, offline lock, license), like REST's readOnlyDenial. */
-async function readOnlyMessage(userId: string, blocked = "writes are blocked"): Promise<string> {
+export async function readOnlyMessage(userId: string, blocked = "writes are blocked"): Promise<string> {
   if (!(await canSeeLicenseDetail(userId))) return NEUTRAL_READ_ONLY;
   if (isSuspended()) {
     const reason = getSuspensionReason();

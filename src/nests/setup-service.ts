@@ -40,7 +40,7 @@ export const EDITOR_SETUP_SECTIONS: SetupSectionId[] = ["sources", "agents", "ac
 export const SETUP_SECTION_TITLES: Record<SetupSectionId, string> = {
   template: "Template",
   sources: "Sources",
-  agents: "Agents",
+  agents: "Memory",
   access: "Who can read it",
   "opens-on": "Where it opens",
 };
@@ -53,6 +53,8 @@ export interface NestSetupView {
   /** The caller's Setup role: owner (owner or admin) or editor. */
   role: "owner" | "editor";
   sections: SetupSectionId[];
+  /** Each section's title, in order (section 3 is Memory: its Learn and Forget rules). */
+  section_titles: string[];
   /** Owner/admin only (null for an editor). */
   template: {
     blank: boolean;
@@ -202,6 +204,7 @@ export async function nestSetup(nestId: string, userId: string): Promise<NestSet
     nest_id: nestId,
     role: access.role,
     sections: access.sections,
+    section_titles: access.sections.map((id) => SETUP_SECTION_TITLES[id]),
     template,
     sources: { slack, distills },
     agents,

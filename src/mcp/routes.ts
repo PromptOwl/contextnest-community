@@ -39,6 +39,7 @@ import { OPENS_ON_TOOL_DEFINITION } from "./opens-on-tool.js";
 import { EMAIL_SETTINGS_TOOL_DEFINITION, NEST_EMAIL_READ_KEY_VIEWS, NEST_EMAIL_TOOL_DEFINITION } from "./nest-email-tool.js";
 import { NEST_STREAM_TOOL_DEFINITIONS } from "./nest-stream-tool.js";
 import { NEST_SETUP_TOOL_DEFINITION } from "./nest-setup-tool.js";
+import { MEMORY_RULE_TOOL_DEFINITIONS, MEMORY_READ_KEY_TOOL_VIEWS } from "./memory-rules-tool.js";
 import { MESSAGE_TOOL_DEFINITIONS } from "./message-tools.js";
 import { MEMORY_CHANNEL_TOOLS, MEMORY_TOOL_DEFINITIONS } from "./memory-tools.js";
 import { ASK_NEST_TOOL, ASK_NEST_TOOL_DEFINITION, NEST_AGENT_TOOL_DEFINITIONS, askReadOnlyRefusal } from "./nest-agent-tools.js";
@@ -117,6 +118,8 @@ export function nestToolDefinitions() {
     ...NEST_STREAM_TOOL_DEFINITIONS,
     // The nest's Setup page, read in one call (PO-1635).
     NEST_SETUP_TOOL_DEFINITION,
+    // Setup › Memory (Learn and Forget rules) and the agents' retire / merge / new proposals.
+    ...MEMORY_RULE_TOOL_DEFINITIONS,
     // Memory snowball (team chat C6, PO-1199): remember / correct / the
     // decision ledger always (document threads too); the channel knowledge
     // view and the watcher follow the channels switch.
@@ -154,6 +157,7 @@ const READ_KEY_VIEWS: Record<string, (typeof READ_KEY_TOOL_VIEWS)[string]> = {
   ...CHAT_READ_KEY_TOOL_VIEWS,
   ...HIRE_READ_KEY_TOOL_VIEWS,
   ...NEST_EMAIL_READ_KEY_VIEWS,
+  ...MEMORY_READ_KEY_TOOL_VIEWS,
 };
 export function readKeyToolView(name: string): (typeof READ_KEY_TOOL_VIEWS)[string] | undefined {
   return Object.hasOwn(READ_KEY_VIEWS, name) ? READ_KEY_VIEWS[name] : undefined;

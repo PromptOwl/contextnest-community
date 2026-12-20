@@ -890,6 +890,15 @@ async function notifyApproved(p: {
   deciderKeyId?: string | null;
 }): Promise<void> {
   void announceReviewChange(p.nestId, p.pending.requested_by);
+  // A Forget rule's agent document: approval activates the rule or its edit (Memory §11.12).
+  if (p.nodeId.startsWith("nodes/agents/memory/")) {
+    try {
+      const { ruleDocumentApproved } = await import("../memory/service.js");
+      await ruleDocumentApproved(p.nestId, p.nodeId);
+    } catch (err) {
+      console.error("[review] memory rule activation failed", p.nestId, p.nodeId, err instanceof Error ? err.message : err);
+    }
+  }
   const ctx = await buildDocContext(p.nestId, p.nodeId, p.baseUrl);
   const verdict = p.withEdits ? "edited and approved" : "approved";
   void dispatchEvent({
@@ -1683,8 +1692,10 @@ export async function getDeletionRequest(
   id: string,
 ): Promise<DeletionRequest | null> {
   const db = getDb();
+  // A Memory digest (target_type document_archive) is decided line by line on
+  // its own route (src/memory), never declined or withdrawn as one request.
   const row = (await db.get(
-    "SELECT * FROM deletion_requests WHERE id = ?",
+    "SELECT * FROM deletion_requests WHERE id = ? AND target_type <> 'document_archive'",
     [id],
   )) as any;
   return row ? rowToDeletionRequest(row) : null;
@@ -1700,7 +1711,8 @@ export async function listDeletionRequests(params: {
 }): Promise<DeletionRequest[]> {
   const db = getDb();
   const status = params.status || "pending";
-  const where: string[] = [];
+  // Memory digests are listed by src/memory (their lines, their reviewer).
+  const where: string[] = ["target_type <> 'document_archive'"];
   const args: any[] = [];
   if (params.nestId) {
     where.push("nest_id = ?");

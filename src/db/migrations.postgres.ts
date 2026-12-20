@@ -15,6 +15,7 @@ import { controlRoomLedgerIndexesAndBackfill } from "./control-room-ddl.js";
 import { runTotals } from "../workflow/run-totals.js";
 import { HIRED_AGENT_OWNER_BACKFILL, RENUMBERED_MIGRATIONS, SLACK_LINK_ACCESS_BACKFILL } from "./migrations.js";
 import { ORPHAN_CHAT_MEMBERSHIPS_BACKFILL } from "../chat/orphan-memberships.js";
+import { MEMORY_COLUMNS, MEMORY_DDL } from "../memory/schema-ddl.js";
 
 /**
  * PostgreSQL schema — the CONSOLIDATED END STATE of the SQLite migration
@@ -162,6 +163,7 @@ export const HISTORICAL_MIGRATIONS = [
   "123_surface_approval_dms",
   "124_email_nest",
   "125_email_gate",
+  "127_memory_rules",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -1899,6 +1901,12 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
   await db.transaction(async (tx) => {
     for (const step of emailNestR2Data(new Date().toISOString())) await tx.run(step.sql, step.params as any[]);
   });
+
+  // Migration 127 parity: Memory rules (src/memory/schema-ddl.ts). Idempotent.
+  await db.exec(MEMORY_DDL);
+  for (const [table, name, type] of MEMORY_COLUMNS) {
+    await db.exec(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${name} ${type}`);
+  }
 
   // Migration 005 parity: anon-owned nests default to public visibility.
   await db.run(

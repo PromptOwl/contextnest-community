@@ -122,6 +122,9 @@ describe("node row cleanup", () => {
       // Keyed by review_id, and every click or update re-reads the review; node_id is never read
       // back. A node under open review can't be deleted (423), so its DMs are closed by then.
       ["surface_approval_dms.node_id", "Slack approval DM record; keyed by review_id, node_id is never read back"],
+      // Memory: a Forget rule's own agent document. The rule row is the Memory audit record
+      // (its runs, decisions and retirements hang off it), kept for the life of the nest.
+      ["memory_rules.node_id", "Forget rule record; its agent document id is kept as the rule's audit history"],
     ]);
     const NODE_ID_COLUMNS = new Set([
       "node_id",
