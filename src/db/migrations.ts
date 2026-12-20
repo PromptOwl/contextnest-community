@@ -3238,14 +3238,23 @@ export function runMigrations(db: Database.Database): void {
   //   start time is set once, from the JS clock.
   if (!hasMigration("125_email_gate")) {
     db.transaction(() => {
-      for (const [table, column, type] of EMAIL_NEST_R2_COLUMNS) {
-        const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
-        if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
-      }
+      addColumnsIfMissing(db, EMAIL_NEST_R2_COLUMNS);
       db.exec(emailNestR2Ddl());
       for (const step of emailNestR2Data(new Date().toISOString())) db.prepare(step.sql).run(...step.params);
     })();
     recordMigration("125_email_gate");
+  }
+}
+
+/**
+ * Add each [table, column, type] that the table does not have yet. SQLite
+ * has no ADD COLUMN IF NOT EXISTS, so a migration that may re-run checks
+ * PRAGMA table_info first. New migrations use this instead of pasting the loop.
+ */
+export function addColumnsIfMissing(db: Database.Database, cols: ReadonlyArray<readonly [string, string, string]>): void {
+  for (const [table, column, type] of cols) {
+    const have = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    if (!have.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
   }
 }
 
