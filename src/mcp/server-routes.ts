@@ -460,7 +460,7 @@ export const SERVER_TOOL_DEFINITIONS = [
   {
     name: "nest_index",
     description:
-      "List every nest these credentials can read, with name, id, permission and document count. Call this FIRST.",
+      "List every nest these credentials can read, with name, id, permission and document count, and who you are signed in as. Call this FIRST.",
     inputSchema: { type: "object" as const, properties: {} },
   },
   {
@@ -610,8 +610,10 @@ export async function handleServerToolCall(
     // `data` is what `ctx vault list` reads to list each nest as `<alias>/<nest>`;
     // `me` is the person the credential speaks for (PO-1983, twin of GET /index).
     const data = { nests, ...(me ? { me } : {}) };
-    if (!nests.length) return { text: "No nests accessible with these credentials.", data };
-    return { text: renderNestIndexMarkdown(nests, baseUrl), data };
+    // Some clients pass only the text to the model, so it names the caller too.
+    const signedIn = me ? `\n\nSigned in as ${me.name ? `${me.name} <${me.email}>` : me.email}` : "";
+    if (!nests.length) return { text: `No nests accessible with these credentials.${signedIn}`, data };
+    return { text: `${renderNestIndexMarkdown(nests, baseUrl)}${signedIn}`, data };
   }
 
   // Kill-switch + license gate for writes — parity with per-nest write path

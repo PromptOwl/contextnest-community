@@ -62,6 +62,8 @@ describe("PO-1983 D1: MCP nest_index tells a signed-in caller who they are", () 
     const { result, raw } = await nestIndex({ Authorization: `Bearer ${accessToken}` });
     expect(result.structuredContent.me).toEqual({ id: misha.userId, email: misha.email, name: "Misha" });
     expect(raw).not.toContain(accessToken);
+    // Clients that forward only the text still learn who they are.
+    expect(result.content[0].text).toContain(`Signed in as Misha <${misha.email}>`);
   });
 
   it("a cnst_ key gets `me` = the key's owner, exactly id, email, name", async () => {
@@ -69,6 +71,7 @@ describe("PO-1983 D1: MCP nest_index tells a signed-in caller who they are", () 
     const { result, raw } = await nestIndex({ Authorization: `Bearer ${misha.apiKey}` });
     expect(result.structuredContent.me).toEqual({ id: misha.userId, email: misha.email, name: "Misha" });
     expect(Array.isArray(result.structuredContent.nests)).toBe(true);
+    expect(result.content[0].text).toContain(`Signed in as Misha <${misha.email}>`);
     expect(raw).not.toContain(misha.apiKey);
   });
 });
@@ -78,9 +81,16 @@ describe("PO-1983 D1: open mode's anonymous user gets no `me` from nest_index", 
     app = await createTestApp("open");
   }, 120_000);
 
+  it("the tool description says nest_index answers who you are", async () => {
+    const { SERVER_TOOL_DEFINITIONS } = await import("../src/mcp/server-routes.js");
+    const def = SERVER_TOOL_DEFINITIONS.find((t) => t.name === "nest_index")!;
+    expect(def.description).toMatch(/who you are signed in as/);
+  });
+
   it("no credential in open mode: nest_index answers, without `me`", async () => {
     const { result } = await nestIndex();
     expect(result.structuredContent).toBeDefined();
     expect(result.structuredContent.me).toBeUndefined();
+    expect(result.content[0].text).not.toContain("Signed in as");
   });
 });

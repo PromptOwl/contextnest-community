@@ -180,3 +180,21 @@ describe("PO-1983 D1: GET /index tells a signed-in app who the person is", () =>
     }
   });
 });
+
+// EX-4 on the open/public-read path: the caller is open mode's shared
+// anonymous user, so /index answers 200 with the nests as today and no `me`.
+// Last in the file: it swaps `app` for an open-mode app on the same data.
+describe("PO-1983 D1: EX-4 in open mode, anonymous GET /index gets no `me`", () => {
+  beforeAll(async () => {
+    app = await createTestApp("open");
+  }, 120_000);
+
+  it("EX-4: (denied) open mode, no credential: 200, nests listed, no `me`", async () => {
+    const r = await index();
+    expect(r.status).toBe(200);
+    expect(r.data?.me).toBeUndefined();
+    expect(r.text).not.toContain('"me"');
+    expect(nestIds(r.data)).toContain(PUB);
+    expect(r.data!.count).toBe(r.data!.nests.length);
+  });
+});
