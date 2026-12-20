@@ -27,7 +27,8 @@ class MemoryPage {
     this.headers = (table) => page.getByTestId(`memory-${table}-table`).getByRole('columnheader');
     this.row = (name) => page.getByTestId('memory-rule-row').filter({ hasText: name });
     this.rowButton = (name, label) => this.row(name).getByRole('button', { name: label, exact: true });
-    this.setupSection = (n) => page.getByTestId(`nest-setup-section-${n}`);
+    // Setup's nth section, counted from 1 (each section's test id is its name: nest-setup-section-agents, …).
+    this.setupSection = (n) => page.locator('[data-testid^="nest-setup-section-"]').nth(n - 1);
     // Digest pane (My Work → a Forget digest row).
     this.digestPane = page.getByTestId('memory-digest-pane');
     this.digestSkeleton = page.getByTestId('memory-digest-skeleton');

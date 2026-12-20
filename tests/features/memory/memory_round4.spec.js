@@ -15,6 +15,7 @@ import { samples } from '../../src/lib/roles.js';
 import MemoryPage from '../../src/page_factory/app/memory_page.js';
 import MyWorkPage from '../../src/page_factory/app/my_work_page.js';
 import { stubDigest, digest } from '../../src/lib/memory_stubs.js';
+import { markDeleted } from '../../src/lib/entity_registry.js';
 
 const primaryRole = samples.primary_user ?? null;
 const secondaryRole = samples.secondary_user ?? null;
@@ -44,6 +45,10 @@ test.describe('Memory screen — round 4', { tag: ['@regression', '@area-agents-
     await page.reload();
     await expect(page.getByTestId('memory-no-access')).toContainText(`Asked ${owner} for access.`);
     await expect(page.getByTestId('memory-no-access').getByRole('button', { name: 'Asked' })).toBeDisabled();
+
+    // Its owner deletes it: the global cleanup runs as the superadmin, and deleting a nest is the owner's.
+    const gone = await secondary_user.dashboardApi.deleteNest(nest.id);
+    if (gone && (gone.ok || gone.status === 404)) markDeleted('nests', nest.id);
   });
 
   test('CN-MEMR-002 EX-3.2 a retire line\'s "Newer: <title>" link opens the newer note', async ({ primary_user }) => {
