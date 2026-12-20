@@ -185,3 +185,17 @@ describe("round 4 — an agents folder that holds only Memory's rules (EX-1.16)"
     for (const list of [ritaCensus, ritaFolders]) expect(list.filter((p) => p === "agents" || p.startsWith("agents/"))).toEqual([]);
   });
 });
+
+describe("Rollup C — a Memory notice is an inbox row too", () => {
+  const W = useWorld();
+
+  it("notify() writes the ledger notice and an unread memory_notice inbox row (digest class), so the email digests carry it", async () => {
+    const w: World = W();
+    const { notify } = await import("../src/memory/service.js");
+    const { getDb } = await import("../src/db/client.js");
+    await notify(w.nw, w.p.dana.userId, { kind: "auto_paused", rule_id: "rule-x", title: "paused", text: "\"Rule X\" paused itself." });
+    const rows = (await getDb().all("SELECT kind, subject_id, message, email_class, read_at FROM notifications WHERE nest_id = ? AND LOWER(user_email) = LOWER(?) AND kind = 'memory_notice'", [w.nw, w.p.dana.email])) as any[];
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ subject_id: "rule-x", message: "\"Rule X\" paused itself.", email_class: "digest", read_at: null });
+  });
+});
