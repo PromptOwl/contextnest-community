@@ -4,7 +4,8 @@
  * `tickMemoryScheduler()` runs every rule whose cadence time has come. A
  * slot that comes while a rule is paused, paused itself or capped passes
  * without a run (no catch-up). Auto-pause is told once per digest to the
- * nest's owners and admins. The boot loop calls it once a minute.
+ * nest's owners and admins. The distill schedules' 60-second check calls it
+ * (distill/schedules.ts startDistillScheduler); it has no loop of its own.
  */
 import * as core from "./core.js";
 import { autoPauseOf, capState, managerIds, notify, syncApproval } from "./service.js";
@@ -51,15 +52,4 @@ export async function tickMemoryScheduler(): Promise<Array<{ rule_id: string; ru
     }
   }
   return out;
-}
-
-let timer: NodeJS.Timeout | null = null;
-export function startMemoryScheduler(): void {
-  if (timer) return;
-  timer = setInterval(() => void tickMemoryScheduler().catch(() => {}), 60_000);
-  timer.unref?.();
-}
-export function stopMemoryScheduler(): void {
-  if (timer) clearInterval(timer);
-  timer = null;
 }

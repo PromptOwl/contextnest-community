@@ -21,6 +21,7 @@ import { listAgents } from "../metacognition/store.js";
 import { storedFieldsOf } from "../nodes/custom-fields.js";
 import { LockedError } from "../shared/errors.js";
 import { writesAllowed } from "../auth/free-tier.js";
+import { config } from "../config.js";
 import * as core from "./core.js";
 import {
   addEvent,
@@ -150,7 +151,7 @@ export async function gate(
     // A superadmin who isn't a member is told whose nest it is, so the no-access page can say who to ask (EX-1.26). No rule data.
     if (denial.code === "not_a_member" && nest) {
       // `asked`: this person already has an open ask, so the page keeps saying so after any reload (EX-1.26).
-      throw new MemoryError(denial.status, denial.code, denial.message, { nest_name: nest.name, owner_name: (await personById(nest.ownerId))?.name ?? null, can_ask_access: true, asked: await hasOpenAsk(nestId, nest.ownerId, caller.userId!) });
+      throw new MemoryError(denial.status, denial.code, denial.message, { nest_name: nest.name, owner_name: (await personById(nest.ownerId))?.name ?? null, can_ask_access: true, asked: await hasOpenAsk(nestId, caller.userId!) });
     }
     throw fail(denial);
   }
@@ -1041,7 +1042,10 @@ export async function askRestore(nestId: string, nodeId: string, caller: Caller,
 
 async function resolveAskRestore(nestId: string, nodeId: string, how: string) {
   for (const e of await events({ nestId, kinds: ["notice"] })) {
-    if (e.data.kind === "ask_restore" && e.data.node_id === nodeId && !e.data.done) await updateEventData(e.id, { ...e.data, done: how });
+    if (e.data.kind !== "ask_restore" || e.data.node_id !== nodeId || e.data.done) continue;
+    await updateEventData(e.id, { ...e.data, done: how });
+    // Answered: its inbox row leaves the email too (a read row is never emailed).
+    await getDb().run("UPDATE notifications SET read_at = ? WHERE nest_id = ? AND kind = 'memory_notice' AND subject_id = ? AND read_at IS NULL", [nowIso(), nestId, e.data.request_id]);
   }
 }
 
@@ -1055,12 +1059,14 @@ export async function managerIds(nestId: string): Promise<string[]> {
 
 /**
  * "Ask <owner> for access" from Memory's no-access page or a Control room group
- * (EX-1.26, EX-4.2): a superadmin who is not a member asks the nest's owner,
- * who gets a notice in My Work. Only for that case (403 not_a_member is what
- * the gate answers them); one open ask per person and nest.
+ * (EX-1.26, EX-4.2): a superadmin who is not a member asks for the nest. It is
+ * an ordinary nest-level read access request (governance/access-request-
+ * service.ts), so the owner decides it where every ask is decided, approving
+ * adds them, and its inbox row carries the email. Only for that case (403
+ * not_a_member is what the gate answers them); one open ask per person and nest.
  */
-async function hasOpenAsk(nestId: string, ownerId: string, requesterId: string): Promise<boolean> {
-  return (await events({ nestId, kinds: ["notice"], userId: ownerId })).some((e) => e.data.kind === "ask_access" && e.data.requested_by_id === requesterId && !e.data.done);
+async function hasOpenAsk(nestId: string, requesterId: string): Promise<boolean> {
+  return !!(await getDb().get("SELECT 1 FROM access_requests WHERE nest_id = ? AND requester_id = ? AND target_type = 'nest' AND status = 'pending'", [nestId, requesterId]));
 }
 
 export async function askAccess(nestId: string, caller: Caller) {
@@ -1075,21 +1081,26 @@ export async function askAccess(nestId: string, caller: Caller) {
   await assertWritable(caller.userId);
   const me = (await personById(caller.userId))!;
   const owner = await personById(nest.ownerId);
-  if (!(await hasOpenAsk(nestId, nest.ownerId, me.id))) {
-    await notify(nestId, nest.ownerId, {
-      kind: "ask_access",
-      title: `${me.name} asked for access to ${nest.name}`,
-      text: `${me.name} (superadmin) asked to be added to ${nest.name} from Memory. Add them in Setup › Who can read it, or leave it.`,
-      actions: ["Open in Memory"],
-      requested_by: me.email,
-      requested_by_id: me.id,
-    });
-  }
+  const { createAccessRequest } = await import("../governance/access-request-service.js");
+  // A superadmin has a reason to ask for a nest they cannot see: Memory's Control room showed it to them.
+  await createAccessRequest({ nestId, requesterId: me.id, requesterEmail: me.email, targetType: "nest", level: "read", note: "Asked from Memory.", knowsNest: true, baseUrl: config.PUBLIC_BASE_URL || undefined });
   return { asked: true, owner_name: owner?.name ?? null, text: `Asked ${owner?.name ?? "the owner"} for access.` };
 }
 
+/**
+ * A Memory notice: a row in Memory's own ledger (My Work's Memory rows, with
+ * their actions and done state) and an inbox row, so the email gate's digests
+ * carry it like every other notice.
+ */
 export async function notify(nestId: string, userId: string, data: Record<string, unknown>) {
   await addEvent({ nestId, kind: "notice", userId, data: { ...data, done: null } });
+  const to = await personById(userId);
+  if (!to) return;
+  const { insertNotification } = await import("../notify/inbox.js");
+  const subjectId = String(data.request_id ?? data.rule_id ?? data.node_id ?? nestId);
+  await insertNotification({ nestId, userEmail: to.email, kind: "memory_notice", subjectId, message: String(data.text ?? data.title ?? "") }, { from: typeof data.requested_by === "string" ? data.requested_by : null }).catch((err) =>
+    console.error("[memory] inbox notice failed", err instanceof Error ? err.message : err),
+  );
 }
 
 /** Memory's My Work rows for a person: their digests (deletion-request rows) and the notices. */

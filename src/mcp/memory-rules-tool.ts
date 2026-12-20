@@ -147,7 +147,9 @@ export async function runMemoryTool(toolName: string, args: Record<string, any>,
     // A call on one nest's endpoint reaches that nest only, unless the credential is user-level.
     nestScope: ctx.crossNest ? null : ctx.nestId,
     readOnly: ctx.capability === "read",
-    session: !ctx.apiKeyId,
+    // Never a browser session: an MCP caller is an agent or an app, with or
+    // without a key id (an OAuth app has none). Only the Control room reads it.
+    session: false,
   };
   try {
     if (toolName === PROPOSE_RETIRE_TOOL || toolName === PROPOSE_MERGE_TOOL) {

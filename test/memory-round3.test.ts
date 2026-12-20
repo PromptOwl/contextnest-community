@@ -35,7 +35,7 @@ describe("round 3 — access", () => {
     expect(r.text).not.toContain("Superseded pricing notes");
   });
 
-  it("EX-1.26 Sam asks Dana for access: one notice for Dana however often he asks; a member can't ask", async () => {
+  it("EX-1.26 Sam asks Dana for access: one access request for Dana however often he asks; a member can't ask", async () => {
     const w = W();
     const a = await req(w, w.p.sam, "POST", memoryPath(w.nw, "/ask-access"), {});
     expect(a.status, a.text).toBe(200);
@@ -43,8 +43,9 @@ describe("round 3 — access", () => {
     const again = await req(w, w.p.sam, "POST", memoryPath(w.nw, "/ask-access"), {});
     expect(again.status, again.text).toBe(200);
     const work = await session(w, w.p.dana, "GET", "/me/work");
-    const asks = JSON.stringify(work.data).split("Sam Ortiz asked for access to Northwind Ops").length - 1;
-    expect(asks).toBe(1);
+    // The ask is an ordinary access request (Rollup C): one row in Dana's My Work to decide.
+    const asks = (work.data.items as any[]).filter((i) => i.type === "access" && i.nest_id === w.nw && i.target_type === "nest" && i.requested_by === w.p.sam.email);
+    expect(asks).toHaveLength(1);
     const member = await req(w, w.p.rita, "POST", memoryPath(w.nw, "/ask-access"), {});
     expect(member.status).toBe(409);
     const anon = await req(w, "anon", "POST", memoryPath(w.nw, "/ask-access"), {});

@@ -449,11 +449,18 @@ export async function distillScheduleTick(now: number = Date.now()): Promise<str
 
 let timer: ReturnType<typeof setInterval> | null = null;
 
-/** The 60-second check. It stays in place when the distill is off, and checks that switch on each pass. */
+/**
+ * The 60-second upkeep check: scheduled distills, then Memory's Learn and
+ * Forget rules (memory/scheduler.ts), each with its own switches read on each
+ * pass. It stays in place when the distill is off.
+ */
 export function startDistillScheduler(): void {
   if (timer) return;
   timer = setInterval(() => {
     void distillScheduleTick().catch((err) => console.error("[distill-schedule] check failed", err));
+    void import("../memory/scheduler.js")
+      .then((m) => m.tickMemoryScheduler())
+      .catch((err) => console.error("[memory] scheduler check failed", err));
   }, 60_000);
   // Never hold the process open just for the schedules (tests, ctrl-c).
   timer.unref?.();

@@ -9,7 +9,7 @@
  * `context_memory_rules` calls too.
  */
 import type { Context, MiddlewareHandler } from "hono";
-import type { AuthEnv } from "../auth/middleware.js";
+import { isAgentCaller, type AuthEnv } from "../auth/middleware.js";
 import { MemoryError, type Caller } from "./service.js";
 import { ANON_USER_ID } from "../shared/constants.js";
 import { config } from "../config.js";
@@ -26,7 +26,8 @@ export function callerOf(c: C): Caller {
     userId: userId === ANON_USER_ID && config.AUTH_MODE !== "open" ? null : userId,
     nestScope: c.get("nestScope") ?? null,
     readOnly: c.get("keyCapability") === "read",
-    session: !c.get("apiKeyId"),
+    // An OAuth app sets no apiKeyId, so "no key id" alone is not a person (PO-1969).
+    session: !isAgentCaller(c),
   };
 }
 

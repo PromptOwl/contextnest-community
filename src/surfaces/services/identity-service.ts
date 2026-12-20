@@ -675,7 +675,7 @@ async function applyLinkAccess(nestId: string, userId: string, email: string): P
       targetType: "nest",
       level: "read",
       note: "Linked their Slack account from a card in this nest.",
-      viaSurfaceLink: true,
+      knowsNest: true,
       baseUrl: config.PUBLIC_BASE_URL || undefined,
     });
     return "requested";
