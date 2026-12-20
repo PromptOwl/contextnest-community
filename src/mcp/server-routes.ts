@@ -227,6 +227,19 @@ export interface IndexedNest {
   web_url?: string;
 }
 
+/** Who a credential speaks for — exactly id, email, name (PO-1983). */
+export type CallerIdentity = { id: string; email: string; name: string | null };
+
+/**
+ * The person behind the caller's credential, for GET /index and nest_index.
+ * Open mode's shared anonymous user is nobody, so it gets none.
+ */
+export async function callerIdentity(userId: string | undefined): Promise<CallerIdentity | undefined> {
+  if (!userId || userId === ANON_USER_ID) return undefined;
+  const row = (await getDb().get("SELECT id, email, name FROM users WHERE id = ?", [userId])) as CallerIdentity | undefined;
+  return row ? { id: row.id, email: row.email, name: row.name } : undefined;
+}
+
 /**
  * The caller's grounded nest index — one entry per nest their credentials
  * can read, deduped, restricted to the key's nest scope when present.
@@ -593,8 +606,10 @@ export async function handleServerToolCall(
   }
   if (toolName === "nest_index") {
     const nests = await buildNestIndex(userId, nestScope, baseUrl);
-    // `data` is what `ctx vault list` reads to list each nest as `<alias>/<nest>`.
-    const data = { nests };
+    const me = await callerIdentity(userId);
+    // `data` is what `ctx vault list` reads to list each nest as `<alias>/<nest>`;
+    // `me` is the person the credential speaks for (PO-1983, twin of GET /index).
+    const data = { nests, ...(me ? { me } : {}) };
     if (!nests.length) return { text: "No nests accessible with these credentials.", data };
     return { text: renderNestIndexMarkdown(nests, baseUrl), data };
   }
@@ -1109,15 +1124,8 @@ nestIndexRoutes.get("/", async (c) => {
   const baseUrl = requestBaseUrl(c.req.url);
   const nests = await buildNestIndex(userId, c.get("nestScope"), baseUrl);
   if (c.req.query("format") === "json") {
-    // PO-1983: tell a signed-in caller who they are — exactly id, email, name.
-    // Open mode's shared anonymous user is nobody, so it gets no `me`.
-    const me =
-      userId && userId !== ANON_USER_ID
-        ? ((await getDb().get("SELECT id, email, name FROM users WHERE id = ?", [userId])) as
-            | { id: string; email: string; name: string | null }
-            | undefined)
-        : undefined;
-    return c.json(me ? { count: nests.length, nests, me: { id: me.id, email: me.email, name: me.name } } : { count: nests.length, nests });
+    const me = await callerIdentity(userId);
+    return c.json({ count: nests.length, nests, ...(me ? { me } : {}) });
   }
   const md = renderNestIndexMarkdown(nests, baseUrl);
   return c.text(md, 200, { "Content-Type": "text/markdown; charset=utf-8" });
