@@ -580,8 +580,13 @@ function oauthBearer(accepts: ReadonlyArray<Audience["kind"]>, fallThrough: Midd
     }
     // A nest-bound token is a nest key in everything but its shape: the same
     // allowlist, so the nest-level routes (create, rename, delete, the list)
-    // are fenced before any route sees them (SF-1).
-    if (audience.nestId && !nestKeyVerdict(c.req.method, c.req.path, audience.nestId).allowed)
+    // are fenced before any route sees them (SF-1). One addition: the
+    // document stream, which narrows itself to the token's nest.
+    if (
+      audience.nestId &&
+      c.req.path !== "/me/stream" &&
+      !nestKeyVerdict(c.req.method, c.req.path, audience.nestId).allowed
+    )
       return c.json({ error: OAUTH_NEST_LIMITED, code: NEST_SCOPED_KEY_CODE }, 403);
     c.set("nestScope", audience.nestId);
     c.set("keyCapability", scopes.includes(SCOPE_WRITE) ? "write" : "read");
@@ -753,6 +758,7 @@ export function createApp(): Hono<AuthEnv> {
       !config.MCP_OAUTH_ENABLED ||
       corsOrigins === "*" ||
       corsOrigins.includes(origin) ||
+      origin === config.PUBLIC_BASE_URL.replace(/\/+$/, "") ||
       !/^\/(nests(\/|$)|index$|me\/stream$)/.test(c.req.path) ||
       !(await isRegisteredClientOrigin(origin))
     )
@@ -2929,7 +2935,7 @@ export function createApp(): Hono<AuthEnv> {
     const page = await streamForCaller({
       userId,
       userEmail: await resolveCallerEmail(userId),
-      // A nest-scoped credential streams its own nest only.
+      // A nest-bound app token (PO-1969) streams its own nest only.
       onlyNest: c.get("nestScope") ?? undefined,
       filters: {
         nest: list("nest"),
