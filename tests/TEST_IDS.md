@@ -60,6 +60,17 @@ Add a row here whenever you add a `data-testid` to the UI.
 | `my-work-access-approve` | Access-request row: Give access (grants the access) |
 | `my-work-access-deny` | Access-request row: Decline (opens the note dialog) |
 
+## Server settings: Slack links (`ui/src/pages/app/settings/SlackLinksPanel.tsx`)
+
+| Test ID | Element |
+|---|---|
+| `slack-links-card` | Surfaces tab: the "Slack links" card (server admins) |
+| `slack-link-row-<id>` | One link: person, Slack name, workspace, status |
+| `slack-link-status-<id>` | Its badge: Active / Revoked |
+| `slack-link-revoke-<id>` | Revoke button (active links only) |
+| `slack-link-revoke-confirm` / `slack-link-revoke-cancel` | The confirm dialog's Revoke and Cancel buttons |
+| `slack-links-empty` / `slack-links-error` | Shown when no one has connected Slack / when the list fails to load |
+
 ## Request access (`ui/src/components/RequestAccessDialog.tsx`)
 
 | Test ID | Element |
