@@ -275,7 +275,7 @@ export async function getOnboardingState(userId: string, baseUrl: string): Promi
 async function recipeSet(userId: string, nestId: string): Promise<boolean> {
   const db = getDb();
   if (await db.get("SELECT 1 AS x FROM surface_seed_applications WHERE nest_id = ?", [nestId])) return true;
-  return !!(await db.get("SELECT 1 AS x FROM user_onboarding WHERE user_id = ? AND recipe_pick LIKE ?", [userId, `${nestId}|%`]));
+  return !!(await db.get("SELECT 1 AS x FROM user_onboarding WHERE user_id = ? AND substr(recipe_pick, 1, ?) = ?", [userId, nestId.length + 1, `${nestId}|`]));
 }
 
 export async function dismissOnboarding(userId: string): Promise<void> {
@@ -410,8 +410,9 @@ async function applyMyNestRecipeOnce(
   // onboarding nest never blocks the one the person has now.
   const pick = `${nest.id}|${recipe.libraryNestId ? `${recipe.libraryNestId}:${recipe.seedId}` : recipe.seedId}`;
   const won = await db.run(
-    "UPDATE user_onboarding SET recipe_pick = ? WHERE user_id = ? AND nest_id = ? AND (recipe_pick IS NULL OR recipe_pick NOT LIKE ?)",
-    [pick, userId, nest.id, `${nest.id}|%`],
+    // An exact prefix test, not LIKE, so the comparison does not lean on wildcard rules.
+    "UPDATE user_onboarding SET recipe_pick = ? WHERE user_id = ? AND nest_id = ? AND (recipe_pick IS NULL OR substr(recipe_pick, 1, ?) <> ?)",
+    [pick, userId, nest.id, nest.id.length + 1, `${nest.id}|`],
   );
   if (!won.changes) throw new ConflictError("This nest already has a recipe.");
   const free = () => db.run("UPDATE user_onboarding SET recipe_pick = NULL WHERE user_id = ? AND recipe_pick = ?", [userId, pick]);
