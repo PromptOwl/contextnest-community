@@ -168,10 +168,10 @@ export function distillToolError(err: unknown, baseUrl?: string): ToolResult {
   return toolError(err.message + connectHint(reason, baseUrl), code, reason ? { reason } : undefined);
 }
 
-/** One job in words, for context_distill_jobs and context_onboarding. No steps at all: a scheduled run that found nothing new. */
+/** One job in words, for context_distill_jobs and context_onboarding. No steps at all: a run that found nothing to write. */
 export const distillJobText = (job: DistillJob, baseUrl?: string): string =>
   job.status === "done" && job.total_steps === 0
-    ? "Distill done. Nothing new since the last run, so there are no drafts."
+    ? "Distill done. It found nothing to write, so there are no new drafts."
     : `Distill ${job.status}: ${job.phase}, ${job.done_steps}/${job.total_steps} steps, ${job.nodes.length} documents written as drafts for your review.${job.error ? ` ${job.error}` : ""}${connectHint(job.error_code, baseUrl)}`;
 
 function startedText(out: StartDistillResult, ctx: DistillToolContext): string {
@@ -248,6 +248,7 @@ async function runSchedules(args: Record<string, unknown>, ctx: DistillToolConte
     const saved = await findSchedule(id, userId);
     if (weekday === undefined) fields.weekday = saved?.weekday;
     if (time_zone === undefined) fields.time_zone = saved?.time_zone;
+    if (fields.time_zone == null && saved && saved.at_time == null) throw new ValidationError("This schedule runs on an interval, so give time_zone with at_time.");
   }
   return reply("updated", await updateSchedule(id, userId, fields));
 }

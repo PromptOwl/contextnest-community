@@ -43,7 +43,7 @@ describe("W1: an update of the time keeps the day and the time zone", () => {
 
   it("control: a schedule that ran on an interval still needs a time_zone", async () => {
     const id = await schedule(who.ed, n1);
-    await writesNothing([n1], async () => expectRefused(await update(id, { at_time: "07:30" }), "VALIDATION_FAILED", "time_zone must be an IANA time zone, such as Europe/London."));
+    await writesNothing([n1], async () => expectRefused(await update(id, { at_time: "07:30" }), "VALIDATION_FAILED", "This schedule runs on an interval, so give time_zone with at_time."));
   });
 
   it("control: another person's schedule is not found, and says nothing of its timing", async () => {
@@ -117,7 +117,7 @@ describe("W5: wording", () => {
     await next(2);
     await next(4);
     const [last, first] = expectOk(await jobs(nestMcp(n1), who.ed.apiKey, { schedule_id: id })).jobs;
-    const words = "Distill done. Nothing new since the last run, so there are no drafts.";
+    const words = "Distill done. It found nothing to write, so there are no new drafts.";
     expect((await jobs(nestMcp(n1), who.ed.apiKey, { job_id: last.id })).text).toBe(words);
     expect((await call(SERVER, who.ed.apiKey, "context_onboarding", { job_id: last.id })).text).toContain(words);
     expect((await jobs(nestMcp(n1), who.ed.apiKey, { job_id: first.id })).text).toMatch(/documents written as drafts/);
