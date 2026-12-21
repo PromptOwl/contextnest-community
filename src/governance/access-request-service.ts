@@ -154,6 +154,20 @@ export function normalizeAccessTarget(
   return { type: "folder", id: folder };
 }
 
+/**
+ * A nest nobody asks their way into: a sealed personal (DM) nest, any Surfaces
+ * personal nest, or a channel's own nest (sealedNest covers those, PO-1555).
+ * Its people come from its owner or its channel only. Shared by every caller
+ * that asks without seeing the nest (`knowsNest`: a Slack link, Memory's ask).
+ * Both lookups fail closed.
+ */
+export async function nestTakesNoAsks(nestId: string): Promise<boolean> {
+  const { sealedNest } = await import("../surfaces/sealed.js");
+  if (await sealedNest(nestId)) return true;
+  const { surfacesPersonalOwner } = await import("../surfaces/draft-visibility.js");
+  return !!(await surfacesPersonalOwner(nestId));
+}
+
 /** Human label for a target, for the queue, inbox rows and emails. */
 export async function accessTargetTitle(
   nestId: string,
@@ -397,11 +411,13 @@ export async function createAccessRequest(params: {
   if (kind === "persona" && target.type === "nest") {
     throw new ValidationError("An agent asks for a document or a folder, not the whole nest.");
   }
+  // knowsNest never reaches a sealed personal (DM) nest or a channel's own
+  // nest: nobody asks their way into those, so they answer like a missing nest.
+  const knowsNest = params.knowsNest === true && target.type === "nest" && !(await nestTakesNoAsks(nestId));
   const visible =
     kind === "persona"
       ? await personaSeesTarget(nestId, target)
-      : (params.knowsNest === true && target.type === "nest") ||
-        (await canSeeTarget(nestId, requesterId, requesterEmail, target));
+      : knowsNest || (await canSeeTarget(nestId, requesterId, requesterEmail, target));
   if (!visible) {
     throw new NotFoundError(
       target.type === "nest" ? "Nest not found" : `${target.type === "node" ? "Node" : "Folder"} not found`,

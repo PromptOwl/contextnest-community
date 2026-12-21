@@ -1,5 +1,5 @@
 /**
- * Migration 124: Memory rules (PRD "one Memory screen"). The same DDL for
+ * Migration 127 (127_memory_rules): Memory rules (PRD "one Memory screen"). The same DDL for
  * SQLite and Postgres. Timestamps are written by the server (no SQL clock
  * defaults), so "today", "this week" and "this month" follow one clock.
  *
@@ -51,7 +51,7 @@ export const MEMORY_DDL = `
   CREATE INDEX IF NOT EXISTS idx_memory_events_user ON memory_events(user_id, kind);
 `;
 
-/** Migration 124: a digest's lines on its deletion request; a distill's source nest. */
+/** Migration 127: a digest's lines on its deletion request; a distill's source nest. */
 export const MEMORY_COLUMNS: Array<[table: string, name: string, type: string]> = [
   ["deletion_requests", "payload_json", "TEXT"],
   ["distill_schedules", "source_nest_id", "TEXT"],

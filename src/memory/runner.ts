@@ -238,7 +238,15 @@ export async function runRule(nestId: string, ruleId: string, caller: Caller | n
   if (!(await takeRunLock(rule.id, now))) throw new MemoryError(409, "already_running", "This rule is already running. Wait for it to finish.");
   const spend = new SpendSession(nestId, now);
   try {
-    return await runLocked(rule, ctx, trigger, now, spend, slot);
+    // The rule as it stands under the lock: a run that finished just before
+    // (another tick, another replica) has saved its state, so a slot never
+    // runs twice and no stale copy is saved over newer state.
+    const locked = await getRule(nestId, ruleId);
+    if (!locked || locked.removedAt) throw new MemoryError(404, "not_found", "Rule not found.");
+    if (trigger === "schedule" && slot && locked.state.lastSlot && Date.parse(locked.state.lastSlot) >= Date.parse(slot)) {
+      throw new MemoryError(409, "slot_already_run", "This rule already ran for this time.");
+    }
+    return await runLocked(locked, ctx, trigger, now, spend, slot);
   } finally {
     // Its cost is recorded with the run (or nothing was spent): the nest stops holding it.
     spend.close();

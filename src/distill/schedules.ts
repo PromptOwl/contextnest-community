@@ -448,6 +448,20 @@ export async function distillScheduleTick(now: number = Date.now()): Promise<str
 }
 
 let timer: ReturnType<typeof setInterval> | null = null;
+/** A Memory check still running (a slow model call): the next 60-second tick skips Memory rather than overlap it. */
+let memoryTicking = false;
+
+/** One Memory check, never two at once in this process (runner.ts re-reads under each rule's lock for other replicas). */
+export async function memoryUpkeepTick(): Promise<boolean> {
+  if (memoryTicking) return false;
+  memoryTicking = true;
+  try {
+    await (await import("../memory/scheduler.js")).tickMemoryScheduler();
+    return true;
+  } finally {
+    memoryTicking = false;
+  }
+}
 
 /**
  * The 60-second upkeep check: scheduled distills, then Memory's Learn and
@@ -458,9 +472,7 @@ export function startDistillScheduler(): void {
   if (timer) return;
   timer = setInterval(() => {
     void distillScheduleTick().catch((err) => console.error("[distill-schedule] check failed", err));
-    void import("../memory/scheduler.js")
-      .then((m) => m.tickMemoryScheduler())
-      .catch((err) => console.error("[memory] scheduler check failed", err));
+    void memoryUpkeepTick().catch((err) => console.error("[memory] scheduler check failed", err));
   }, 60_000);
   // Never hold the process open just for the schedules (tests, ctrl-c).
   timer.unref?.();

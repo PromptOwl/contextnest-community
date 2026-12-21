@@ -128,7 +128,7 @@ describe("round 4 — access", () => {
   it("EX-1.26 the 403 says asked: false until Sam asks, then asked: true on every later read", async () => {
     const w: World = W();
     expect((await memory(w, w.p.sam)).data.asked).toBe(false);
-    expect((await req(w, w.p.sam, "POST", memoryPath(w.nw, "/ask-access"), {})).status).toBe(200);
+    expect((await req(w, { cookie: w.p.sam.cookie }, "POST", memoryPath(w.nw, "/ask-access"), {})).status).toBe(200);
     for (let i = 0; i < 2; i++) {
       const r = await memory(w, w.p.sam);
       expect(r.status).toBe(403);
@@ -196,6 +196,9 @@ describe("Rollup C — a Memory notice is an inbox row too", () => {
     await notify(w.nw, w.p.dana.userId, { kind: "auto_paused", rule_id: "rule-x", title: "paused", text: "\"Rule X\" paused itself." });
     const rows = (await getDb().all("SELECT kind, subject_id, message, email_class, read_at FROM notifications WHERE nest_id = ? AND LOWER(user_email) = LOWER(?) AND kind = 'memory_notice'", [w.nw, w.p.dana.email])) as any[];
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ subject_id: "rule-x", message: "\"Rule X\" paused itself.", email_class: "digest", read_at: null });
+    // Keyed by its own ledger row, so reading it closes exactly that notice (review F4).
+    const ledger = (await getDb().all("SELECT id FROM memory_events WHERE nest_id = ? AND kind = 'notice' AND user_id = ? AND data_json LIKE '%rule-x%'", [w.nw, w.p.dana.userId])) as any[];
+    expect(ledger).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ subject_id: ledger[0].id, message: "\"Rule X\" paused itself.", email_class: "digest", read_at: null });
   });
 });

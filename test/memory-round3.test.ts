@@ -37,10 +37,10 @@ describe("round 3 — access", () => {
 
   it("EX-1.26 Sam asks Dana for access: one access request for Dana however often he asks; a member can't ask", async () => {
     const w = W();
-    const a = await req(w, w.p.sam, "POST", memoryPath(w.nw, "/ask-access"), {});
+    const a = await req(w, { cookie: w.p.sam.cookie }, "POST", memoryPath(w.nw, "/ask-access"), {});
     expect(a.status, a.text).toBe(200);
     expect(a.data).toMatchObject({ asked: true, owner_name: "Dana Whitfield" });
-    const again = await req(w, w.p.sam, "POST", memoryPath(w.nw, "/ask-access"), {});
+    const again = await req(w, { cookie: w.p.sam.cookie }, "POST", memoryPath(w.nw, "/ask-access"), {});
     expect(again.status, again.text).toBe(200);
     const work = await session(w, w.p.dana, "GET", "/me/work");
     // The ask is an ordinary access request (Rollup C): one row in Dana's My Work to decide.

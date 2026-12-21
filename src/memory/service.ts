@@ -112,13 +112,22 @@ async function nestRow(nestId: string): Promise<{ id: string; name: string; owne
   return row ? { id: row.id, name: row.name, ownerId: row.user_id } : null;
 }
 
-/** The nest role of a person by membership (the superadmin override does not count). */
+/**
+ * The nest role of a person by membership (the superadmin override does not
+ * count): a superadmin who is also a member has exactly their nest role here
+ * (access table 7.1), so a read collaborator is a reader, not a manager.
+ */
 async function memberRole(nestId: string, userId: string): Promise<{ role: string; superadmin: boolean }> {
-  const access = await resolveNestAccess(nestId, userId).catch(() => null);
+  const access = await resolveNestAccess(nestId, userId, { asMember: true }).catch(() => null);
   if (!access || !access.exists) return { role: "none", superadmin: false };
-  const superadmin = !!access.serverAdmin || (await isServerAdminUserId(userId));
-  const role = access.serverAdmin || access.isPublicReader ? "none" : access.permission;
+  const superadmin = await isServerAdminUserId(userId);
+  const role = access.isPublicReader ? "none" : access.permission;
   return { role, superadmin };
+}
+
+/** A sealed personal nest or a channel's own nest: nobody asks their way in (governance/access-request-service.ts). */
+async function nestTakesNoAsks(nestId: string): Promise<boolean> {
+  return (await import("../governance/access-request-service.js")).nestTakesNoAsks(nestId);
 }
 
 /** The access gate every service function starts with (access table 7.3). */
@@ -149,6 +158,8 @@ export async function gate(
   });
   if (denial) {
     // A superadmin who isn't a member is told whose nest it is, so the no-access page can say who to ask (EX-1.26). No rule data.
+    // A sealed personal nest or a channel's own nest is never asked for: it answers like a missing nest, no name, no owner (F1).
+    if (denial.code === "not_a_member" && nest && (await nestTakesNoAsks(nestId))) throw new MemoryError(404, "not_found", core.NOT_FOUND_MESSAGE);
     if (denial.code === "not_a_member" && nest) {
       // `asked`: this person already has an open ask, so the page keeps saying so after any reload (EX-1.26).
       throw new MemoryError(denial.status, denial.code, denial.message, { nest_name: nest.name, owner_name: (await personById(nest.ownerId))?.name ?? null, can_ask_access: true, asked: await hasOpenAsk(nestId, caller.userId!) });
@@ -1022,6 +1033,9 @@ export async function askRestore(nestId: string, nodeId: string, caller: Caller,
   const retired = await lastRetirement(nestId, nodeId);
   const doc = await noteVersion(nestId, nodeId);
   if (!retired && !doc?.archived) throw new MemoryError(404, "not_found", "That note is not retired.");
+  // One open ask per person and note: asking again answers the same ask, no new notices (F8).
+  const open = (await events({ nestId, kinds: ["notice"] })).find((e) => e.data.kind === "ask_restore" && e.data.node_id === nodeId && e.data.requested_by === ctx.email && !e.data.done);
+  if (open) return { request_id: String(open.data.request_id) };
   const requestId = `mask_${randomUUID()}`;
   const title = retired?.data.title ?? doc?.title ?? nodeId;
   for (const uid of await managerIds(nestId)) {
@@ -1044,8 +1058,8 @@ async function resolveAskRestore(nestId: string, nodeId: string, how: string) {
   for (const e of await events({ nestId, kinds: ["notice"] })) {
     if (e.data.kind !== "ask_restore" || e.data.node_id !== nodeId || e.data.done) continue;
     await updateEventData(e.id, { ...e.data, done: how });
-    // Answered: its inbox row leaves the email too (a read row is never emailed).
-    await getDb().run("UPDATE notifications SET read_at = ? WHERE nest_id = ? AND kind = 'memory_notice' AND subject_id = ? AND read_at IS NULL", [nowIso(), nestId, e.data.request_id]);
+    // Answered: its inbox row is read too, so it leaves the email (a read row is never emailed).
+    await getDb().run("UPDATE notifications SET read_at = ? WHERE nest_id = ? AND kind = 'memory_notice' AND subject_id = ? AND read_at IS NULL", [nowIso(), nestId, e.id]);
   }
 }
 
@@ -1074,9 +1088,13 @@ export async function askAccess(nestId: string, caller: Caller) {
   const nest = await nestRow(nestId);
   if (!nest || (caller.nestScope && caller.nestScope !== nestId)) throw new MemoryError(404, "not_found", core.NOT_FOUND_MESSAGE);
   const { role, superadmin } = await memberRole(nestId, caller.userId);
-  // Anyone else outside the nest learns nothing about it, not even that it exists (N-R2-2).
-  if (role === "none" && !superadmin) throw new MemoryError(404, "not_found", core.NOT_FOUND_MESSAGE);
+  // Anyone else outside the nest learns nothing about it, not even that it
+  // exists (N-R2-2); nor does a superadmin about a sealed personal nest or a
+  // channel's own nest, which nobody asks their way into (F1).
+  if (role === "none" && (!superadmin || (await nestTakesNoAsks(nestId)))) throw new MemoryError(404, "not_found", core.NOT_FOUND_MESSAGE);
   if (role !== "none") throw new MemoryError(409, "not_needed", "You're already a member of this nest.");
+  // The ask is a button on a signed-in screen; a superadmin's key or app does not file asks (access table 7.2).
+  if (!caller.session) throw new MemoryError(403, "session_only", "Ask for access from the Memory screen while signed in.");
   if (caller.readOnly) throw new MemoryError(403, "read_only_key", "This key is read-only.");
   await assertWritable(caller.userId);
   const me = (await personById(caller.userId))!;
@@ -1088,17 +1106,18 @@ export async function askAccess(nestId: string, caller: Caller) {
 }
 
 /**
- * A Memory notice: a row in Memory's own ledger (My Work's Memory rows, with
- * their actions and done state) and an inbox row, so the email gate's digests
- * carry it like every other notice.
+ * A Memory notice: one row in Memory's ledger, which is its one My Work item
+ * (with its actions), and one inbox row keyed by that ledger row, which the
+ * email gate's digests carry. My Work does not list the inbox row a second
+ * time (me/my-work.ts). An informational notice closes when its inbox row is
+ * read; an ask to restore closes when it is answered (EX-1.28).
  */
 export async function notify(nestId: string, userId: string, data: Record<string, unknown>) {
-  await addEvent({ nestId, kind: "notice", userId, data: { ...data, done: null } });
+  const eventId = await addEvent({ nestId, kind: "notice", userId, data: { ...data, done: null } });
   const to = await personById(userId);
   if (!to) return;
   const { insertNotification } = await import("../notify/inbox.js");
-  const subjectId = String(data.request_id ?? data.rule_id ?? data.node_id ?? nestId);
-  await insertNotification({ nestId, userEmail: to.email, kind: "memory_notice", subjectId, message: String(data.text ?? data.title ?? "") }, { from: typeof data.requested_by === "string" ? data.requested_by : null }).catch((err) =>
+  await insertNotification({ nestId, userEmail: to.email, kind: "memory_notice", subjectId: eventId, message: String(data.text ?? data.title ?? "") }, { from: typeof data.requested_by === "string" ? data.requested_by : null }).catch((err) =>
     console.error("[memory] inbox notice failed", err instanceof Error ? err.message : err),
   );
 }
@@ -1124,8 +1143,19 @@ export async function memoryWorkItems(userId: string, nestNames: Map<string, str
       request_id: d.id,
     });
   }
-  for (const e of await events({ nestIds, kinds: ["notice"], userId })) {
+  const notices = await events({ nestIds, kinds: ["notice"], userId });
+  // Each notice's inbox row (subject_id = the ledger row): read closes an informational one.
+  const me = notices.length ? await personById(userId) : null;
+  const inbox = new Map<string, { id: string; read_at: string | null }>();
+  if (me) {
+    const rows = (await getDb().all("SELECT id, subject_id, read_at FROM notifications WHERE kind = 'memory_notice' AND LOWER(user_email) = LOWER(?)", [me.email])) as Array<{ id: string; subject_id: string; read_at: string | null }>;
+    for (const r of rows) inbox.set(r.subject_id, r);
+  }
+  for (const e of notices) {
     if (e.data.done) continue;
+    const informational = e.data.kind !== "ask_restore";
+    const row = inbox.get(e.id);
+    if (informational && row?.read_at) continue;
     out.push({
       type: "memory" as const,
       kind: e.data.kind,
@@ -1136,7 +1166,8 @@ export async function memoryWorkItems(userId: string, nestNames: Map<string, str
       text: e.data.text,
       reason: e.data.text,
       actions: e.data.actions ?? ["Open in Memory"],
-      informational: e.data.kind !== "ask_restore",
+      informational,
+      notification_id: row?.id ?? null,
       link: `/nest/${e.nestId}/setup/memory${e.data.rule_id ? `/${e.data.rule_id}` : ""}`,
       requested_by: e.data.requested_by ?? "",
       requested_at: e.at,

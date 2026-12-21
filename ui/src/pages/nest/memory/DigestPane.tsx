@@ -261,6 +261,23 @@ export function MemoryNotices({ items }: { items: Array<Record<string, any>> }) 
                   Restore
                 </Button>
               )}
+              {i.informational && i.notification_id && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={async () => {
+                    try {
+                      // Read closes an informational notice (it was its inbox row all along).
+                      await api.markNotificationsRead([String(i.notification_id)]);
+                      void qc.invalidateQueries({ queryKey: keys.me });
+                    } catch (err) {
+                      toast.error((err as Error).message || "That didn't go through. Nothing was changed.");
+                    }
+                  }}
+                >
+                  Mark read
+                </Button>
+              )}
               <a href={String(i.link)} className="text-primary underline-offset-2 hover:underline">
                 Open in Memory
               </a>
