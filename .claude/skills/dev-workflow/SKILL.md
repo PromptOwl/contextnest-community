@@ -84,9 +84,10 @@ Only when the person asks for a PR. Base `development`.
    - append an update to `community-screen-map`: the area, what is on it, who sees it, the PR;
    - append a row to `screen-ownership-registry`: the area, its owner, the ticket. When someone else already owns the area, name them and write "pending <name>'s OK".
 
-   No PR number yet: write the branch name, and replace it after you open the PR. If you cannot edit the nest, stop and ask the person. "Not edited yet" in the PR body is a 🔴 in the review.
+   No PR number yet: write the branch name. If you cannot edit the nest, stop and ask the person. "Not edited yet" in the PR body is a 🔴 in the review.
 2. **Body.** Copy `.github/pull_request_template.md` and fill in **every** section (`gh pr create --body-file` does not add it for you). Under **Screen-map impact**, name each area with its owner and link both nest edits, or write "None" and one reason.
 3. Add one section to the template's: `## Regression`, with the areas, journeys and ticket tag (`@area-…`, `@journey-…`, `@po-1234`) and the contents of `tests/test-results/regression-local/summary.md`.
+4. **After `gh pr create`,** replace the branch name with the PR number and link in both nest records from step 1.
 
 Then watch the PR's checks (`e2e (PR build)`, unit shards, `claude-review`) and fix what goes red the same way.
 
