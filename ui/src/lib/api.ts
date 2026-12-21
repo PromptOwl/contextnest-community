@@ -27,6 +27,7 @@ import {
 } from "./access-requests";
 import type { NestBranding } from "./branding";
 import { track } from "./analytics";
+import { markDistillStarted, reportDistillOutcomes } from "./distill-outcome";
 import type { InstructionsRevision } from "./instructions";
 import type { OnboardingState, ConnectionEvidence } from "./onboarding";
 
@@ -6817,7 +6818,7 @@ export type DistillStart =
 
 /** `distill_started` once the server accepted the start, with the mode it
  *  chose: "server" runs here and later sends distill_completed or
- *  distill_failed; "agent" hands a prompt to the person's own agent, which this
+ *  distill_failed (from any screen that reads the job); "agent" hands a prompt to the person's own agent, which this
  *  page never hears back from. A refused start (plan limit, bad source) is not
  *  counted here: it shows up as plan_limit_hit or as the form's error, so the
  *  started-to-finished step only measures runs that actually began. */
@@ -6826,6 +6827,8 @@ function distillTracked(call: Promise<DistillStart>, props: Record<string, unkno
     // A server run names the adapter that read the source; trust it over the guess.
     const source_kind = out.mode === "server" && out.job.source_kind ? out.job.source_kind : props.source_kind;
     track("distill_started", { ...props, source_kind, mode: out.mode });
+    // Its result is reported by whichever job read sees it finish (distill-outcome.ts).
+    if (out.mode === "server") markDistillStarted(out.job.id, String(props.from ?? ""));
     return out;
   });
 }
@@ -6860,14 +6863,22 @@ export const startDistill = (nestId: string, url: string) =>
     request<DistillStart>("/onboarding/distill", { method: "POST", body: JSON.stringify({ nest_id: nestId, url }) }),
     { source_kind: guessSourceKind(url), from: "onboarding" },
   );
-export const getDistillJob = (jobId: string) => request<{ job: DistillJobView }>(`/onboarding/distill/${encodeURIComponent(jobId)}`);
+export const getDistillJob = (jobId: string) =>
+  request<{ job: DistillJobView }>(`/onboarding/distill/${encodeURIComponent(jobId)}`).then((r) => {
+    reportDistillOutcomes([r.job]);
+    return r;
+  });
 /** The Distill page: a typed source, and the last runs of the caller. */
 export const startDistillSource = (nestId: string, source: { kind: string } & Record<string, unknown>) =>
   distillTracked(
     request<DistillStart>("/distill/jobs", { method: "POST", body: JSON.stringify({ nest_id: nestId, source }) }),
     { source_kind: source.kind, from: "distill_form" },
   );
-export const listDistillJobs = () => request<{ jobs: DistillJobView[] }>("/distill/jobs");
+export const listDistillJobs = () =>
+  request<{ jobs: DistillJobView[] }>("/distill/jobs").then((r) => {
+    reportDistillOutcomes(r.jobs ?? []);
+    return r;
+  });
 /** A saved distill with a schedule (src/distill/schedules.ts). */
 export interface DistillScheduleView {
   id: string;
