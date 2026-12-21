@@ -194,6 +194,12 @@ async function ownRow(id: string, userId: string): Promise<Row> {
   return r;
 }
 
+/** What a card calls one of this person's schedules, and the nest it writes into. Null: they have no such schedule. */
+export async function scheduleName(id: string, userId: string): Promise<{ name: string; nestId: string } | null> {
+  const r = (await getDb().get("SELECT name, nest_id FROM distill_schedules WHERE id = ? AND user_id = ?", [id, userId])) as Pick<Row, "name" | "nest_id"> | undefined;
+  return r ? { name: r.name, nestId: r.nest_id } : null;
+}
+
 /** For a caller who works in one nest: a schedule into another nest is not there. */
 export async function assertScheduleInNest(id: string, userId: string, nestId: string): Promise<void> {
   if ((await ownRow(id, userId)).nest_id !== nestId) throw new NotFoundError("Schedule not found.");

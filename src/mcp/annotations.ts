@@ -32,11 +32,24 @@ export interface ToolClassification {
    *  its own words. tools/list still shows the schema; the SDK lets all through. */
   checksArgs?: true;
   /** Arguments that hold this tool's own ids, not a document's, though the name
-   *  is one that other tools use for a document (`id`). */
-  ownIds?: readonly string[];
+   *  is one that other tools use for a document (`id`), and how a card names them. */
+  ownIds?: Readonly<Record<string, OwnId>>;
+  /** A card's title for each writing action of an action-dispatching tool. */
+  actionTitles?: Readonly<Record<string, string>>;
+  /** The results are the caller's alone, beyond what the nest shows its people:
+   *  Hootie is not offered the tool where others read the answer. */
+  personal?: true;
   /** Does this call change who, or what outside system, can see or reach
    *  something? `true`: every call does. */
   access?: true | ((args: Record<string, unknown>) => boolean);
+}
+
+export interface OwnId {
+  /** What the thing is called: "Schedule". */
+  label: string;
+  /** The thing's name and nest, looked up as this person. Null for an id that
+   *  is not theirs, the same as for one that nobody has. */
+  find: (id: string, userId: string) => Promise<{ name: string; nestId: string } | null>;
 }
 
 const read = (title: string, why: string): ToolClassification => ({ readOnlyHint: true, destructiveHint: false, openWorldHint: false, title, why });
@@ -76,8 +89,15 @@ export const TOOL_CLASSIFICATION: Record<string, ToolClassification> = {
   context_onboarding_update: add("Update onboarding", "Flips the caller's own welcome-screen flag, or adds the caller's nest; never removes anything."),
   // Distill (PO-1955).
   context_distill: { ...addOutside("Distill a source", "Fetches a URL or returns a prompt for the agent (kind mcp); adds drafts (and, on a first server run, the ontology document); never overwrites."), checksArgs: true },
-  context_distill_jobs: { ...read("View distill jobs", "Reads the caller's own distill jobs; changes nothing."), checksArgs: true },
-  context_distill_schedules: { ...reads(overwriteOutside("Distill schedules", "Lists the schedules; the other actions make, change, delete or run one, and a run fetches its source from outside."), "list"), checksArgs: true, ownIds: ["id"] },
+  context_distill_jobs: { ...read("View distill jobs", "Reads the caller's own distill jobs; changes nothing."), checksArgs: true, personal: true },
+  context_distill_schedules: {
+    ...reads(overwriteOutside("Distill schedules", "Lists the schedules; the other actions make, change, delete or run one, and a run fetches its source from outside."), "list"),
+    checksArgs: true,
+    personal: true,
+    actionTitles: { create: "Create distill schedule", update: "Change distill schedule", delete: "Delete distill schedule", restore: "Restore distill schedule", run: "Run distill schedule now" },
+    // Loaded on use: this table is data that anything may import.
+    ownIds: { id: { label: "Schedule", find: async (id, userId) => (await import("../distill/schedules.js")).scheduleName(id, userId) } },
+  },
   nest_create: add("Create nest", "Creates a new nest, empty or from a recipe; a taken name gets a suffix, never an overwrite."),
   context_app_pins: read("List pinned apps", "Lists the apps pinned to the caller's Home, or a nest's app tiles the caller can read; changes nothing."),
   context_app_pin: add("Pin app", "Pins or unpins a view that is an app as a tile on the caller's Home or, for curators, a nest's front; never changes the view."),
@@ -306,6 +326,13 @@ function fallbackTitle(name: string): string {
 /** A tool's human title. */
 export function toolTitle(name: string): string {
   return Object.hasOwn(TOOL_CLASSIFICATION, name) ? TOOL_CLASSIFICATION[name].title : fallbackTitle(name);
+}
+
+/** The title a tool's row gives this call's action, if it gives one. */
+export function actionTitle(name: string, args: Record<string, unknown>): string | undefined {
+  const titles = Object.hasOwn(TOOL_CLASSIFICATION, name) ? TOOL_CLASSIFICATION[name].actionTitles : undefined;
+  const action = String(args.action).toLowerCase();
+  return titles && Object.hasOwn(titles, action) ? titles[action] : undefined;
 }
 
 /** The annotations a tool carries in tools/list. */

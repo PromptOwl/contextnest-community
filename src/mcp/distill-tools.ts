@@ -201,6 +201,11 @@ async function runSchedules(args: Record<string, unknown>, ctx: DistillToolConte
     return { text: lines.join("\n") || "No distill schedules.", data: { schedules, nest_schedules } };
   }
 
+  if (action === "update") {
+    if (args.url != null || args.source != null) throw new ValidationError("The source cannot be changed. Create a new schedule instead.");
+    // weekday and time_zone count only with at_time.
+    if ([args.name, args.enabled, args.every_minutes, args.at_time].every((v) => v == null)) throw new ValidationError("Nothing to change. Give name, enabled, every_minutes or at_time.");
+  }
   const { name, every_minutes, at_time, time_zone, weekday, enabled } = args;
   const fields = { name, every_minutes, at_time, time_zone, weekday, enabled };
   if (action === "create") {

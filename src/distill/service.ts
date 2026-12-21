@@ -38,9 +38,11 @@
 import { createHash, randomUUID } from "crypto";
 import { existsSync, readFileSync } from "fs";
 import { join } from "path";
+import { DocumentNotFoundError, isArchived } from "@promptowl/contextnest-engine";
 import { getDb } from "../db/client.js";
 import { config } from "../config.js";
 import { createNode, getNodeForCaller, storagePrefix } from "../nodes/service.js";
+import { engineCache } from "../nodes/engine.js";
 import { approvedBodyOrNull } from "../nodes/readable-body.js";
 import { bundledSeedsDir } from "../surfaces/services/seed-service.js";
 import { createTurn } from "../metacognition/model.js";
@@ -125,13 +127,20 @@ export function bundledOntology(): string {
 /**
  * The ontology this nest distills with: the approved version of the nest's own
  * copy, else the bundled default. A draft is never read, so nobody can steer a
- * distill with text that no reviewer saw. `id` is where the copy is or would be.
+ * distill with text that no reviewer saw. An archived copy is out of use, so it
+ * counts as not approved. `id` is where the copy is or would be.
  */
-export async function distillOntology(nestId: string): Promise<{ id: string; text: string; approved: boolean }> {
+export async function distillOntology(nestId: string): Promise<{ id: string; text: string; approved: boolean; archived: boolean }> {
   const prefix = await storagePrefix(nestId);
   const id = prefix ? `${prefix}/${ONTOLOGY_SLUG}` : ONTOLOGY_SLUG;
-  const own = await approvedBodyOrNull(nestId, id);
-  return own?.trim() ? { id, text: own, approved: true } : { id, text: bundledOntology(), approved: false };
+  const { storage } = await engineCache.get(nestId);
+  const archived = await storage.readDocument(id).then(isArchived, (err) => {
+    // Any other failure could hide an archived copy: the distill fails instead.
+    if (err instanceof DocumentNotFoundError) return false;
+    throw err;
+  });
+  const own = archived ? null : await approvedBodyOrNull(nestId, id);
+  return own?.trim() ? { id, text: own, approved: true, archived } : { id, text: bundledOntology(), approved: false, archived };
 }
 
 /** Puts the bundled default into the nest the first time, for its people to edit. */
@@ -598,7 +607,7 @@ async function claimAndRun(
     throw new TooManyRequestsError(`You can run ${DISTILL_RATE.max} distills an hour. Try again in ${Math.ceil(wait / 60)} minutes.`, wait, "hourly_limit");
   }
   const ontology = await distillOntology(opts.nestId);
-  if (!ontology.approved) await seedOntology(opts.nestId, ontology.id, opts.userId, opts.userEmail);
+  if (!ontology.approved && !ontology.archived) await seedOntology(opts.nestId, ontology.id, opts.userId, opts.userEmail);
   const id = randomUUID();
   try {
     await getDb().run(

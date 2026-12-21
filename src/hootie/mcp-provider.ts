@@ -58,7 +58,7 @@ import { admitInNest, nestNodeKey, type TurnContext } from "./turn.js";
 import { READ_ONLY_KEY_REFUSAL } from "../mcp/channel-tools.js";
 import { effectOf, manages, ownerOnlyHere, propose, registerExecutor, type Proposals } from "./confirm.js";
 import { HOOTIE_CLIENT } from "./context.js";
-import { isNodeId, presentAction } from "./present.js";
+import { isNodeId, presentAction, type PresentInput } from "./present.js";
 import type { Colleague } from "./people.js";
 import type { Provider } from "./providers/index.js";
 import { defuseFence, type Gathered } from "./retrieval.js";
@@ -151,7 +151,8 @@ const BOARD_OPS = new Set(["context_boards", "context_board_items"]);
 
 /** Whether this turn offers a registry tool at all. A channel answer keeps
  *  only the reads its audience narrows (audience.ts). */
-export function offered(entry: RegistryEntry, ctx: Pick<RegistryContext, "principal">): boolean {
+export function offered(entry: RegistryEntry, ctx: Pick<RegistryContext, "principal" | "shared">): boolean {
+  if (ctx.shared && TOOL_CLASSIFICATION[entry.name]?.personal) return false;
   // A nest's own turn is not offered the tools that reach every nest (F1).
   if (entry.nest === "none" && ctx.principal.nestId !== null) return false;
   if (!ChannelAudience.allows(ctx.principal.audience, entry.name, entry.effect === "write")) return false;
@@ -327,10 +328,10 @@ export function admitCall(
   if (entry.effect === "write" && typeof args.selector === "string" && args.selector.trim()) {
     return { refused: "Not proposed: a change names its documents by id (ids), from what you were shown this turn, not by a selector." };
   }
-  const ownIds = TOOL_CLASSIFICATION[entry.name]?.ownIds ?? [];
+  const ownIds = TOOL_CLASSIFICATION[entry.name]?.ownIds ?? {};
   for (const key of NODE_ARGS) {
     // The tool says this is an id of its own (a schedule): no title to look up.
-    if (ownIds.includes(key) && !isNodeId(args[key])) continue;
+    if (Object.hasOwn(ownIds, key) && !isNodeId(args[key])) continue;
     // A folder is a path, not a document the server hands over.
     if (key === "target" && args.target_type === "folder") continue;
     const v = args[key];
@@ -479,6 +480,22 @@ const refusedAsRead = (out: ToolOutput) =>
   out.content.includes(READ_ONLY_KEY_REFUSAL) || out.content.startsWith("This API key is read-only");
 
 /**
+ * A card's rows for the tool's own ids (`ownIds`): the name instead of the id,
+ * and the nest when the card does not already say it. A thing in another nest
+ * than the call's is one the call will not find, so it is not named.
+ */
+async function ownRows(entry: RegistryEntry, args: Record<string, unknown>, nest: ReadableNest | null, { principal }: RegistryContext) {
+  const out: NonNullable<PresentInput["own"]> = {};
+  for (const [key, { label, find }] of Object.entries(TOOL_CLASSIFICATION[entry.name]?.ownIds ?? {})) {
+    if (args[key] === undefined) continue;
+    const it = await find(String(args[key]).trim(), principal.userId);
+    if (!it || (nest && it.nestId !== nest.id)) out[key] = [{ key, label, value: "not one of yours, or no longer there" }];
+    else out[key] = [{ key, label, value: it.name }, ...(nest ? [] : [{ key: "nest", label: "Nest", value: principal.nests.get(it.nestId)?.name ?? "one that you can't open" }])];
+  }
+  return out;
+}
+
+/**
  * A write the model asked for, as a proposal: the card's rows come from its
  * arguments, a document's text change shows before and after, and Confirm
  * runs the same op with the write capability. Nothing runs now.
@@ -522,6 +539,7 @@ async function proposeEntry(
     titleOf,
     typeOf,
     personOf: await nameOfPerson(ctx),
+    own: await ownRows(entry, args, nest, ctx),
     removes: effect === "remove",
   });
   // What a call that can overwrite or remove is aimed at, as it stands now:
@@ -742,13 +760,13 @@ function callToolTool(entries: RegistryEntry[], ctx: RegistryContext): HootieToo
 /** Whether a turn admits a registry op as a tool: offered here, and either it
  *  runs without a card or the turn can propose. One rule for tool documents
  *  (tool-docs.ts) and call_tool. */
-export const admitted = (entry: RegistryEntry, ctx: Pick<RegistryContext, "principal" | "proposals">): boolean => offered(entry, ctx) && (!!ctx.proposals || runsNow(entry));
+export const admitted = (entry: RegistryEntry, ctx: Pick<RegistryContext, "principal" | "proposals" | "shared">): boolean => offered(entry, ctx) && (!!ctx.proposals || runsNow(entry));
 
 /** The provider: Home's MCP tools for one turn. With `ctx.proposals`, the
  *  writes too, each a proposal the person confirms. */
 export function mcpTools(ctx: RegistryContext, entries: RegistryEntry[] = mcpRegistry()): HootieTool[] {
   // The ops offered as tools of their own are tool documents (tool-docs.ts).
-  return [listNestsTool(ctx), findToolsTool(entries, !!ctx.proposals), callToolTool(entries.filter((e) => admitted(e, ctx)), ctx)];
+  return [listNestsTool(ctx), findToolsTool(entries.filter((e) => offered(e, ctx)), !!ctx.proposals), callToolTool(entries.filter((e) => admitted(e, ctx)), ctx)];
 }
 
 /** Home's MCP reads and writes. */
