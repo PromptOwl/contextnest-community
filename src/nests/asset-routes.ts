@@ -25,10 +25,10 @@
  */
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
-import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { AuthEnv } from "../auth/middleware.js";
 import { resolveNestPath } from "../shared/paths.js";
+import { serveFileWithRange } from "../shared/file-range.js";
 import { config } from "../config.js";
 import { ValidationError, NotFoundError } from "../shared/errors.js";
 import {
@@ -104,14 +104,9 @@ assetRoutes.get("/:file", async (c) => {
   if (!SAFE_NAME.test(name)) {
     throw new ValidationError("invalid asset name");
   }
-  let bytes: Buffer;
-  try {
-    bytes = await readFile(join(resolveNestPath(nestId), "assets", name));
-  } catch {
-    throw new NotFoundError("Asset not found");
-  }
   const ext = name.split(".").pop()!;
-  return c.body(new Uint8Array(bytes), 200, {
+  // Streamed with byte-range support, so <video> can play and seek (PO-1995).
+  const res = await serveFileWithRange(c, join(resolveNestPath(nestId), "assets", name), {
     "Content-Type": ASSET_CONTENT_TYPES[ext],
     // uuid names never change content — cache hard.
     "Cache-Control": "public, max-age=31536000, immutable",
@@ -119,4 +114,6 @@ assetRoutes.get("/:file", async (c) => {
     // navigation (same posture as annotation attachments).
     "X-Content-Type-Options": "nosniff",
   });
+  if (!res) throw new NotFoundError("Asset not found");
+  return res;
 });
