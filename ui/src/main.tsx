@@ -7,7 +7,12 @@ import { AuthProvider } from "./auth/AuthContext";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { ReadCacheProvider } from "./lib/query-provider";
 import { BreadcrumbProvider } from "./lib/breadcrumb";
+import { landingAttribution } from "./lib/analytics";
 import "./index.css";
+
+// Before the first render: App keeps a copy of the address to return to after
+// sign-in, and `ph_did` must be out of it by then.
+landingAttribution();
 
 const root = ReactDOM.createRoot(document.getElementById("root")!);
 

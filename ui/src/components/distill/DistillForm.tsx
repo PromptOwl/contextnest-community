@@ -39,6 +39,7 @@ export function DistillForm({
   onScheduled,
   initialRepeat = false,
   drafts,
+  from,
 }: {
   /** The value of the nest picker (it can be NEW_NEST). null: no nest to distill into. */
   nestId: string | null;
@@ -58,6 +59,8 @@ export function DistillForm({
   initialRepeat?: boolean;
   /** What shows under a job that is done. */
   drafts: (job: api.DistillJobView) => ReactNode;
+  /** The screen that shows the form, for analytics. */
+  from: api.DistillFormOrigin;
 }) {
   const qc = useQueryClient();
   const [tab, setTab] = useState(distillSources.find((s) => s.kind === initial.source)?.kind ?? distillSources[0]!.kind);
@@ -110,7 +113,7 @@ export function DistillForm({
         onScheduled?.();
         return;
       }
-      const out = await api.startDistillSource(into.id, source);
+      const out = await api.startDistillSource(into.id, source, from);
       if (out.mode === "server") {
         onJobId(out.job.id);
         void qc.invalidateQueries({ queryKey: DISTILL_JOBS_KEY });

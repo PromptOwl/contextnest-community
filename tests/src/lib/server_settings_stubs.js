@@ -135,6 +135,65 @@ export async function stubTestNotification(page, { status = 200, error } = {}) {
   return sent;
 }
 
+/** An identity link shaped like `GET /surfaces/links` returns one (PO-1762). */
+export function slackLink(id, overrides = {}) {
+  return {
+    id,
+    install_id: 'stub-install',
+    surface: 'slack',
+    surface_user_id: `U_${id.toUpperCase()}`,
+    community_user_id: `user-${id}`,
+    method: 'oauth',
+    status: 'active',
+    revoked_at: null,
+    created_at: new Date().toISOString(),
+    community_email: `${id}@example.com`,
+    community_name: null,
+    slack_name: null,
+    team_id: 'T1',
+    team_name: 'Acme',
+    ...overrides,
+  };
+}
+
+/**
+ * Answer what the Surfaces tab reads (the Slack app and the Slack links) and
+ * the Revoke write, so no real person's link is ever revoked. A revoked link
+ * comes back as revoked on the next read, as the server reports it.
+ * @param {{ links?: object[], failList?: boolean }} [opts] `failList` answers the list with a 500.
+ * @returns {Promise<{ revoked: string[] }>} the ids the page asked to revoke
+ */
+export async function stubSlackLinks(page, { links = [], failList = false } = {}) {
+  const revoked = [];
+  const list = links.map((l) => ({ ...l }));
+  await page.route(
+    (url) => pathOf(url) === '/surfaces/slack/app',
+    (route) =>
+      answer(route, 200, {
+        manifest: {},
+        urls: { events: '', interactions: '', commands: '', redirect: '' },
+        credentials: { client_id: true, client_secret: true, signing_secret: true },
+      })
+  );
+  await page.route(
+    (url) => pathOf(url) === '/surfaces/links' || pathOf(url).startsWith('/surfaces/links/'),
+    async (route, request) => {
+      const method = request.method();
+      if (method === 'GET') {
+        return failList ? answer(route, 500, { error: 'Internal error' }) : answer(route, 200, { links: list });
+      }
+      if (method !== 'DELETE') return answer(route, 405, { error: 'Not stubbed' });
+      const id = decodeURIComponent(pathOf(request.url()).split('/').pop());
+      revoked.push(id);
+      const link = list.find((l) => l.id === id);
+      if (!link) return answer(route, 404, { error: 'Link not found' });
+      Object.assign(link, { status: 'revoked', revoked_at: new Date().toISOString() });
+      return answer(route, 200, { ok: true });
+    }
+  );
+  return { revoked };
+}
+
 /** A community site shaped like `GET /admin/community-sites` returns one. */
 export function communitySite(name, overrides = {}) {
   const now = new Date().toISOString();

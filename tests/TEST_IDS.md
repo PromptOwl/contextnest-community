@@ -60,6 +60,17 @@ Add a row here whenever you add a `data-testid` to the UI.
 | `my-work-access-approve` | Access-request row: Give access (grants the access) |
 | `my-work-access-deny` | Access-request row: Decline (opens the note dialog) |
 
+## Server settings: Slack links (`ui/src/pages/app/settings/SlackLinksPanel.tsx`)
+
+| Test ID | Element |
+|---|---|
+| `slack-links-card` | Surfaces tab: the "Slack links" card (server admins) |
+| `slack-link-row-<id>` | One link: person, Slack name, workspace, status |
+| `slack-link-status-<id>` | Its badge: Active / Revoked |
+| `slack-link-revoke-<id>` | Revoke button (active links only) |
+| `slack-link-revoke-confirm` / `slack-link-revoke-cancel` | The confirm dialog's Revoke and Cancel buttons |
+| `slack-links-empty` / `slack-links-error` | Shown when no one has connected Slack / when the list fails to load |
+
 ## Request access (`ui/src/components/RequestAccessDialog.tsx`)
 
 | Test ID | Element |
@@ -96,6 +107,19 @@ Add a row here whenever you add a `data-testid` to the UI.
 | `run-trace-metacognition` | Persona, cost and summary atop a run's trace — `WorkflowsView.tsx` |
 
 Many more test IDs already exist across `ui/src/` (governance dialogs, document editor, nest tabs, …) — grep for `data-testid` and document them here as page objects start using them.
+
+## Document reader and Rich editor (`ui/src/components/DocumentEditor.tsx`, `MarkdownEditor/MarkdownEditor.tsx`)
+
+| Test ID | Element |
+|---|---|
+| `document-editor-title` | The document's title: an `h1` in view mode ("Loading…" until the document loads), the Title input in edit mode |
+| `document-view-surface` | View mode: the rendered body (reader) |
+| `document-editor-start-edit` | View mode: Edit (switches to the Rich editor) |
+| `markdown-editor-content` | Edit mode: the Rich editor's content (TipTap) |
+| `document-editor-markdown-toggle` | Edit mode: Rich editor → raw markdown, at the toolbar's end |
+| `review-actions-publish` | Top bar, a reviewer on a document awaiting review: Publish (opens "Publish document"; stored as `approved`) — `governance/ReviewActions.tsx` |
+| `review-actions-request-changes` | Top bar, same: Request changes (sends it back to the author) — `governance/ReviewActions.tsx` |
+| `review-actions-reject` | Top bar, same: Reject (declines it for good) — `governance/ReviewActions.tsx` |
 
 ## Annotations (`ui/src/components/ArtifactViewer.tsx`, `HighlightedTextarea.tsx`)
 
@@ -214,3 +238,18 @@ Many more test IDs already exist across `ui/src/` (governance dialogs, document 
 | `table-source-issues` | The type-mismatch warning (both views) |
 | `table-source-upload` | Replace from CSV / TSV |
 | `table-query-input` | The table-query box in the read view |
+
+## Link embeds (PO-1855; `ui/src/components/DocumentViewer.tsx`, `MarkdownEditor/extensions/WikiLink.ts`, the embed component)
+
+To be added with the feature. The suites `link-embeds` and `make-tasks` use them.
+
+| Test ID | Element |
+|---|---|
+| `wiki-embed-toggle` | The + / − right after a `[[link]]` (read view and editor). Carries `data-wiki-target="<node id>"` and `aria-expanded` (`"true"` while its embed is open). Absent for a node the person can't open, a deleted node, at the third level and on a link to a node already open above |
+| `wiki-embed` | The embed under the line. Carries `data-wiki-target="<node id>"` |
+| `wiki-embed-header` | Its header: collapse chevron, title, type ("Task" / "Document"), a task's status, assignee and due chips, and Open |
+| `wiki-embed-collapse` | The header's chevron (closes the embed) |
+| `wiki-embed-body` | The node's text (contenteditable, or holding the editor, when the person may edit the node) |
+| `wiki-embed-status` | The line under the body ("Saved to the task", …) |
+
+The selection menu's "Make N tasks" / "Make document" buttons, the toasts and the embed's messages ("Opening…", "Couldn't open this item", "1 item you can't open", "Read only · you can view this task", "Your draft · In review", "Published · version N", "This item was deleted") are found by their words, as the tickets give them.
