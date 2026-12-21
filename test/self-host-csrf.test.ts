@@ -78,5 +78,13 @@ describe("PO-1811 session cookie and cross-site form posts", () => {
     const nests = ((await after.json()) as { nests: Array<{ name: string }> }).nests;
     expect(nests.map((n) => n.name)).not.toContain(name);
     expect(nests.length).toBe(nestsBefore);
+
+    // And the missing cookie is why: the person's own text/plain post, with it, writes.
+    const own = await app.request("/nests", {
+      method: "POST",
+      body: JSON.stringify({ name: "PO-1811 own nest" }),
+      headers: { "Content-Type": "text/plain", Cookie: cookie },
+    });
+    expect(own.status, await own.text()).toBe(201);
   });
 });

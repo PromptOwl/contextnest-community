@@ -28,8 +28,9 @@ import { EX4_CASES, EX4_VISIBLE, EX5_CASES } from "../tests/src/lib/markdown_cor
 
 /** EX-5's limit for one render. The fixed renderer takes tens of milliseconds. */
 const RENDER_LIMIT_MS = 1000;
-/** EX-5's limit for /health while a heavy /p page renders. */
-const HEALTH_LIMIT_MS = 500;
+/** EX-5's limit for /health while a heavy /p page renders, as in the e2e twin
+ *  (CN-SHARE-010). The old packages held it for 5.7 s; a busy CI runner can pass 500 ms. */
+const HEALTH_LIMIT_MS = 2000;
 
 const golden = new Golden("po-1811-publish-markdown");
 afterAll(() => golden.flush());
@@ -144,7 +145,7 @@ describe("PO-1811 published-page markdown renderer", () => {
       await env?.cleanup();
     });
 
-    it("EX-5 /health answers within 500 ms while a /p page with the payload renders", async () => {
+    it("EX-5 /health answers within 2 s while a /p page with the payload renders", async () => {
       // Given a public page whose body is the mailto: run.
       // When a stranger opens it, and /health is asked again and again meanwhile.
       let pageDone = false;

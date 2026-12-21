@@ -4,11 +4,11 @@
  *
  * The editor (ui/src/components/MarkdownEditor/MarkdownEditor.tsx) loads a
  * body through escapeUnknownInlineHtml and tiptap-markdown, which renders it
- * with markdown-it configured as `{ html: true, linkify: false, breaks: false }`
- * plus each extension's parse setup: the task-list plugin and the `:::`
- * containers (callout, toggle, columns). This builds the same parser from the
- * same modules, so a markdown-it upgrade that changes what the editor is given
- * shows up here.
+ * with markdown-it configured by the editor's `Markdown.configure({ … })` plus
+ * each extension's parse setup: the task-list plugin and the `:::` containers
+ * (callout, toggle, columns). This builds the same parser from the same modules,
+ * with the options read from the editor's source (the component itself needs a
+ * browser), so a markdown-it upgrade or an option change shows up here.
  *
  * EX-4: the corpus in tests/src/lib/markdown_corpus.js parses to the same HTML
  * as the golden recorded before the dependency upgrade
@@ -22,6 +22,7 @@
  * on the tree before an upgrade. After an upgrade a difference is a behaviour
  * change to report, never a fixture to refresh.
  */
+import { readFileSync } from "node:fs";
 import { describe, it, expect, afterAll } from "vitest";
 import MarkdownIt from "markdown-it";
 import taskLists from "markdown-it-task-lists";
@@ -38,9 +39,19 @@ const RENDER_LIMIT_MS = 1000;
 const golden = new Golden("po-1811-editor-markdown");
 afterAll(() => golden.flush());
 
+const EDITOR_SOURCE = new URL("../ui/src/components/MarkdownEditor/MarkdownEditor.tsx", import.meta.url);
+
+/** One boolean option of the editor's Markdown.configure({ … }). */
+function editorOption(name: string): boolean {
+  const options = readFileSync(EDITOR_SOURCE, "utf8").match(/Markdown\.configure\(\{([^}]*)\}\)/)?.[1] ?? "";
+  const value = options.match(new RegExp(`\\b${name}: (true|false)\\b`))?.[1];
+  if (!value) throw new Error(`MarkdownEditor.tsx: Markdown.configure has no literal "${name}" option`);
+  return value === "true";
+}
+
 /** The editor's parser: tiptap-markdown's options, then the extensions' setups. */
 function editorParser(): MarkdownIt {
-  const md = new MarkdownIt({ html: true, linkify: false, breaks: false });
+  const md = new MarkdownIt({ html: editorOption("html"), linkify: editorOption("linkify"), breaks: editorOption("breaks") });
   md.use(taskLists);
   setupCalloutContainer(md);
   setupToggleContainer(md);

@@ -30,8 +30,9 @@ const SNAKE = /^[a-z0-9_]{1,40}$/;
 // PO-1811: zod 4.5+ refuses a time with Z or an offset but no seconds
 // (2026-12-18T10:00Z), which zod 4.4 accepted and "ISO 8601" in API.md allows.
 // Pad hh:mm to hh:mm:00 first so callers see no change; zod then validates
-// everything else as before. z.preprocess, not a transform, so the generated
-// JSON Schema (MCP tools/list, Hootie's registry) stays the same.
+// everything else as before. z.preprocess, not a transform, so the JSON Schema
+// keeps its type and format; its pattern (which only Hootie's registry passes
+// on) is zod 4.5's, stricter than what is accepted here.
 const ISO_HHMM_ZONED = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(Z|[+-]\d{2}:\d{2})$/;
 const isoDateTime = () =>
   z.preprocess((v) => (typeof v === "string" ? v.replace(ISO_HHMM_ZONED, "$1:00$2") : v), z.iso.datetime({ offset: true }));
