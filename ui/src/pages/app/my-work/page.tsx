@@ -45,8 +45,8 @@ import { bulkReviewToast, emptyPageStepBack, mergeLiveWork } from "../../../lib/
 import { sameMyWorkReview } from "../../../lib/review-pane";
 import { requesterName } from "../../../lib/person-name";
 import { refreshAfterDecision } from "../../../lib/decision-refresh";
-import { markDoneTags, openTasks, type TaskStatusFilter } from "../../../lib/my-work-tasks";
-import { stageNamespace } from "../../../lib/task-details";
+import { openTasks, type TaskStatusFilter } from "../../../lib/my-work-tasks";
+import { setTaskDone } from "../../../lib/task-done";
 
 type WorkTab = "reviews" | "tasks" | "mentions" | "notifications" | "agents";
 const WORK_TABS: readonly WorkTab[] = ["reviews", "tasks", "mentions", "notifications", "agents"];
@@ -315,13 +315,7 @@ export default function MyWorkPage() {
   const markTaskDone = async (a: api.AssignedItem) => {
     setMarkingDone(`${a.nest_id}:${a.node_id}`);
     try {
-      const [settings, { node }] = await Promise.all([
-        qc.fetchQuery(reads.settings(a.nest_id)) as Promise<any>,
-        api.getNode(a.nest_id, a.node_id),
-      ]);
-      const rules = settings?.task_rules;
-      const tags = markDoneTags(node?.tags ?? [], stageNamespace(rules), settings?.done_tags ?? ["done"], rules?.stage_order);
-      await api.updateNode(a.nest_id, a.node_id, { tags });
+      await setTaskDone(qc, a.nest_id, a.node_id, true);
       setWork((prev) => ({
         ...prev,
         assigned: (prev.assigned ?? []).map((x) =>

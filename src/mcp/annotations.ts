@@ -109,6 +109,9 @@ export const TOOL_CLASSIFICATION: Record<string, ToolClassification> = {
   // ─── Documents ──────────────────────────────────────────────────────────
   context_create: addOutside("Create document", "Creates a node; a title or path already in use is refused. On a nest with a docs site, this can change a public page."),
   context_upload: overwriteOutside("Upload file", "Downloads from any public https URL; node_id replaces an Office document's file with a new version."),
+  // Decided 2026-12-16 (PO-1854): makes nodes in the source's folder with the
+  // nest's own rules; never changes who can read anything.
+  context_convert: { ...add("Make tasks from document", "Creates tasks or a document from part of a document and turns those lines into links to them, in one write; nothing is removed and the change can be undone."), access: () => false },
   context_update: overwriteOutside("Update document", "Replaces content, tags and fields of an existing node. On a nest with a docs site, this can change a public page."),
   context_board_rank: overwrite("Rank board column", "Reorders one column of a saved board; cards not named keep their places."),
   context_bulk_update: overwriteOutside("Update many documents", "Changes tags, fields and columns on up to 100 existing nodes. On a nest with a docs site, this can change a public page."),

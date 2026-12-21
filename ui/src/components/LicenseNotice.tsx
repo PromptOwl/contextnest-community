@@ -3,6 +3,7 @@ import { CalendarClock, ExternalLink, Info, KeyRound, Mail, X } from "lucide-rea
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import { getAdminLicense, type AdminLicense, type LicenseStatus } from "../lib/api";
+import { track } from "../lib/analytics";
 import {
   adminLicenseNotice,
   DISMISS_DAYS,
@@ -56,7 +57,7 @@ export function LicenseNoticeCard({
         <Icon className="h-3.5 w-3.5 shrink-0" />
         <span className="min-w-0 flex-1 truncate font-medium">{notice.title}</span>
         {notice.cta && (
-          <a href={notice.contact.url} target="_blank" rel="noreferrer" className="inline-flex shrink-0 items-center gap-1 underline">
+          <a href={notice.contact.url} target="_blank" rel="noreferrer" onClick={() => track("upgrade_cta_clicked", { notice: notice.id })} className="inline-flex shrink-0 items-center gap-1 underline">
             {notice.cta}
             <ExternalLink className="h-3 w-3" />
           </a>
@@ -80,7 +81,7 @@ export function LicenseNoticeCard({
             <div className="flex flex-wrap items-center gap-2 pt-1">
               {notice.cta && (
                 <Button size="sm" asChild>
-                  <a href={notice.contact.url} target="_blank" rel="noreferrer">
+                  <a href={notice.contact.url} target="_blank" rel="noreferrer" onClick={() => track("upgrade_cta_clicked", { notice: notice.id })}>
                     {notice.cta}
                     <ExternalLink className="h-3.5 w-3.5 ml-1.5" />
                   </a>
