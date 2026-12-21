@@ -47,11 +47,11 @@ export function McpEndpointPanel({ nestName }: SourcePanelProps) {
           <Copyable label="Copy command" text={command} />
           <p className="text-xs text-muted-foreground">
             {mcpOauthEnabled ? "Then run /mcp in Claude Code and sign in as yourself. Or send the header Authorization: Bearer with your API key. " : ""}
-            Use a personal API key that can write and is not limited to one nest. Create one on the{" "}
+            Use a personal API key that can write. Create one on the{" "}
             <a className="underline underline-offset-2" href="/api-keys">
               API keys
             </a>{" "}
-            page. A key for one nest cannot distill.
+            page. A key for one nest distills into that nest only.
           </p>
         </li>
         <li className="space-y-1.5">
