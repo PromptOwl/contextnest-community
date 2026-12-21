@@ -183,3 +183,18 @@ describe("PO-1898 campaign tags, with the real posthog-js", () => {
     expect(sent.find((e) => e.event === "$pageview")?.properties.utm_source).toBe("contextnest.ai");
   });
 });
+
+describe("PO-1898 the QA mark, with the real posthog-js", () => {
+  it("a ph_test link marks this tab's events, and a later tab in the same browser is clean", async () => {
+    const qa = await load(`${HOME}?ph_test=1`);
+    qa.app.track("$pageview", { page: "login" });
+    await vi.waitFor(() => expect(events.find((e) => e.event === "$pageview")?.properties.is_test).toBe(true));
+    // A new tab: same browser storage and cookies, a fresh sessionStorage.
+    sessionStorage.clear();
+    events = [];
+    const real = await load(HOME);
+    real.app.track("$pageview", { page: "login" });
+    await vi.waitFor(() => expect(events.map((e) => e.event)).toContain("$pageview"));
+    expect(events.find((e) => e.event === "$pageview")?.properties.is_test).toBeUndefined();
+  });
+});

@@ -6,7 +6,8 @@ const identify = vi.fn();
 const reset = vi.fn();
 const get_property = vi.fn();
 const register = vi.fn();
-vi.mock("posthog-js", () => ({ default: { init, capture, identify, reset, get_property, register } }));
+const unregister = vi.fn();
+vi.mock("posthog-js", () => ({ default: { init, capture, identify, reset, get_property, register, unregister } }));
 
 import {
   initAnalytics,

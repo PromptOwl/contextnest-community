@@ -232,8 +232,10 @@ export function initAnalytics(key: string | null | undefined, host?: string) {
       // property as the contextnest.ai attribution work (PO-1898). Internal
       // test traffic (`ph_test=1`) is marked so the funnel can leave it out.
       // The mark lasts for the tab (see landingAttribution): open a new tab
-      // for a clean session after a test link.
+      // for a clean session after a test link. register() persists in the
+      // browser, so a tab without the mark takes it off again.
       posthog.register({ site: "contextnest_app", ...(arrival.test ? { is_test: true } : {}) });
+      if (!arrival.test) posthog.unregister("is_test");
       for (const [event, props] of pending.splice(0)) posthog.capture(event, props);
       // Once per tab: where this visitor came from, as the first funnel step.
       if (!isEmpty(arrival) && !landingSent()) posthog.capture("app_landing", attributionProps(arrival));
