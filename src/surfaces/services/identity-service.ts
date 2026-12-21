@@ -824,10 +824,26 @@ export async function getLink(id: string): Promise<LinkRow | null> {
   return ((await getDb().get("SELECT * FROM surface_identity_links WHERE id = ?", [id])) as LinkRow | undefined) ?? null;
 }
 
-export async function listLinks(filter: { communityUserId?: string } = {}): Promise<LinkRow[]> {
-  return filter.communityUserId
-    ? ((await getDb().all("SELECT * FROM surface_identity_links WHERE community_user_id = ? ORDER BY created_at DESC", [filter.communityUserId])) as LinkRow[])
-    : ((await getDb().all("SELECT * FROM surface_identity_links ORDER BY created_at DESC")) as LinkRow[]);
+/** A link with the names a person recognises; each is null when unknown. */
+export interface LinkListRow extends LinkRow {
+  community_email: string | null;
+  community_name: string | null;
+  slack_name: string | null;
+  team_id: string | null;
+  team_name: string | null;
+}
+
+export async function listLinks(filter: { communityUserId?: string } = {}): Promise<LinkListRow[]> {
+  return (await getDb().all(
+    `SELECT l.*, u.email AS community_email, u.name AS community_name, p.display_name AS slack_name, i.team_id, i.team_name
+       FROM surface_identity_links l
+       LEFT JOIN users u ON u.id = l.community_user_id
+       LEFT JOIN surface_installs i ON i.id = l.install_id
+       LEFT JOIN surface_users_cache p ON p.install_id = l.install_id AND p.surface_user_id = l.surface_user_id
+      ${filter.communityUserId ? "WHERE l.community_user_id = ?" : ""}
+      ORDER BY l.created_at DESC`,
+    filter.communityUserId ? [filter.communityUserId] : [],
+  )) as LinkListRow[];
 }
 
 export async function listLinkReviews(status: string | null = "pending") {
