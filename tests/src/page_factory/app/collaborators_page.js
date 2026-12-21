@@ -45,6 +45,8 @@ class CollaboratorsPage {
     // ── Visibility ─────────────────────────────────────────────────────────
     this.visibilitySelect = page.getByRole('combobox', { name: 'Nest visibility' });
     this.visibilityDialog = page.getByRole('alertdialog');
+    this.visibilityDescription = page.getByTestId('visibility-description');
+    this.visibilityConfirm = page.getByTestId('visibility-confirm');
     // The menu beside the nest's name in the page header (PO-1559).
     this.headerVisibility = page.getByTestId('nest-visibility-header');
     this.headerVisibilityOption = (tier) => page.getByTestId(`nest-visibility-option-${tier}`);
@@ -272,7 +274,6 @@ class CollaboratorsPage {
    * Click a control with the mouse at its centre, the way a person's click
    * lands: no wait for it to be enabled, so a disabled control gets the same
    * pointer events a person's click gives it (PO-1856 EX-3).
-   * `locator.click({ force: true })` is not the same click.
    */
   async clickAtCentre(locator) {
     await locator.scrollIntoViewIfNeeded();

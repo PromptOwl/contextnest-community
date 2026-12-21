@@ -202,17 +202,3 @@ export function visibilityPickerOptions(
   }
   return out;
 }
-
-/**
- * Is this press on the menu's own trigger (the button, or an icon or label
- * inside it)? While a closed menu fades out, it still treats a press outside
- * it as a request to close. A press on the trigger reopens the menu, so the
- * menu must not count it as outside; else the reopen is undone at once
- * (PO-1856). False when no trigger is mounted or the press has no target.
- */
-export function pressIsOnTrigger(
-  trigger: { contains(node: Node | null): boolean } | null,
-  target: EventTarget | null,
-): boolean {
-  return !!trigger && !!target && trigger.contains(target as Node);
-}
