@@ -403,4 +403,39 @@ describe("MCP — context_boards, context_board_items, context_bulk_update", () 
     expect(by["nodes/alpha"]).toMatchObject({ outcome: "skipped", code: "forbidden" });
     expect(by["nodes/echo"].outcome).toBe("unchanged");
   });
+
+  it("EX-6 unreadable is not_found, read-only is forbidden, and the rest are updated (PO-697)", async () => {
+    // Ed2 reads the nest, may write one document, and a never-approved draft stays hidden from him.
+    const { data } = await jsonRequest(app, "POST", "/nests", { name: "Mixed access" }, owner.apiKey);
+    const m = data.nest.id;
+    await jsonRequest(app, "POST", `/nests/${m}/collaborators`, { email: ed2.email, permission: "read" }, owner.apiKey);
+    await create(owner, { title: "writable", type: "task" }, m);
+    await create(owner, { title: "readable" }, m);
+    // Governed from here: the task above still publishes on edit, a new document waits as a draft.
+    await jsonRequest(app, "PATCH", `/nests/${m}/settings`, { stewardship_enabled: true, allow_self_approve: false }, owner.apiKey);
+    await create(owner, { title: "hidden" }, m);
+    const g = await mcp(owner.apiKey, "context_grant", {
+      email: ed2.email, target_type: "document", target: "nodes/writable", role: "write", confirm_billing: true,
+    }, m);
+    expect(g.content[0].text).toMatch(/Shared document/);
+    const sees = async (slug: string) =>
+      (await jsonRequest(app, "GET", `/nests/${m}/nodes/nodes/${slug}`, undefined, ed2.apiKey)).status;
+    expect([await sees("writable"), await sees("readable")]).toEqual([200, 200]);
+    expect(await sees("hidden")).toBeGreaterThanOrEqual(403);
+
+    const ids = ["nodes/hidden", "nodes/readable", "nodes/writable"];
+    const res = await mcp(ed2.apiKey, "context_bulk_update", { ids, patch: { priority: "high" } }, m);
+    expect(res.isError).toBeUndefined();
+    expect(res.structuredContent).toMatchObject({ updated: 1, skipped: 2, failed: 0 });
+    expect(res.structuredContent.results).toMatchObject([
+      { id: "nodes/hidden", outcome: "skipped", code: "not_found" },
+      { id: "nodes/readable", outcome: "skipped", code: "forbidden" },
+      { id: "nodes/writable", outcome: "updated" },
+    ]);
+    // A hidden node is not named to a caller who cannot read it.
+    expect(res.structuredContent.results[0].title).toBeUndefined();
+    expect((await get("writable", m)).priority).toBe("high");
+    expect((await get("readable", m)).priority).toBeUndefined();
+    expect((await get("hidden", m)).priority).toBeUndefined();
+  });
 });

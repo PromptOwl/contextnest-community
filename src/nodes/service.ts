@@ -24,13 +24,14 @@ import {
   pdfSidecarPath,
   viewMetaSchema,
   TITLE_MAX_LENGTH,
+  withVaultLock,
 } from "@promptowl/contextnest-engine";
 import type { ArchivedMeta, ContextNode, NestStorage, PdfMeta } from "@promptowl/contextnest-engine";
 import { rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { serializeNodeSafe } from "../governance/safe-publish.js";
 import { assertNoViewCollision, batchViewCollisions } from "../views/collision.js";
-import { engineCache, engineApi, opContext, withNestLock } from "./engine.js";
+import { engineCache, engineApi, opContext } from "./engine.js";
 import { enqueueSeal } from "./seal-queue.js";
 import { timed, withIoStats, withWriteStats } from "./io-stats.js";
 import { inputJsonSchema } from "@promptowl/contextnest-engine/api";
@@ -2090,6 +2091,12 @@ export interface WriteOptions {
    */
   expectHead?: number;
   /**
+   * The caller already holds this node's write lock and the nest's vault lock
+   * (bulk update), so updateNode takes neither. Not with `patch.pdf`: staging
+   * a PDF takes the vault lock itself.
+   */
+  locksHeld?: boolean;
+  /**
    * The chat services (src/chat) changing a container's membership tags
    * (#private, agent:<handle>) on a channel or conversation node. Anyone
    * else editing those tags is refused: they are the node's access rule.
@@ -3232,7 +3239,13 @@ export async function updateNode(
   userEmail: string,
   opts: WriteOptions = {},
 ): Promise<NodeMutationResult> {
-  return withWriteStats(nestId, "update", () => withNodeWriteLock(nodeWriteKey(nestId, nodeId), async () => {
+  const locked = <T>(fn: () => Promise<T>) =>
+    opts.locksHeld ? fn() : withNodeWriteLock(nodeWriteKey(nestId, nodeId), fn);
+  const writeContext = async () => ({
+    ...(await opContext(nestId, userEmail)),
+    ...(opts.locksHeld ? { vaultLockHeld: true } : {}),
+  });
+  return withWriteStats(nestId, "update", () => locked(async () => {
     try {
       await assertHead(nestId, nodeId, opts.expectHead);
       const { storage, versions: versionManager } = await engineCache.get(
@@ -3648,7 +3661,7 @@ export async function updateNode(
           await engineApi.run(
             "context_update",
             { id: nodeId, ...opInput, publish: false, version: newVersion },
-            await opContext(nestId, userEmail),
+            await writeContext(),
           );
         } catch (err) {
           if (pdfRollback) await pdfRollback();
@@ -3709,7 +3722,7 @@ export async function updateNode(
           const result = await engineApi.run<{ version: number }>(
             "context_update",
             { id: nodeId, ...opInput, publish: true, note: publishNote },
-            await opContext(nestId, userEmail),
+            await writeContext(),
           );
           publishedVersion = result.version;
         } catch (err) {
@@ -4007,22 +4020,26 @@ async function moveNodeInner(
 ): Promise<MoveNodeResult> {
   const { storage } = await engineCache.get(nestId);
 
-  let node: ContextNode;
-  try {
-    node = await storage.readDocument(nodeId);
-  } catch {
-    throw new NotFoundError(`Node not found: ${nodeId}`);
-  }
-  const channelRefusal = channelRetireRefusal(node, "moving it");
-  if (channelRefusal) throw channelRefusal;
+  const readMovable = async (): Promise<ContextNode> => {
+    let doc: ContextNode;
+    try {
+      doc = await storage.readDocument(nodeId);
+    } catch {
+      throw new NotFoundError(`Node not found: ${nodeId}`);
+    }
+    const channelRefusal = channelRetireRefusal(doc, "moving it");
+    if (channelRefusal) throw channelRefusal;
 
-  if (isArchived(node)) {
-    throw new ValidationError("This document is archived. Restore it first.");
-  }
+    if (isArchived(doc)) {
+      throw new ValidationError("This document is archived. Restore it first.");
+    }
 
-  // Same freeze as edit/delete: a node under open review is what the
-  // reviewer is looking at — its identity can't change mid-review.
-  await assertNotReviewLocked(nestId, nodeId, userEmail, "moving");
+    // Same freeze as edit/delete: a node under open review is what the
+    // reviewer is looking at — its identity can't change mid-review.
+    await assertNotReviewLocked(nestId, nodeId, userEmail, "moving");
+    return doc;
+  };
+  let node = await readMovable();
 
   const leaf = nodeId.split("/").pop()!;
   const segments = folderToSegments(folder);
@@ -4039,9 +4056,13 @@ async function moveNodeInner(
   // inside it is the one every engine write op takes: a move rewrites the doc,
   // its .versions chain and the index outside the catalog, so without it a
   // concurrent publish could checkpoint the nest mid-move. Node lock first,
-  // vault lock second — the order create and update take them in.
-  // withNestLock: inside a batch that already holds the lock, it does not wait on itself.
-  return withNodeWriteLock(nodeWriteKey(nestId, newId), () => withNestLock(nestId, async () => {
+  // vault lock second — the order create and update take them in. The source id
+  // is not locked: a submit for review waiting on it would run after the move
+  // and leave its review on the old id.
+  return withNodeWriteLock(nodeWriteKey(nestId, newId), () => withVaultLock(storage.root, async () => {
+    // Read again: a write that finished while this waited would be undone by
+    // the metadata written back below (po-697).
+    node = await readMovable();
     try {
       await storage.readDocument(newId);
       throw new ConflictError(
