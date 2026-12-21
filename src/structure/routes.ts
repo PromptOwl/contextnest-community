@@ -140,17 +140,9 @@ structureRoutes.put("/", async (c) => {
   const compiled = compile(rules);
   if ("error" in compiled) return c.json({ error: compiled.error, fieldErrors: compiled.fieldErrors }, 400);
   const ctx = await context(c, nestId);
-  if (!(await ctx.storage.readConfig())) {
-    // TEMPORARY: nests that came in by import (or an older create) can lack
-    // `.context/config.yaml`, and the engine's `setStructure` refuses to
-    // create it (docs/prds/structure-rules.md §6, item 2). Until the engine
-    // does, write the same minimal file `NestStorage.init` writes, through
-    // the engine's own storage method — only the file, no folders, so an
-    // imported folder is left as it was. Remove once the engine ships it.
-    const row = (await getDb().get("SELECT name FROM nests WHERE id = ?", [nestId])) as { name: string } | undefined;
-    await ctx.storage.writeConfig({ version: 1, name: row?.name ?? "Nest" } as Parameters<typeof ctx.storage.writeConfig>[0]);
-  }
-  await setStructure(ctx.storage, rules);
+  // Given a name, the engine writes the settings file when the nest has none.
+  const row = (await getDb().get("SELECT name FROM nests WHERE id = ?", [nestId])) as { name: string } | undefined;
+  await setStructure(ctx.storage, rules, { name: row?.name || "Nest" });
   // The rules are saved: a count that fails now must not read as a failed save.
   const violations = await structureReport(ctx.storage, compiled.rules).then(
     (v) => v.length,
