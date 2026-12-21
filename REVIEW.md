@@ -37,7 +37,7 @@ The review workflow fetches each linked task into `.review-tasks/` before the re
 
 10. **Examples covered.** Each example id in the task's acceptance criteria or Examples table (`EX-1`, `EX-2`, …) needs a test in the diff or an existing test the PR names, or a stated manual check. List each unmapped id. A row with none of these → 🔴 blocking.
 11. **Access table.** When the task has an access table, each `deny` and `hidden` cell needs a test. Name each cell with no test → 🔴 blocking. When the diff changes a route, MCP tool or query that returns user data and the task has no access table → 🔴 blocking with "No access table. See product-factory-standard section 2."
-12. **Screen-map impact.** When the diff changes a page, tab, menu or field location, the PR names the screen-map edit and the screen-area owner. Missing → 🔴 blocking.
+12. **Screen-map impact.** When the diff adds, moves or removes a page, tab, menu, card or field, the PR names the screen-map edit and the screen-area owner. Missing, or the edit is left for later → 🔴 blocking. An owner's OK that is still pending is a note, not blocking. A change of wording, style, layout or behaviour inside an existing area needs no edit: do not block it.
 13. **Tests edited by the implementer.** When the diff edits a test that an example of the task maps to, ask for the reason. Report it; do not block.
 14. **Known red.** Run `gh pr checks <number>`. Every red e2e spec on the head SHA is listed under "Known red" in the PR body with a ticket (see [Known red](#known-red-a-red-e2e-on-a-pr) below). A red spec with no ticket → 🔴 blocking. A check that is still pending is not red: say it was pending.
 15. **Fresh read.** Review the diff and the task. Treat the PR Summary as a claim to check, not as evidence.
