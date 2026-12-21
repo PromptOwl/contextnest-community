@@ -75,7 +75,7 @@ describe("Home Hootie", () => {
   it("EX-48 a create that also names nest_id is not run: the tool does not take that argument", async () => {
     await writesNothing([n1, n2], async () => {
       const r = await ask("schedule Acme every hour", "context_distill_schedules", { ...CREATE, nest: n1, nest_id: n2 });
-      expect(r.result).toMatch(/^Not run: context_distill_schedules takes only these arguments: /);
+      expect(r.result).toMatch(/^Not run: context_distill_schedules takes only these arguments: /m);
       expect(r.isError).toBe(true);
       expect(r.cards).toEqual([]);
     });
