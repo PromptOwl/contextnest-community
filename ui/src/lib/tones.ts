@@ -47,6 +47,9 @@ const STAGES: Record<string, Tone> = {
   cancelled: "rose",
 };
 
+/** The standard workflow order, for a nest that has not saved its own. */
+export const DEFAULT_STAGE_ORDER = Object.keys(STAGES);
+
 /** Hues for values with no fixed meaning. Red, amber and green are left out:
  *  on a task board they read as urgency and done. */
 const HASHED: Tone[] = ["violet", "teal", "indigo", "pink", "cyan", "emerald"];
@@ -57,6 +60,14 @@ const DOTS: Record<Tone, string> = {
   green: "bg-green-500", emerald: "bg-emerald-500", teal: "bg-teal-500", cyan: "bg-cyan-500",
   sky: "bg-sky-500", indigo: "bg-indigo-500", violet: "bg-violet-500", pink: "bg-pink-500",
   slate: "bg-slate-400",
+};
+
+/** Text colour per tone, for glyphs drawn with currentColor (the stage icon). */
+const TEXTS: Record<Tone, string> = {
+  red: "text-red-500", rose: "text-rose-500", orange: "text-orange-500", amber: "text-amber-500",
+  green: "text-green-500", emerald: "text-emerald-500", teal: "text-teal-500", cyan: "text-cyan-500",
+  sky: "text-sky-500", indigo: "text-indigo-500", violet: "text-violet-500", pink: "text-pink-500",
+  slate: "text-slate-400",
 };
 
 const slug = (s: string) => s.trim().toLowerCase().replace(/[\s_]+/g, "-");
@@ -71,13 +82,28 @@ function hashTone(value: string): string {
   return TONES[HASHED[hashIndex(value)]!];
 }
 
-/** The tone for a stage value ("in-review"); an unknown stage gets a stable hue. */
-export function stageTone(stage: string | undefined): string | undefined {
-  if (!stage) return undefined;
+/** The colours a nest may give a stage (Settings → Stages). Mirrors STAGE_COLORS on the server. */
+export const STAGE_COLORS = Object.keys(TONES) as Tone[];
+
+/** A stage's tone: the nest's chosen `color`, else the standard one, else a stable hue. */
+function stageToneName(stage: string, color?: string): Tone {
+  if (color && color in TONES) return color as Tone;
   const v = slug(stage);
-  const known = STAGES[v];
-  return known ? TONES[known] : hashTone(v);
+  return STAGES[v] ?? HASHED[hashIndex(v)]!;
 }
+
+/** The tone for a stage value ("in-review"); an unknown stage gets a stable hue. */
+export function stageTone(stage: string | undefined, color?: string): string | undefined {
+  return stage ? TONES[stageToneName(stage, color)] : undefined;
+}
+
+/** The text colour for a stage value; an unknown stage gets a stable hue. */
+export function stageText(stage: string, color?: string): string {
+  return TEXTS[stageToneName(stage, color)];
+}
+
+/** The solid swatch for a colour name (the colour picker). */
+export const toneSwatch = (color: string): string => DOTS[(color in DOTS ? color : "slate") as Tone];
 
 /** The tone for a namespaced tag (`surface:community`, `stage:done`). Flat tags
  *  have none: they stay neutral grey. */
@@ -116,10 +142,9 @@ export function universalTags(
 /** The dot for a stage column's key (`stage:in-review`); none for any other
  *  column, so only a stage board gets coloured headers. Grouped by a tag
  *  namespace, the key is the bare value, so pass that `namespace` too. */
-export function stageDot(columnKey: string, namespace = ""): string | undefined {
+export function stageDot(columnKey: string, namespace = "", color?: string): string | undefined {
   const full = namespace && !columnKey.includes(":") ? `${namespace}:${columnKey}` : columnKey;
   const k = full.replace(/^#/, "").trim().toLowerCase();
   if (!k.startsWith("stage:")) return undefined;
-  const v = slug(k.slice("stage:".length));
-  return DOTS[STAGES[v] ?? HASHED[hashIndex(v)]!];
+  return DOTS[stageToneName(k.slice("stage:".length), color)];
 }

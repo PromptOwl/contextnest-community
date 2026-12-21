@@ -1,5 +1,5 @@
 /**
- * New Document Test Suite — CN-CREATE-001 … CN-CREATE-018
+ * New Document Test Suite — CN-CREATE-001 … CN-CREATE-019
  *
  * Page under test: the document editor opened for a new document
  * (ui/src/components/DocumentEditor.tsx) from the nest page
@@ -34,7 +34,7 @@ const WRITE = { timeout: 60_000 };
 /** The toast a new document's Publish shows. */
 const publishedToast = (title) => `"${title}" published — it's now live and available for use.`;
 
-test.describe('New document', () => {
+test.describe('New document', { tag: ['@regression', '@area-content-documents-tables-and-views', '@journey-invited-member', '@journey-nest-owner'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   // Undo steps for this test, run newest first, whatever happened.
@@ -459,6 +459,48 @@ test.describe('New document', () => {
     await expect(page.leaveDialog).toBeHidden();
   });
 
+  test('CN-CREATE-019: Verify that an artifact draft\'s live preview runs its script but cannot reach the network', async ({
+    primary_user,
+    commonFunction,
+  }) => {
+    // PO-1700: the draft preview (the frame Hootie's confirm card also draws
+    // an app in) is a srcDoc frame; it carries the hosted artifact's policy
+    // itself. The page tries to send its data out twice; neither leaves.
+    const { nest, page } = await ownerNest(primary_user, commonFunction, 'newdoc-preview-net');
+    const origin = new URL(process.env.BASE_URL || 'http://localhost:3838').origin;
+    const marker = `cn-preview-leak-${Date.now()}`;
+    const html =
+      '<!doctype html><html><body><p id="ran">script did not run</p><p id="blocked"></p><script>' +
+      "document.addEventListener('securitypolicyviolation',function(e){document.getElementById('blocked').textContent+=e.violatedDirective+' ';});" +
+      "document.getElementById('ran').textContent='script ran';" +
+      `fetch('${origin}/health?${marker}=fetch').catch(function(){});` +
+      `new Image().src='${origin}/health?${marker}=img';` +
+      '</script></body></html>';
+
+    const answered = [];
+    page.page.on('response', (r) => {
+      if (r.url().includes(marker)) answered.push(r.url());
+    });
+
+    await page.gotoNest(nest.id);
+    await page.openNewDocument();
+    await page.titleInput.fill('Preview Probe');
+    await page.chooseType('Artifact');
+    await page.page.getByPlaceholder(/Paste the artifact's HTML/).fill(html);
+
+    const preview = page.page.getByTestId('artifact-draft-preview');
+    await expect(preview).toBeVisible();
+    const frame = preview.contentFrame();
+    await expect(frame.locator('#ran')).toHaveText('script ran');
+    await expect(frame.locator('#blocked')).toContainText('connect-src');
+    await expect(frame.locator('#blocked')).toContainText('img-src');
+    expect(await preview.getAttribute('sandbox')).toBe('allow-scripts allow-modals');
+    expect(answered, 'the preview reached the network').toEqual([]);
+
+    // Leave without saving.
+    await page.page.goto(`/nest/${nest.id}`);
+  });
+
   // CN-CREATE-018 fails on dev since #582: New document opens one dialog (blank or import) and Publish / Save draft moved to the top bar.
   // test('CN-CREATE-018: Verify that a new document in a nest with stewardship ON is saved as a Draft', async ({
   //   primary_user,
@@ -483,4 +525,40 @@ test.describe('New document', () => {
   //   await expect(page.selectedTab).toHaveText('Documents', WRITE);
   //   await expect.poll(() => api.nodeStatus(nest.id, 'nodes/governed-draft'), WRITE).toBe('draft');
   // });
+});
+
+// PO-1791: a reader is offered no way to create a document; an editor is.
+test.describe('New document for a reader', { tag: ['@regression', '@area-content-documents-tables-and-views', '@journey-invited-member', '@journey-nest-owner'] }, () => {
+  const secondaryRole = samples.secondary_user ?? null;
+  test.skip(!primaryRole || !secondaryRole, 'primary_user and secondary_user are both needed. See tests/env.template.');
+
+  test('CN-CREATE-020: Verify that a reader sees no New document control, while the owner does', async ({
+    primary_user,
+    secondary_user,
+    commonFunction,
+  }) => {
+    await primary_user.initialize();
+    const api = primary_user.myWorkApi;
+    test.skip(!(await api.canCreateNests()), 'This account may not create nests here.');
+    const nest = await api.createNest(commonFunction.generateEntityName('newdoc-reader'), 'New Document suite (safe to delete)');
+    try {
+      const title = commonFunction.generateEntityName('reader-seed');
+      await api.createDocument(nest.id, { title, content: `# ${title}\n\nSeeded.\n` });
+      await api.addCollaborator(nest.id, secondaryRole.email, 'read');
+
+      // The owner sees the control, so its absence below is not a page that failed to load.
+      await primary_user.page.goto(`/nest/${nest.id}`);
+      await expect(primary_user.page.getByTestId('top-bar-new-document')).toBeVisible(WRITE);
+
+      await secondary_user.initialize();
+      const page = secondary_user.page;
+      await page.goto(`/nest/${nest.id}`);
+      await expect(page.getByText(title).first()).toBeVisible(WRITE);
+      await expect(page.getByTestId('top-bar-new-document')).toHaveCount(0);
+      await expect(page.getByTestId('nest-empty-new')).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'New document', exact: true })).toHaveCount(0);
+    } finally {
+      await api.deleteNest(nest.id).catch(() => {});
+    }
+  });
 });

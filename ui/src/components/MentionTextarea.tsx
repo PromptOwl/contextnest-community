@@ -9,9 +9,12 @@
  *
  * The list is anchored to the box rather than the caret: a textarea gives no
  * caret rect without mirroring its content into a hidden div, and a comment
- * box is a few lines tall — the panel sits directly under it either way.
+ * box is a few lines tall. The list opens under the box when it fits; when
+ * the box sits at the bottom of the window or of a scrolling panel and there
+ * is more room above, it opens upward (PO-1632, mention-list-side.ts).
  */
-import { forwardRef, useEffect, useMemo, useRef, useState } from "react";
+import { forwardRef, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { mentionListSide, visibleArea, type MentionListSide } from "../lib/mention-list-side";
 import {
   detectTrigger,
   matchAgents,
@@ -19,13 +22,16 @@ import {
   type MentionAgent,
   type MentionMember,
 } from "./MarkdownEditor/picker-match";
-import { applyMentionPick, mentionSegments, type MentionRef } from "../lib/comment-mentions";
-import { applyFormat, mentionsToLinks, type CommentFormat } from "../lib/comment-format";
+import { applyMentionPick, mentionHandle, mentionSegments, type MentionRef } from "../lib/comment-mentions";
+import { applyFormat, continueList, compactLists, mentionsToLinks, type CommentFormat } from "../lib/comment-format";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Bold, Bot, Heading, List, ListOrdered } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAuth } from "../auth/AuthContext";
+import { useQuery } from "@tanstack/react-query";
+import { reads } from "../lib/queries";
+import { pickerState } from "../lib/register-agent";
 import { COARSE_POINTER, enterAddsLine, enterSends } from "../lib/composer-keys";
 import { linkWikilinks, type MessageWikilink } from "../lib/message-wikilinks";
 import { useMediaQuery } from "../lib/use-media-query";
@@ -55,6 +61,13 @@ export interface MentionTextareaProps
    * for the document comment box, where Enter adds a line.
    */
   onEnterSend?: () => void;
+  /** Chat boxes, for a writer of the nest (PO-1557): when nothing matches
+   *  what was typed after @, the list offers to add an agent by that name
+   *  instead of closing. Unset: nothing shows, as before. */
+  onRegisterAgent?: (typed: string) => void;
+  /** Chat boxes (po-1801): also offer people from the server directory, when
+   *  the server lets a sent `@name` reach them. */
+  directory?: boolean;
 }
 
 /** One row of the `@` list: a person (inserted by address) or an agent
@@ -78,7 +91,7 @@ export const MentionTextarea = forwardRef<
   HTMLTextAreaElement,
   MentionTextareaProps
 >(function MentionTextarea(
-  { value, onValueChange, members, agents, extras, className, onKeyDown, formatting, onEnterSend, ...rest },
+  { value, onValueChange, members, agents, extras, className, onKeyDown, formatting, onEnterSend, onRegisterAgent, directory, ...rest },
   forwardedRef,
 ) {
   const innerRef = useRef<HTMLTextAreaElement | null>(null);
@@ -86,6 +99,9 @@ export const MentionTextarea = forwardRef<
   const [caret, setCaret] = useState(0);
   const [open, setOpen] = useState(false);
   const [highlight, setHighlight] = useState(0);
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  const listRef = useRef<HTMLUListElement | null>(null);
+  const [side, setSide] = useState<MentionListSide>("below");
 
   const setRefs = (el: HTMLTextAreaElement | null) => {
     innerRef.current = el;
@@ -105,14 +121,20 @@ export const MentionTextarea = forwardRef<
   // so picking it would only look delivered. `members` stays whole: someone
   // else's mention of the author still has to render as resolved.
   const me = useAuth().adminStatus?.me?.email?.toLowerCase();
+  const typed = trigger?.query ?? "";
+  const dir = useQuery({ ...reads.mentionDirectory(typed), enabled: !!directory && typed.length >= 2 }).data?.people;
   const results = useMemo<PickerItem[]>(() => {
     if (!trigger) return [];
+    const agentHandles = (agents ?? []).map((a) => a.handle);
     const people = matchMembers(
       members.filter((m) => m.email.toLowerCase() !== me),
       trigger.query,
     ).map((m) => ({
       key: m.email,
-      insert: m.email,
+      // The short form that names exactly them, so the box reads like the
+      // posted message ("@sam", not "@sam@fernhill.test"; PO-1650), and never
+      // a reserved word or an agent's handle.
+      insert: mentionHandle(m, members, agentHandles),
       title: m.name || m.email.split("@")[0],
       detail: m.email,
       agent: false,
@@ -128,28 +150,49 @@ export const MentionTextarea = forwardRef<
     const more = (extras ?? [])
       .filter((x) => x.name.toLowerCase().startsWith(q))
       .map((x) => ({ key: `extra:${x.name}`, insert: x.name, title: `@${x.name}`, detail: x.detail, agent: false }));
-    return [...people, ...handles, ...more];
-  }, [trigger, members, agents, extras, me]);
+    // Off-nest people last, by address: that is what the send resolves (po-1801).
+    const known = new Set(members.map((m) => m.email.toLowerCase()));
+    const outside = (dir ?? [])
+      .filter((p) => !known.has(p.email.toLowerCase()) && p.email.toLowerCase() !== me)
+      .slice(0, 6)
+      .map((p) => ({ key: `dir:${p.email}`, insert: p.email, title: p.name || p.email.split("@")[0], detail: `${p.email} · not in this nest`, agent: false }));
+    return [...people, ...outside, ...handles, ...more];
+  }, [trigger, members, agents, extras, me, dir]);
 
   useEffect(() => setHighlight(0), [trigger?.query, results.length]);
 
-  const pick = (name: string) => {
+  // Where the caret goes once React has written a picked name into the box.
+  // Set in a layout effect — synchronously after the DOM update, before the
+  // browser can take another key. Waiting a frame let a key typed right after
+  // the pick land first, and the late move then put the caret in front of it
+  // ("@fernhill-agent ho …?w", PO-1650).
+  const pendingCaret = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const at = pendingCaret.current;
     const el = innerRef.current;
+    if (at === null || !el) return;
+    pendingCaret.current = null;
+    el.focus();
+    el.setSelectionRange(at, at);
+    setCaret(at);
+  }, [value]);
+
+  const pick = (name: string) => {
     const next = applyMentionPick(value, caret, name);
     if (!next) return;
+    pendingCaret.current = next.caret;
     onValueChange(next.value);
     setOpen(false);
-    // Put the caret after the inserted address, not at the end of the box —
-    // React restores the DOM value first, so this waits a frame.
-    requestAnimationFrame(() => {
-      if (!el) return;
-      el.focus();
-      el.setSelectionRange(next.caret, next.caret);
-      setCaret(next.caret);
-    });
   };
 
-  const showList = !!trigger && results.length > 0;
+  const state = pickerState(trigger ? trigger.query : null, results.length, !!onRegisterAgent);
+  const registerRef = useRef<HTMLButtonElement | null>(null);
+  const showList = state === "list";
+  const offerRegister = () => {
+    const typed = trigger?.query ?? "";
+    setOpen(false);
+    onRegisterAgent?.(typed);
+  };
 
   // Replace the selection with `next`, then restore the caret/selection a frame later.
   const commit = (next: { value: string; start: number; end: number }) => {
@@ -169,8 +212,16 @@ export const MentionTextarea = forwardRef<
     commit(applyFormat(value, el.selectionStart ?? value.length, el.selectionEnd ?? value.length, kind));
   };
 
+  // Measured before paint, so the list never flashes off screen first.
+  useLayoutEffect(() => {
+    if (!showList) return;
+    const box = boxRef.current?.getBoundingClientRect();
+    if (!box) return;
+    setSide(mentionListSide(box, visibleArea(boxRef.current), listRef.current?.offsetHeight));
+  }, [showList, results.length]);
+
   return (
-    <div className="relative">
+    <div className="relative" ref={boxRef}>
       {formatting && !rest.readOnly && (
         <div className="mb-1 flex gap-0.5" role="toolbar" aria-label="Formatting">
           {FORMATS.map(({ kind, label, Icon }) => (
@@ -232,8 +283,14 @@ export const MentionTextarea = forwardRef<
         onClick={(e) =>
           setCaret((e.target as HTMLTextAreaElement).selectionStart ?? 0)
         }
-        onBlur={() => setOpen(false)}
+        // Tab onto the register offer keeps it open, so it works by keyboard.
+        onBlur={(e) => e.relatedTarget !== registerRef.current && setOpen(false)}
         onKeyDown={(e) => {
+          if (state === "register" && e.key === "Escape") {
+            e.stopPropagation();
+            setOpen(false);
+            return;
+          }
           if (showList) {
             if (e.key === "ArrowDown") {
               e.preventDefault();
@@ -263,6 +320,16 @@ export const MentionTextarea = forwardRef<
               return;
             }
           }
+          // Comment box only: Enter on a list line continues the list (po-1582).
+          if (formatting && !onEnterSend && e.key === "Enter" && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && !e.nativeEvent.isComposing) {
+            const el = e.currentTarget;
+            const next = continueList(value, el.selectionStart, el.selectionEnd);
+            if (next) {
+              e.preventDefault();
+              commit(next);
+              return;
+            }
+          }
           if (enterAddsLine({ key: e.key, altKey: e.altKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, isComposing: e.nativeEvent.isComposing, keyCode: e.keyCode })) {
             e.preventDefault();
             const el = e.currentTarget;
@@ -286,10 +353,44 @@ export const MentionTextarea = forwardRef<
         }}
       />
 
+      {state === "register" && (
+        <div
+          className="absolute bottom-full left-0 right-0 z-50 mb-1 rounded-md border bg-popover px-3 py-2 text-sm text-popover-foreground shadow-md"
+          data-testid="mention-picker-register"
+        >
+          <p className="truncate text-muted-foreground">No one here matches &ldquo;@{trigger?.query}&rdquo;.</p>
+          {/* PO-1853 EX-9: a person outside the nest is one address away; the post offers to add them. */}
+          <p className="text-xs text-muted-foreground" data-testid="mention-picker-email-hint">To bring in someone new, type their full email, like @sal@company.com.</p>
+          <button
+            ref={registerRef}
+            type="button"
+            // Mouse-down keeps the textarea's focus; click (mouse or keyboard) acts.
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={offerRegister}
+            onBlur={() => setOpen(false)}
+            onKeyDown={(e) => {
+              if (e.key !== "Escape") return;
+              e.stopPropagation();
+              setOpen(false);
+              innerRef.current?.focus();
+            }}
+            className="mt-1 inline-flex items-center gap-1.5 font-medium text-primary hover:underline"
+            data-testid="mention-picker-register-agent"
+          >
+            <Bot className="h-3.5 w-3.5" aria-hidden />
+            Add an agent
+          </button>
+        </div>
+      )}
       {showList && (
         <ul
+          ref={listRef}
           role="listbox"
-          className="absolute left-0 right-0 top-full z-50 mt-1 max-h-48 overflow-auto rounded-md border bg-popover py-1 text-popover-foreground shadow-md"
+          className={cn(
+            "absolute left-0 right-0 z-50 max-h-48 overflow-auto rounded-md border bg-popover py-1 text-popover-foreground shadow-md",
+            side === "above" ? "bottom-full mb-1" : "top-full mt-1",
+          )}
+          data-side={side}
           data-testid="mention-picker"
         >
           {results.map((m, i) => (
@@ -356,7 +457,7 @@ export function CommentBody({
   className?: string;
 }) {
   const segments = useMemo(
-    () => mentionSegments(body, members, mentions),
+    () => mentionSegments(compactLists(body), members, mentions),
     [body, members, mentions],
   );
   // Mentions become `#mention-<i>` links (i = the segment), and, for a channel

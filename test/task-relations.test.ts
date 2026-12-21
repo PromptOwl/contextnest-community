@@ -224,6 +224,24 @@ describe("blocked badge follows done columns", () => {
   });
 });
 
+describe("po-1608: each related node carries its stage", () => {
+  it("returns the stage tag's value, and null for a document with no stage", async () => {
+    await task("stage-a", ["stage:in-progress"]);
+    await task("stage-b", ["stage:in-review"]);
+    await jsonRequest(app, "POST", `/nests/${nestId}/nodes`, { title: "stage-doc", content: "x", tags: ["notes"] }, owner.apiKey);
+    expect((await addRel(owner, "nodes/stage-a", "relates_to", "nodes/stage-b")).status).toBe(201);
+    expect((await addRel(owner, "nodes/stage-a", "relates_to", "nodes/stage-doc")).status).toBe(201);
+    const byId = Object.fromEntries(
+      (await rel(owner, "nodes/stage-a")).data.relations.map((r: any) => [r.node.id, r.node.stage]),
+    );
+    expect(byId).toEqual({ "nodes/stage-b": "in-review", "nodes/stage-doc": null });
+    // E5: the stage follows the related task when it moves.
+    await move("stage-b", ["stage:qa-staging"]);
+    const moved = (await rel(owner, "nodes/stage-a")).data.relations.find((r: any) => r.node.id === "nodes/stage-b");
+    expect(moved.node.stage).toBe("qa-staging");
+  });
+});
+
 describe("permissions", () => {
   it("never names a related node the caller can't read", async () => {
     // guest can read only `build` (a document share); `design` blocks it.

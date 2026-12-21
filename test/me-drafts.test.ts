@@ -16,6 +16,7 @@ import {
   jsonRequest,
 } from "./helpers.js";
 import { folderForNode } from "../src/governance/title-resolver.js";
+import { getDb } from "../src/db/client.js";
 
 let env: ReturnType<typeof setupTestEnv>;
 let app: any;
@@ -106,6 +107,16 @@ it("drops out of the list once submitted for review", async () => {
   expect(data.waiting.some((w: any) => w.node_id === nodeId)).toBe(true);
 });
 
+it("keeps an untitled draft in the list, shown by its id", async () => {
+  // Red-team proof on #748: the title map dropped untitled documents, and the
+  // list uses the map as its existence check, so the draft vanished.
+  const nodeId = await createDoc(alice, aliceNest, "Soon Untitled");
+  await getDb().run("UPDATE node_index SET title = '' WHERE nest_id = ? AND node_id = ?", [aliceNest, nodeId]);
+  const row = (await drafts(alice)).find((d: any) => d.node_id === nodeId);
+  expect(row).toBeTruthy();
+  expect(row.title).toBe(nodeId);
+});
+
 it("never leaks another user's drafts", async () => {
   await createDoc(bob, bobNest, "Bob Secret Draft");
   const aliceList = await drafts(alice);
@@ -176,7 +187,7 @@ it("strips an imported vault's id prefix from the folder path", () => {
   expect(folderForNode("nodes/subnodes/cohere")).toBe("subnodes");
 });
 
-it("shows a rejected submission as rejected, back in your court", async () => {
+it("shows a sent-back submission as a sent-back draft, back in your court", async () => {
   // Needs a second person to reject: separation of duties stops an author
   // resolving their own request. Bob reviews in a nest Alice owns.
   const { data } = await jsonRequest(app, "POST", "/nests", { name: "Reject Nest" }, alice.apiKey);
@@ -219,7 +230,9 @@ it("shows a rejected submission as rejected, back in your court", async () => {
 
   const row = (await drafts(alice)).find((d: any) => d.node_id === nodeId);
   expect(row).toBeTruthy();
-  expect(row.status).toBe("rejected");
+  // A send-back is a draft whose review ended "changes" (#768 W-3).
+  expect(row.status).toBe("draft");
+  expect(row.sent_back).toBe(true);
 });
 
 it("leaves no ghost behind when the draft is deleted", async () => {
@@ -234,4 +247,19 @@ it("leaves no ghost behind when the draft is deleted", async () => {
     alice.apiKey,
   );
   expect((await drafts(alice)).some((d: any) => d.node_id === nodeId)).toBe(false);
+});
+
+it("po-1797: a direct-message conversation is not a draft, and not in the count", async () => {
+  process.env.TEAM_CHAT_ENABLED = "true";
+  try {
+  expect((await jsonRequest(app, "POST", `/nests/${aliceNest}/collaborators`, { email: bob.email, permission: "read" }, alice.apiKey)).status).toBeLessThan(300);
+  const dm = await jsonRequest(app, "POST", `/nests/${aliceNest}/conversations`, { members: [bob.email] }, alice.apiKey);
+  expect(dm.status, JSON.stringify(dm.data)).toBeLessThan(300);
+  const convId = dm.data.conversation.id as string;
+  const { data } = await jsonRequest(app, "GET", "/me/drafts", undefined, alice.apiKey);
+  expect(data.drafts.some((d: any) => d.node_id === convId || String(d.node_id).includes("conversations/"))).toBe(false);
+  expect(data.pagination.total).toBe(data.drafts.length);
+  } finally {
+    delete process.env.TEAM_CHAT_ENABLED;
+  }
 });

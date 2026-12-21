@@ -11,6 +11,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { config } from "../config.js";
 import { isBillingError } from "../shared/model-route.js";
+import { isScripted, scriptedRound } from "./scripted-model.js";
 
 export interface ModelTurn {
   role: "user" | "assistant";
@@ -23,8 +24,22 @@ interface AnswerParams {
   /** A gateway (LiteLLM, PromptOwl) speaking /v1/messages; null = Anthropic. */
   baseUrl?: string | null;
   system: string;
-  turns: ModelTurn[];
+  /** Where the stable prefix ends (PO-1656): cached as its own block. */
+  cacheBreak?: number;
   signal?: AbortSignal;
+}
+
+/**
+ * The system prompt as cache blocks. With a break, the stable prefix (rules
+ * and instruction layers, the same across a person's questions) is one block
+ * and what changes per question another, each marked — the prefix hits the
+ * cache even when the documents change. Without one, the whole prompt is one
+ * block, as before.
+ */
+function systemBlocks(system: string, cacheBreak?: number): Array<{ type: "text"; text: string; cache_control: { type: "ephemeral" } }> {
+  const cut = cacheBreak && cacheBreak > 0 && cacheBreak < system.length ? cacheBreak : 0;
+  const parts = cut ? [system.slice(0, cut), system.slice(cut)] : [system];
+  return parts.map((text) => ({ type: "text" as const, text, cache_control: { type: "ephemeral" as const } }));
 }
 
 /** A tool the model may call — declaration only; running it is the caller's
@@ -56,7 +71,7 @@ export interface RoundResult {
   assistant: unknown[];
 }
 
-export interface RoundParams extends Omit<AnswerParams, "turns"> {
+export interface RoundParams extends AnswerParams {
   messages: ModelMessage[];
   /** Offered to the model; none → a plain request. */
   tools?: ToolSpec[];
@@ -79,19 +94,12 @@ const noToolModels = new Set<string>();
 const toolSuspects = new Set<string>();
 
 /** The model or gateway refused a request because it carried tools. The
- *  caller answers without them (Hootie: a deterministic broadening pass). */
+ *  caller answers without them. */
 export class ToolsRejectedError extends Error {
   constructor() {
     super("The model refused a request with tools.");
     this.name = "ToolsRejectedError";
   }
-}
-
-/**
- * Stream the assistant's answer as text chunks — one plain round, no tools.
- */
-export async function* streamAnswer(params: AnswerParams): AsyncGenerator<string> {
-  yield* streamRound({ ...params, messages: params.turns });
 }
 
 /**
@@ -113,6 +121,8 @@ export async function* streamAnswer(params: AnswerParams): AsyncGenerator<string
  * once a tool-less request to it then works.
  */
 export async function* streamRound(params: RoundParams): AsyncGenerator<string, RoundResult> {
+  // A test server's scripted model (scripted-model.ts) answers instead.
+  if (isScripted(params.baseUrl)) return yield* scriptedRound(params.messages);
   const client = clientFor(params.apiKey, params.baseUrl ?? null);
   const key = `${params.baseUrl ?? ""}|${params.model}`;
   const withTools = !!params.tools?.length;
@@ -166,6 +176,7 @@ async function* answer(
   state = { started: false },
 ): AsyncGenerator<string, RoundResult> {
   const startedAt = Date.now();
+  let firstTextAt = 0;
   const last = params.messages[params.messages.length - 1]?.content ?? "";
   const tools = params.tools?.length
     ? {
@@ -191,13 +202,15 @@ async function* answer(
           max_tokens: 4096,
           // The system prompt carries the retrieved context — the bulk of the
           // request, identical across a conversation's turns — so cache it.
-          system: [
-            { type: "text", text: params.system, cache_control: { type: "ephemeral" } },
-          ],
+          system: systemBlocks(params.system, params.cacheBreak),
           messages,
           thinking: { type: "adaptive" },
           output_config: { effort: "medium" },
           ...tools,
+          // The tool list is the same for every question of its kind, so it
+          // is cached on its own (PO-1661): a first round reads it from the
+          // cache even though the system prompt (with retrieval) is new.
+          ...(tools.tools ? { tools: cacheLast(tools.tools) } : {}),
         }
       : // The bare request every Messages-speaking model accepts.
         {
@@ -214,6 +227,7 @@ async function* answer(
       event.type === "content_block_delta" &&
       event.delta.type === "text_delta"
     ) {
+      if (!state.started) firstTextAt = Date.now();
       state.started = true;
       yield event.delta.text;
     }
@@ -227,8 +241,9 @@ async function* answer(
   const u = final.usage;
   console.log(
     `[hootie] ← response model=${final.model} stop=${final.stop_reason} in=${u?.input_tokens ?? "?"} ` +
-      `out=${u?.output_tokens ?? "?"} cache_read=${u?.cache_read_input_tokens ?? 0} ` +
-      `text=${text.length} chars tool_calls=${toolCalls.length} ${((Date.now() - startedAt) / 1000).toFixed(1)}s`,
+      `out=${u?.output_tokens ?? "?"} cache_read=${u?.cache_read_input_tokens ?? 0} cache_write=${u?.cache_creation_input_tokens ?? 0} ` +
+      `text=${text.length} chars tool_calls=${toolCalls.length} ${((Date.now() - startedAt) / 1000).toFixed(1)}s` +
+      ` first_text=${firstTextAt ? `${((firstTextAt - startedAt) / 1000).toFixed(1)}s` : "-"}`,
   );
   if (config.HOOTIE_DEBUG_LOG) console.log("[hootie][debug] answer:\n" + text);
   if (final.stop_reason === "refusal") {
@@ -237,6 +252,11 @@ async function* answer(
     );
   }
   return { toolCalls, assistant: content };
+}
+
+/** The list with a cache breakpoint on its last entry (tools precede system). */
+function cacheLast(tools: Anthropic.Messages.Tool[]): Anthropic.Messages.Tool[] {
+  return tools.map((t, i) => (i === tools.length - 1 ? { ...t, cache_control: { type: "ephemeral" as const } } : t));
 }
 
 /**

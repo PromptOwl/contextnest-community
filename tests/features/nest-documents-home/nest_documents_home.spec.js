@@ -25,7 +25,7 @@ const primaryRole = samples.primary_user ?? null;
 const WRITE = { timeout: 60_000 };
 const AGENT = 'e2e-nest-home-agent';
 
-test.describe('Nest documents home', () => {
+test.describe('Nest documents home', { tag: ['@regression', '@area-nest-home-and-information-architecture', '@journey-nest-owner'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   const cleanups = [];
@@ -127,13 +127,14 @@ test.describe('Nest documents home', () => {
     await expect(page.fieldsDialog).toBeVisible(WRITE);
   });
 
-  test('CN-NH-005: Verify that an old ?tab=fields link opens the Settings tab, where Fields live', async ({
+  test('CN-NH-005: Verify that an old ?tab=fields link opens Setup, where Fields live', async ({
     primary_user,
     commonFunction,
   }) => {
     const { nest, page } = await arrange(primary_user, commonFunction, 'nesthome-fields-link');
     await page.page.goto(`/nest/${nest.id}?tab=fields`);
-    await expect(page.tab('Settings')).toHaveAttribute('aria-selected', 'true', WRITE);
+    // Settings, Fields included, live on the nest's one Setup page (PO-1635).
+    await expect(page.page.getByTestId('nest-setup-page')).toBeVisible(WRITE);
     await expect(page.page.getByRole('heading', { name: 'Fields and task rules' })).toBeVisible();
     await expect(page.fieldsDialog).toBeHidden();
   });

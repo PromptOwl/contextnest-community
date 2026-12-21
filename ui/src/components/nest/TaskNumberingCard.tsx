@@ -8,12 +8,16 @@
  * sort and filter tasks but are never part of the number. Admins and the owner
  * edit; everyone else sees the setup read-only. The server re-checks every write.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
 import * as api from "../../lib/api";
 import { reads } from "../../lib/queries";
+import { currentStage, stageLabel, stageNamespace } from "../../lib/task-details";
+import { STAGE_COLORS, toneSwatch } from "../../lib/tones";
+import { StageIcon } from "../board/CardParts";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -24,8 +28,11 @@ type Row = { name: string; tags: string };
  *  changes, so tasks keep their level when it is renamed); a new row gets its
  *  key from the label on the server. */
 type PrioRow = { key?: string; label: string };
+/** A stage row. `key` is the tag value tasks carry; it is fixed once saved, so a
+ *  rename changes only `label`. A new row (`saved` false) gets its key from the label. */
+export type StageRow = { key: string; label: string; color: string; done: boolean; saved: boolean };
 type Draft = {
-  stageOrder: string;
+  stages: StageRow[];
   priorities: PrioRow[];
   numbering: boolean;
   prefix: string;
@@ -36,14 +43,20 @@ type Draft = {
   defaultStage: string;
 };
 
-const BLANK: Draft = { stageOrder: "", priorities: [], numbering: false, prefix: "", startAt: "", rows: [], defaultSurface: "", stageNamespaces: "", defaultStage: "" };
+const BLANK: Draft = { stages: [], priorities: [], numbering: false, prefix: "", startAt: "", rows: [], defaultSurface: "", stageNamespaces: "", defaultStage: "" };
+
+const ENGINEERING_STAGES = ["backlog", "in-progress", "in-review", "qa-staging", "ready-for-deployment", "qa-production", "done"];
+
+/** A stage's key from what a person typed: "QA Staging" → "qa-staging". */
+export const stageKey = (label: string) =>
+  label.trim().toLowerCase().replace(/[^a-z0-9_]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 41);
 
 /** Starting points, not product config: a team edits them freely. */
 export const TASK_PRESETS: { label: string; hint: string; draft: Draft }[] = [
   {
     label: "Engineering tickets",
     hint: "One stage per task, new tasks land in backlog, numbering on. Pick your prefix and surfaces.",
-    draft: { stageOrder: "backlog, in-progress, in-review, qa-staging, ready-for-deployment, qa-production, done", priorities: [], numbering: true, prefix: "", startAt: "", rows: [], defaultSurface: "", stageNamespaces: "stage", defaultStage: "stage:backlog" },
+    draft: { stages: ENGINEERING_STAGES.map((k) => ({ key: k, label: stageLabel(k), color: "", done: k === "done", saved: false })), priorities: [], numbering: true, prefix: "", startAt: "", rows: [], defaultSurface: "", stageNamespaces: "stage", defaultStage: "stage:backlog" },
   },
   { label: "Blank", hint: "Everything off.", draft: BLANK },
 ];
@@ -51,10 +64,16 @@ export const TASK_PRESETS: { label: string; hint: string; draft: Draft }[] = [
 const split = (s: string) =>
   s.split(",").map((t) => t.trim().replace(/^#/, "").toLowerCase()).filter(Boolean);
 
-export function draftFromRules(r: api.TaskRules | undefined): Draft {
+export function draftFromRules(r: api.TaskRules | undefined, doneTags: readonly string[] = []): Draft {
   if (!r) return BLANK;
   return {
-    stageOrder: (r.stage_order ?? []).join(", "),
+    stages: (r.stage_order ?? []).map((key) => ({
+      key,
+      label: r.stage_styles?.[key]?.label || stageLabel(key),
+      color: r.stage_styles?.[key]?.color ?? "",
+      done: doneTags.includes(key),
+      saved: true,
+    })),
     priorities: (r.priorities ?? []).map((p) => ({ key: p.key, label: p.label })),
     numbering: r.ticket_numbering,
     prefix: r.ticket_prefix ?? "",
@@ -73,7 +92,18 @@ export function rulesFromDraft(d: Draft): api.TaskRules {
     ticket_numbering: d.numbering,
     ticket_prefix: d.prefix.trim() ? d.prefix.trim().toUpperCase() : null,
     ticket_start_at: d.startAt.trim() ? Number(d.startAt) : null,
-    stage_order: split(d.stageOrder),
+    stage_order: d.stages.map(rowKey),
+    // Only what differs from the defaults is stored: a label that is just the
+    // key spelled out, or no colour, stays off the wire.
+    stage_styles: Object.fromEntries(
+      d.stages.flatMap((s) => {
+        const key = rowKey(s);
+        const style: { label?: string; color?: string } = {};
+        if (s.label.trim() && s.label.trim() !== stageLabel(key)) style.label = s.label.trim();
+        if (s.color) style.color = s.color;
+        return style.label || style.color ? [[key, style]] : [];
+      }),
+    ),
     priorities: d.priorities
       .filter((p) => p.label.trim())
       // A new level has no key yet — the server makes one from its label.
@@ -83,10 +113,23 @@ export function rulesFromDraft(d: Draft): api.TaskRules {
   };
 }
 
+const rowKey = (s: StageRow) => (s.saved ? s.key : stageKey(s.label));
+
+/** The nest's done tags after the stage rows' "Done" boxes. Done tags that are
+ *  not a listed stage are kept: other boards may use them. */
+export function doneTagsFromDraft(d: Draft, current: readonly string[]): string[] {
+  const stageKeys = new Set(d.stages.map(rowKey));
+  return [...current.filter((t) => !stageKeys.has(t)), ...d.stages.filter((s) => s.done).map(rowKey)];
+}
+
 /** Why the draft can't be saved, in plain words — caught before Save so the
  *  server's message, which names internal settings, never shows (PO-1234).
  *  Mirrors the prefix rule in src/nodes/task-rules.ts. */
 export function draftProblem(d: Draft): string | null {
+  const keys = d.stages.map(rowKey);
+  if (keys.some((k) => !k)) return "Give every stage a name.";
+  if (new Set(keys).size !== keys.length) return "Two stages have the same name.";
+  if (d.stages.some((s) => s.label.trim().length > 24)) return "A stage name is at most 24 characters.";
   const prefix = d.prefix.trim().toUpperCase();
   if (d.numbering && !prefix) return "Pick a prefix (2–6 letters or digits) before saving with numbering on.";
   if (prefix && !/^[A-Z][A-Z0-9]{1,5}$/.test(prefix)) return "A prefix is 2–6 letters or digits and starts with a letter.";
@@ -104,9 +147,30 @@ export function TaskNumberingCard({ nestId, canManage }: { nestId: string; canMa
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const doneTags = ((q.data as any)?.done_tags ?? []) as string[];
   useEffect(() => {
-    if (q.data && !dirty) setDraft(draftFromRules(q.data.task_rules));
+    if (q.data && !dirty) setDraft(draftFromRules(q.data.task_rules, (q.data as any).done_tags ?? []));
   }, [q.data, dirty]);
+  // How many tasks sit in each stage: a stage still in use can't be deleted.
+  const meta = useQuery(reads.nodesMeta(nestId));
+  const stageNs = stageNamespace(q.data?.task_rules);
+  const inStage = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const n of (meta.data?.nodes ?? []) as Array<{ tags?: string[] }>) {
+      const s = currentStage(n.tags ?? [], stageNs);
+      if (s) counts.set(s, (counts.get(s) ?? 0) + 1);
+    }
+    return counts;
+  }, [meta.data, stageNs]);
+  const setStage = (i: number, patch: Partial<StageRow>) =>
+    edit({ stages: draft.stages.map((s, j) => (j === i ? { ...s, ...patch } : s)) });
+  const moveStage = (i: number, dir: -1 | 1) => {
+    const j = i + dir;
+    if (j < 0 || j >= draft.stages.length) return;
+    const stages = [...draft.stages];
+    [stages[i], stages[j]] = [stages[j]!, stages[i]!];
+    edit({ stages });
+  };
 
   const edit = (next: Partial<Draft>) => {
     setDraft((d) => ({ ...d, ...next }));
@@ -127,7 +191,7 @@ export function TaskNumberingCard({ nestId, canManage }: { nestId: string; canMa
     setBusy(true);
     setError(null);
     try {
-      await api.updateNestSettings(nestId, { task_rules: rulesFromDraft(draft) });
+      await api.updateNestSettings(nestId, { task_rules: rulesFromDraft(draft), done_tags: doneTagsFromDraft(draft, doneTags) } as any);
       await qc.invalidateQueries({ queryKey: reads.settings(nestId).queryKey });
       setDirty(false);
       toast.success("Task numbering saved");
@@ -254,11 +318,65 @@ export function TaskNumberingCard({ nestId, canManage }: { nestId: string; canMa
             <Input placeholder="stage:backlog" value={draft.defaultStage} disabled={!canManage} onChange={(e) => edit({ defaultStage: e.target.value })} />
           </label>
         </div>
-        <label className="block space-y-1 text-sm">
-          <span className="font-medium">Stage columns, in order</span>
-          <Input placeholder="backlog, in-progress, in-review, done" value={draft.stageOrder} disabled={!canManage} onChange={(e) => edit({ stageOrder: e.target.value })} />
-          <span className="block text-xs text-muted-foreground">Boards grouped by the stage group open in this order, left to right.</span>
-        </label>
+        <div className="space-y-2" data-testid="stage-editor">
+          <div className="text-sm font-medium">Stages</div>
+          <p className="text-xs text-muted-foreground">
+            In workflow order: boards open left to right in this order, and a task's stage icon fills as it moves down the list.
+            Renaming changes only the name people see — tasks keep their stage.
+          </p>
+          {draft.stages.length === 0 && (
+            <p className="text-sm text-muted-foreground">No stages yet. Boards grouped by stage list them alphabetically.</p>
+          )}
+          {draft.stages.map((s, i) => {
+            const key = s.saved ? s.key : stageKey(s.label);
+            const used = s.saved ? inStage.get(s.key) ?? 0 : 0;
+            return (
+              <div key={s.saved ? s.key : `new-${i}`} className="flex items-center gap-2" data-testid="stage-row">
+                <StageIcon
+                  stage={key || null}
+                  done={s.done}
+                  order={draft.stages.map((x) => (x.saved ? x.key : stageKey(x.label)))}
+                  doneTags={draft.stages.filter((x) => x.done).map((x) => (x.saved ? x.key : stageKey(x.label)))}
+                  name={s.label}
+                  color={s.color || undefined}
+                />
+                <Input aria-label={`Stage ${i + 1} name`} className="h-8 max-w-xs" placeholder="Stage name" value={s.label} maxLength={24} disabled={!canManage} onChange={(e) => setStage(i, { label: e.target.value })} />
+                <DropdownMenu>
+                  <DropdownMenuTrigger disabled={!canManage} className="rounded p-1 hover:bg-muted disabled:opacity-50" aria-label={`Colour of ${s.label || "stage"}`} title="Change colour">
+                    <span className={`block h-3.5 w-3.5 rounded-full ${s.color ? toneSwatch(s.color) : "border border-dashed border-muted-foreground/60"}`} />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" className="w-auto p-2">
+                    <div className="grid grid-cols-7 gap-1.5">
+                      {STAGE_COLORS.map((c) => (
+                        <DropdownMenuItem key={c} onSelect={() => setStage(i, { color: c })} className={`h-5 w-5 cursor-pointer rounded-full p-0 ${toneSwatch(c)} ${s.color === c ? "ring-2 ring-offset-1 ring-foreground" : ""}`} aria-label={c} title={c} />
+                      ))}
+                    </div>
+                    <DropdownMenuItem onSelect={() => setStage(i, { color: "" })} className="mt-2 text-xs">Default colour</DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+                <label className="flex items-center gap-1.5 text-xs text-muted-foreground" title="Tasks in a done stage count as complete">
+                  <Switch checked={s.done} disabled={!canManage} onCheckedChange={(v) => setStage(i, { done: v })} aria-label={`${s.label || "Stage"} counts as done`} />
+                  Done
+                </label>
+                {canManage && (
+                  <div className="ml-auto flex">
+                    <Button size="icon" variant="ghost" aria-label="Move up" disabled={i === 0} onClick={() => moveStage(i, -1)}><ArrowUp className="h-4 w-4" /></Button>
+                    <Button size="icon" variant="ghost" aria-label="Move down" disabled={i === draft.stages.length - 1} onClick={() => moveStage(i, 1)}><ArrowDown className="h-4 w-4" /></Button>
+                    {/* A stage that tasks are still in can't be deleted: move them first. */}
+                    <span title={used ? `${used} task${used === 1 ? " is" : "s are"} in this stage. Move ${used === 1 ? "it" : "them"} to another stage first.` : "Delete stage"}>
+                      <Button size="icon" variant="ghost" aria-label={`Delete stage ${s.label}`} disabled={used > 0} onClick={() => edit({ stages: draft.stages.filter((_, j) => j !== i) })}><Trash2 className="h-4 w-4" /></Button>
+                    </span>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          {canManage && (
+            <Button size="sm" variant="outline" disabled={draft.stages.length >= 20} onClick={() => edit({ stages: [...draft.stages, { key: "", label: "", color: "", done: false, saved: false }] })}>
+              <Plus className="mr-1.5 h-3.5 w-3.5" />Add stage
+            </Button>
+          )}
+        </div>
 
         <div className="space-y-2">
           <div className="text-sm font-medium">Priority levels</div>

@@ -5,13 +5,14 @@
  * a searchable list of the nest's people and agents to pick from.
  */
 import { useMemo, useState } from "react";
-import { Bot, Check, Search, Users } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { Bot, Check, Search, UserPlus, Users, X } from "lucide-react";
+import { cn, isEmailish } from "@/lib/utils";
 import type { AgentHandle, ConversationView } from "../../lib/api";
 import { dmPeer } from "../../lib/chat-harness";
 import { initialsOf } from "../../lib/doc-stream";
 import { personTint } from "../AuthorshipChips";
 import type { MentionMember } from "../MarkdownEditor/picker-match";
+
 
 export function PresenceDot({ online, className }: { online: boolean; className?: string }) {
   return (
@@ -73,6 +74,14 @@ export type Candidate =
 export const pickKey = (p: Candidate) => (p.kind === "agent" ? `agent:${p.handle}` : `person:${p.email.toLowerCase()}`);
 const pickLabel = (p: Candidate) => (p.kind === "agent" ? `@${p.handle}` : p.name || p.email);
 
+/** A typed full address that is not one of the nest's people, as a pick
+ *  (PO-1853 EX-9); null for anything else. */
+export function outsiderCandidate(q: string, people: readonly MentionMember[]): Extract<Candidate, { kind: "person" }> | null {
+  const typed = q.trim().replace(/^@/, "").toLowerCase();
+  if (!isEmailish(typed) || people.some((p) => p.email.toLowerCase() === typed)) return null;
+  return { kind: "person", email: typed, name: typed };
+}
+
 /**
  * People, then agents, filtered by what is typed; the caller and anyone in
  * `exclude` are left out. Clicking a row toggles it in `picked`.
@@ -86,6 +95,7 @@ export function PeoplePicker({
   onToggle,
   autoFocus,
   testId,
+  outsiders,
 }: {
   people: MentionMember[];
   agents: AgentHandle[];
@@ -95,6 +105,9 @@ export function PeoplePicker({
   onToggle: (p: Candidate) => void;
   autoFocus?: boolean;
   testId?: string;
+  /** Offer a typed address that is not in the nest (PO-1853 EX-9): picking
+   *  it leads to the one add-to-the-nest step. Off where only nest people may be picked. */
+  outsiders?: boolean;
 }) {
   const [q, setQ] = useState("");
   const options = useMemo(() => {
@@ -111,6 +124,7 @@ export function PeoplePicker({
     });
   }, [people, agents, me, exclude, q]);
   const chosen = new Set(picked.map(pickKey));
+  const outsider = outsiders ? outsiderCandidate(q, people) : null;
 
   return (
     <div className="flex min-h-0 flex-col" data-testid={testId}>
@@ -127,8 +141,27 @@ export function PeoplePicker({
         />
       </label>
       <div className="mt-2 max-h-64 min-h-0 overflow-y-auto" role="listbox" aria-multiselectable="true" aria-label="People and agents">
-        {options.length === 0 ? (
-          <p className="px-2 py-3 text-sm text-muted-foreground">{q ? "Nobody on this nest matches." : "Everyone here is already in it."}</p>
+        {outsider && (
+          <button
+            type="button"
+            role="option"
+            aria-selected={chosen.has(pickKey(outsider))}
+            onClick={() => onToggle(outsider)}
+            className={cn("flex h-10 w-full items-center gap-2.5 rounded-md px-2 text-left text-sm hover:bg-muted", chosen.has(pickKey(outsider)) && "bg-muted")}
+            data-testid="people-option-outsider"
+          >
+            <UserPlus className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+            <span className="min-w-0 flex-1 truncate">
+              {outsider.email}
+              <span className="ml-2 text-xs text-muted-foreground">Not in this nest yet: add them</span>
+            </span>
+            {chosen.has(pickKey(outsider)) && <Check className="h-4 w-4 shrink-0 text-primary" aria-hidden />}
+          </button>
+        )}
+        {options.length === 0 && !outsider ? (
+          <p className="px-2 py-3 text-sm text-muted-foreground">
+            {q ? (outsiders ? "Nobody on this nest matches. Type their full email to add them." : "Nobody on this nest matches.") : "Everyone here is already in it."}
+          </p>
         ) : (
           options.map((o) => {
             const on = chosen.has(pickKey(o));
@@ -155,6 +188,23 @@ export function PeoplePicker({
         )}
       </div>
     </div>
+  );
+}
+
+/** The picked people and agents as removable chips, above a `PeoplePicker`. */
+export function PickedChips({ picked, onToggle, label }: { picked: readonly Candidate[]; onToggle: (c: Candidate) => void; label: string }) {
+  if (!picked.length) return null;
+  return (
+    <ul className="flex flex-wrap gap-1.5" aria-label={label}>
+      {picked.map((c) => (
+        <li key={pickKey(c)} className="flex h-7 items-center gap-1 rounded-md border bg-muted/40 pl-2 pr-1 text-sm">
+          <span className="max-w-[12rem] truncate">{pickLabel(c)}</span>
+          <button type="button" onClick={() => onToggle(c)} aria-label={`Remove ${pickLabel(c)}`} className="flex h-5 w-5 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground">
+            <X className="h-3 w-3" aria-hidden />
+          </button>
+        </li>
+      ))}
+    </ul>
   );
 }
 

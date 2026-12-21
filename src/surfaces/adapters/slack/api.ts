@@ -28,6 +28,13 @@ export const MAX_BUDGET_WAIT_MS = 8_000;
 // ponytail: per-server memory; with several servers each gets the full budget. Shared store if that bites.
 const budgets = new Map<string, number[]>(); // token + method → call times in the last minute
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
+// Per bot token, since this server started: the control room's call and 429 counts. One entry per workspace.
+const callCounts = new Map<string, { calls: number; rate_limited: number }>();
+
+/** Slack calls and 429 answers for one bot token since this server started. */
+export function slackCallCounts(token: string): { calls: number; rate_limited: number } {
+  return { ...(callCounts.get(token) ?? { calls: 0, rate_limited: 0 }) };
+}
 
 /** Wait for a slot in this workspace's budget for the Slack method, or throw SurfaceRateLimited when the wait is too long. */
 async function takeSlot(key: string, limit: number): Promise<void> {
@@ -57,7 +64,10 @@ export async function slackCall(
   for (let attempt = 0; ; attempt++) {
     if (limit) await takeSlot(`${opts.token}\u0000${method}`, limit);
     res = await fetch(`${SLACK_API}${method}`, { method: "POST", headers, body: form.toString(), signal: AbortSignal.timeout(10_000) });
+    const count = opts.token ? (callCounts.get(opts.token) ?? callCounts.set(opts.token, { calls: 0, rate_limited: 0 }).get(opts.token)!) : null;
+    if (count) count.calls++;
     if (res.status !== 429) break;
+    if (count) count.rate_limited++;
     if (config.METRICS_ENABLED) void import("../../../ops/metrics.js").then((m) => m.recordSlackRateLimit(method));
     const ra = Number(res.headers.get("retry-after"));
     const sec = Number.isFinite(ra) && ra > 0 ? ra : 60;

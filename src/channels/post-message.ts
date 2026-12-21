@@ -31,7 +31,7 @@ import { canOpenNode, notifyComment } from "../governance/mention-notify.js";
 import { indexPostedMessage, justWritten } from "../mentions/mention-index.js";
 import { wakeForPostedMessage, type WakeOutcome } from "../stream/agent-wake.js";
 import { canSeeRoster, listNestPeople } from "../nests/people-service.js";
-import { isChannelNode } from "./channel-node.js";
+import { channelNameOf, isChannelNode } from "./channel-node.js";
 import { normHandle, resolveBodyMentions } from "./message-meta.js";
 import { indexBroadcast } from "./broadcast.js";
 // Team chat harness C2 (PO-1197): conversations, the live event, 'all' subscribers.
@@ -39,6 +39,8 @@ import { isConversationId } from "../chat/containers.js";
 import { afterPostedMessage, indexConversationAgents } from "../chat/hooks.js";
 import { recordMessageLinks } from "../memory/links.js";
 import { onPostedMessage as watchPostedMessage } from "../memory/watcher.js";
+import { mentionInviteOffer, type InviteOffer } from "../mentions/invite-offer.js";
+import { extractMentions } from "../shared/mentions.js";
 
 export type MentionOutcome =
   | { name: string; kind: "person"; display_name: string; notified: boolean }
@@ -53,6 +55,9 @@ export interface PostedMessage {
   /** The message just written (null only if it can't be told apart). */
   comment_id: string | null;
   mentions: MentionOutcome[];
+  /** PO-1625/PO-1788: who the message named that lacks access, and what the
+   *  poster may do (mentions/invite-offer.ts). Absent when none. */
+  invite?: InviteOffer;
 }
 
 export async function fanOutPostedMessage(params: {
@@ -84,6 +89,13 @@ export async function fanOutPostedMessage(params: {
   if (conversation) await indexConversationAgents({ nestId, nodeId, thread, authorEmail });
   // Reads the index rows just written, so it runs after them.
   const wakes = await wakeForPostedMessage({ nestId, nodeId, thread, authorEmail });
+  // Agents the back-and-forth limit held back: said on the message itself, so
+  // the room shows "paused" instead of silence (Agents room, PO-1655).
+  const held = [...wakes].filter(([, w]) => w === "rate_limited").map(([h]) => h);
+  if (held.length && commentId) {
+    const { markMessage } = await import("../agents/runs.js");
+    await markMessage(nestId, nodeId, thread.id, commentId, { wake_paused: held }).catch(() => {});
+  }
   // A conversation has no node to project into.
   if (!conversation) await syncAnnotationsNode(nestId, nodeId, authorEmail);
 
@@ -100,6 +112,11 @@ export async function fanOutPostedMessage(params: {
   // "@hootie …" in a channel (C7, PO-1198): the nest answers in the thread, as
   // this person, in the background. Channels only — DMs to Hootie are deferred
   // (C2 conversations). The answer it posts never comes back through here.
+  const { hootieAnswersInChannels, isHootieAlias } = await import("../agents/hootie-in-channels.js");
+  // Whether this message asks Hootie a question it will answer (PO-1650): its
+  // mention outcome then says the wake-up was sent.
+  const hootieAsked =
+    channel && !conversation && !!commentId && hootieAnswersInChannels() && (await (await import("../agents/ask-nest.js")).hootieWillAnswer(body));
   if (channel && !conversation && commentId) {
     const { triggerHootieForMessage } = await import("../agents/ask-nest.js");
     triggerHootieForMessage({ nestId, nodeId, threadId: thread.id, commentId, body, authorEmail, authorUserId: params.authorUserId, baseUrl });
@@ -109,7 +126,7 @@ export async function fanOutPostedMessage(params: {
 
   const author = authorEmail.toLowerCase();
   const mentions = posted.mentions;
-  for (const m of (await resolveBodyMentions(nestId, [body], { broadcast: channel }).catch(() => [[]]))[0] ?? []) {
+  for (const m of (await resolveBodyMentions(nestId, [body], { broadcast: channel, viewer: { userId: params.authorUserId, email: authorEmail } }).catch(() => [[]]))[0] ?? []) {
     if (m.everyone) {
       mentions.push({ name: m.name, kind: "everyone", reached });
       continue;
@@ -121,8 +138,21 @@ export async function fanOutPostedMessage(params: {
       mentions.push({ name: m.name, kind: "person", display_name: p.name?.trim() || p.email, notified });
       continue;
     }
-    const wake = wakes.get(normHandle(m.name));
-    if (m.agent || wake === "sent") {
+    // The nest agent answers a question it is @mentioned in, in a channel
+    // (PO-1550 follow-up): its wake-up is that answer being started. Not for
+    // "@agent remember this" (the listener's ask) or a channel where it is off.
+    const nestAgent = !!m.agent?.nest_agent && !!m.agent.wakeable;
+    const answers =
+      nestAgent && channel && !conversation && commentId && (await (await import("../agents/ask-nest.js")).nestAgentWillAnswer(nestId, channelNameOf(nodeId), body));
+    // Hootie (PO-1650) and the nest agent (PO-1550) each say "sent" only when they will answer.
+    const hootie = isHootieAlias(m.name);
+    const wake = hootie
+      ? hootieAsked ? "sent" : "skipped"
+      : nestAgent ? (answers ? "sent" : "skipped") : wakes.get(normHandle(m.name));
+    if (m.agent?.kind === "nest" && !hootie) {
+      // A nest agent document answers in-house, in the thread (agents/crew.ts).
+      mentions.push({ name: m.name, kind: "agent", wake: channel && !conversation ? "sent" : "no_webhook" });
+    } else if (m.agent || wake === "sent") {
       mentions.push({ name: m.name, kind: "agent", wake: wake ?? (m.agent?.wakeable ? "skipped" : "no_webhook") });
     } else {
       mentions.push({ name: m.name, kind: "nobody" });
@@ -131,8 +161,15 @@ export async function fanOutPostedMessage(params: {
   // A dm's agent is addressed without an @: its outcome too, so a held-back wake isn't silent.
   const listed = new Set(mentions.map((m) => normHandle(m.name)));
   for (const [handle, wake] of wakes) if (!listed.has(handle)) mentions.push({ name: handle, kind: "agent", wake });
+  // PO-1625: who it named that is not in the nest, and the explicit invite on offer.
+  // A DM (conversation) has its own member list: not offered there.
+  if (!conversation) {
+    const offer = await mentionInviteOffer({ nestId, nodeId, names: extractMentions(body || ""), actorEmail: authorEmail, actorUserId: params.authorUserId });
+    if (offer) posted.invite = offer;
+  }
   return posted;
 }
+
 
 /** The outcomes in one line, for a tool's text result; "" when none. */
 export function mentionsLine(mentions: MentionOutcome[]): string {

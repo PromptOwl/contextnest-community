@@ -8,8 +8,8 @@
  * stewardship `canReadNode` admits any caller (access-guard.ts), by design,
  * because the middleware already ran. So someone removed from the nest
  * mid-question would keep reading it until the answer ends. The agent loop
- * calls this before every tool run and every further model round (and the
- * route before its no-tools broadening), and ends the turn when it says no.
+ * calls this before every tool run and every further model round, and ends
+ * the turn when it says no.
  *
  * The rule mirrors the middleware's for the chat route: some nest permission,
  * or a document/folder share grant (a grantee's reads are scoped by

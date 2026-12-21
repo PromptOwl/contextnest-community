@@ -12,8 +12,12 @@
  * All bucketing / drag-plan rules live in lib/board-dimensions (pure, tested);
  * this file owns React state, localStorage, and running the plan against the API.
  */
+import { DocPinControl } from "./nest/DocPins";
+import { EmptyState } from "./EmptyState";
+import { boardPinId } from "../lib/app-pins";
 import { ticketOf, visibleTags } from "../lib/ticket";
 import { stageDot, universalTags } from "../lib/tones";
+import { stageStyle } from "../lib/task-details";
 import { nestPath } from "../lib/nest-url";
 import { levelLabel, levelsOrDefault, PriorityLevelsContext, usePriorityLevels } from "../lib/priorities";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -81,6 +85,7 @@ import {
   type ColumnLayout,
   type DimensionKind,
   namespaceKey,
+  occupiedFolders,
 } from "../lib/board-dimensions";
 import {
   UNASSIGNED,
@@ -91,7 +96,8 @@ import {
   matchesTitleFilter,
   sharedBoardTitle,
   moveNeedsReview,
-  inDoneFolder,
+  isTaskDone,
+  hiddenAsDone,
   openBlockers,
   subItemsByParent,
   timestampsTooltip,
@@ -143,6 +149,9 @@ interface Props {
   isArchived?: boolean;
   onBack: () => void;
   onOpenDocument: (nodeId: string) => void;
+  /** A card to bring into view and mark as the one opened: a task clicked in
+   *  Home's My tasks (PO-1628 EX-31). Shown on the board layout. */
+  focusCard?: string;
 }
 
 const CONFIG_PREFIX = "cn.board.";
@@ -314,6 +323,7 @@ function MaturityBoardInner({
   isArchived,
   onBack,
   onOpenDocument,
+  focusCard,
 }: Props) {
   const { isAdmin, adminStatus, typeTaskEnabled } = useAuth();
   const me = adminStatus?.me?.email?.toLowerCase();
@@ -507,6 +517,13 @@ function MaturityBoardInner({
   // a writer's first visit turns it into the nest's first saved board.
   const [boards, setBoards] = useState<api.SavedBoard[] | null>(null);
   const [activeId, setActiveId] = useState<string | null>(() => {
+    // A pinned board tile opens `…/board?board=<id>` (PO-1634).
+    try {
+      const fromLink = new URLSearchParams(window.location.search).get("board");
+      if (fromLink) return fromLink;
+    } catch {
+      // no window (static render)
+    }
     try {
       return localStorage.getItem(ACTIVE_PREFIX + nestId);
     } catch {
@@ -549,10 +566,13 @@ function MaturityBoardInner({
 
   // Switching boards loads that board's view.
   const loadedBoardId = useRef<string | null>(null);
+  // The board whose layout `config` holds, once it has been applied.
+  const [configFor, setConfigFor] = useState<string | null>(null);
   useEffect(() => {
     if (!activeBoard || loadedBoardId.current === activeBoard.id) return;
     loadedBoardId.current = activeBoard.id;
     setConfig(settingsFromBoard(activeBoard.config));
+    setConfigFor(activeBoard.id);
     setAssigneeFilter(new Set());
     try {
       localStorage.setItem(ACTIVE_PREFIX + nestId, activeBoard.id);
@@ -679,8 +699,10 @@ function MaturityBoardInner({
     } catch {
       /* storage disabled — default to the board */
     }
-    setViewModeState(resolveViewMode(window.location.search, remembered));
-  }, [me, activeBoard?.id]);
+    // A task opened from Home shows as its card (EX-31), whatever layout was
+    // last used here; nothing is remembered for next time.
+    setViewModeState(focusCard ? "board" : resolveViewMode(window.location.search, remembered));
+  }, [me, activeBoard?.id, focusCard]);
   const setViewMode = useCallback(
     (mode: BoardViewMode) => {
       setViewModeState(mode);
@@ -717,6 +739,14 @@ function MaturityBoardInner({
   );
   const subItems = useMemo(() => subItemsByParent(nodes), [nodes]);
 
+  const doneTags = useMemo(
+    () =>
+      (((nestSettings.data as any)?.done_tags ?? ["done"]) as string[]).map((t) =>
+        t.replace(/^#/, "").toLowerCase(),
+      ),
+    [nestSettings.data],
+  );
+
   const visibleNodes = useMemo(
     () =>
       [...nodes, ...creating].filter(
@@ -728,11 +758,7 @@ function MaturityBoardInner({
           matchesBlockedFilter(n, hideBlocked) &&
           matchesTitleFilter(n, filterDraft) &&
           // Linear's "completed issues: past week/month" display option.
-          !(
-            config.hideDoneAfterDays !== undefined &&
-            n.completed_at &&
-            Date.now() - Date.parse(n.completed_at) > config.hideDoneAfterDays * 86_400_000
-          ) &&
+          !hiddenAsDone(n, config.hideDoneAfterDays, doneTags) &&
           (config.filterTags ?? []).every((f) =>
             n.tags.some(
               (t) => t.replace(/^#/, "").toLowerCase() === f.toLowerCase(),
@@ -740,7 +766,7 @@ function MaturityBoardInner({
           ) &&
           matchesFieldFilters(n, config.filterFields, fieldDefs),
       ),
-    [nodes, creating, config.tasksOnly, typeTaskEnabled, config.filterTags, config.filterFields, fieldDefs, config.hideDoneAfterDays, assigneeFilter, hideBlocked, filterDraft],
+    [nodes, creating, config.tasksOnly, typeTaskEnabled, config.filterTags, config.filterFields, fieldDefs, config.hideDoneAfterDays, doneTags, assigneeFilter, hideBlocked, filterDraft],
   );
 
   const [addingIn, setAddingIn] = useState<{
@@ -763,6 +789,7 @@ function MaturityBoardInner({
     () => (census.data?.census?.folders ?? []).filter((f) => !f.total).map((f) => f.path),
     [census.data],
   );
+  const occupied = useMemo(() => occupiedFolders(nodes, census.data?.census?.folders ?? []), [nodes, census.data]);
   const { columns, byColumn } = useMemo(
     () => groupByColumn(visibleNodes, effectiveConfig, emptyFolders, [...nodes, ...creating]),
     [visibleNodes, effectiveConfig, emptyFolders, nodes, creating],
@@ -779,6 +806,31 @@ function MaturityBoardInner({
     }
     return out;
   }, [columns, byColumn, config]);
+
+  // A task opened from Home (EX-31): once the board has loaded, bring its card
+  // into view. One that this board does not show (its saved filter or layout
+  // leaves it out) says so, with Open for its page, rather than leaving the
+  // person looking for it.
+  const focusHandled = useRef<string | null>(null);
+  useEffect(() => {
+    if (!focusCard || focusHandled.current === focusCard || loading || boards === null) return;
+    // Wait for the saved board's own layout, not the browser default.
+    if (activeBoard && configFor !== activeBoard.id) return;
+    const onBoard = columns.some((c) => (orderedByColumn[c.key] ?? []).some((n) => n.id === focusCard));
+    focusHandled.current = focusCard;
+    if (onBoard) {
+      requestAnimationFrame(() =>
+        document
+          .querySelector(`[data-card-id="${CSS.escape(focusCard)}"]`)
+          ?.scrollIntoView({ block: "center", inline: "center" }),
+      );
+      return;
+    }
+    const title = nodes.find((n) => n.id === focusCard)?.title ?? "This task";
+    toast.info(`${title} is not on this board`, {
+      action: { label: "Open", onClick: () => onOpenDocument(focusCard) },
+    });
+  }, [focusCard, loading, boards, activeBoard, configFor, columns, orderedByColumn, nodes, onOpenDocument]);
 
   /** Put a card at a position in a column and save that column's order. */
   const rankCard = useCallback(
@@ -1386,14 +1438,7 @@ function MaturityBoardInner({
     [effectiveConfig.dimension, effectiveConfig.columnOrder],
   );
 
-  // ── Done columns, lanes, render helpers ──
-  const doneTags = useMemo(
-    () =>
-      (((nestSettings.data as any)?.done_tags ?? ["done"]) as string[]).map((t) =>
-        t.replace(/^#/, "").toLowerCase(),
-      ),
-    [nestSettings.data],
-  );
+  // ── Done columns, lanes, render helpers ── (doneTags is above visibleNodes)
   const canManageNest = isOwner || isAdmin;
   const toggleDoneColumn = useCallback(
     async (key: string) => {
@@ -1513,9 +1558,16 @@ function MaturityBoardInner({
   const renderHeader = (col: { key: string; label: string; title: string }, count: number) => {
     const isDone =
       effectiveConfig.dimension === "tag" && doneTags.includes(col.key.toLowerCase());
+    // The nest's own name and colour for a stage column (Settings → Stages).
+    const rules = (nestSettings.data as any)?.task_rules as import("../lib/api").TaskRules | undefined;
+    const style =
+      effectiveConfig.dimension === "tag" &&
+      namespaceKey(effectiveConfig.tagNamespace) === namespaceKey(rules?.default_stage_tag ?? rules?.exclusive_namespaces?.[0])
+        ? stageStyle(rules, col.key)
+        : {};
     const dot =
       effectiveConfig.dimension === "tag" && !isDone
-        ? stageDot(col.key, namespaceKey(effectiveConfig.tagNamespace))
+        ? stageDot(col.key, namespaceKey(effectiveConfig.tagNamespace), style.color)
         : undefined;
     return (
       <div
@@ -1560,7 +1612,7 @@ function MaturityBoardInner({
               ? personLabel(col.key)
               : effectiveConfig.field?.type === "user" && col.key !== UNCATEGORIZED
                 ? personLabel(col.key)
-                : col.label}
+                : style.label || col.label}
           </span>
         </span>
         <div className="flex items-center gap-1 shrink-0">
@@ -1588,7 +1640,7 @@ function MaturityBoardInner({
               removable while it is still empty — one added by mistake. */}
           {col.key !== UNCATEGORIZED &&
             (effectiveConfig.dimension === "tag" ||
-              (effectiveConfig.dimension === "folder" && count === 0)) && (
+              (effectiveConfig.dimension === "folder" && count === 0 && !occupied.has(col.key))) && (
               <button
                 type="button"
                 onClick={() => hideColumn(col.key)}
@@ -1633,7 +1685,7 @@ function MaturityBoardInner({
       <div className={`relative flex-1 overflow-y-auto p-2 space-y-2 ${laneKey !== undefined ? "min-h-12" : ""}`}>
         {cards.map((n, i) => {
           const kids = subItems.get(n.id) ?? [];
-          const completed = !!n.completed_at || inDoneFolder(n.id, doneTags);
+          const completed = !!n.completed_at || isTaskDone(n.id, n.tags, doneTags);
           const shownTags = cardTags(n.tags);
           return (
             <div key={n.id}>
@@ -1668,7 +1720,12 @@ function MaturityBoardInner({
                   setDropBefore(null);
                 }}
                 onClick={() => onOpenDocument(n.id)}
-                className={`group rounded-lg border border-border bg-card px-3 py-2.5 text-sm cursor-pointer shadow-sm hover:border-primary/50 hover:shadow-md transition ${
+                data-testid="board-card"
+                data-card-id={n.id}
+                data-focused={focusCard === n.id ? "true" : undefined}
+                className={`group rounded-lg border bg-card px-3 py-2.5 text-sm cursor-pointer shadow-sm hover:border-primary/50 hover:shadow-md transition ${
+                  focusCard === n.id ? "border-primary ring-2 ring-primary/30" : "border-border"
+                } ${
                   dragId === n.id ? "opacity-50" : ""
                 } ${busy ? "pointer-events-none" : ""} ${isCreatingCard(n.id) ? "pointer-events-none opacity-60" : ""}`}
               >
@@ -2118,6 +2175,16 @@ function MaturityBoardInner({
               <HelpCircle className="h-3.5 w-3.5" />
             </Button>
           )}
+          {/* Pin this board (PO-1634): a tile on my Home, or on the nest for everyone (shared boards only). */}
+          {activeBoard && (
+            <DocPinControl
+              nestId={nestId}
+              nodeId={boardPinId(activeBoard.id)}
+              isApp
+              forEveryone={!activeBoard.private}
+              label="this board"
+            />
+          )}
           <Button variant="outline" size="sm" className="h-8" onClick={() => void load()} disabled={loading}>
             <RefreshCw
               className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
@@ -2138,6 +2205,8 @@ function MaturityBoardInner({
                 <Input
                   key={b.id}
                   autoFocus
+                  // Select the name so typing replaces it, not appends to it (po-1691).
+                  onFocus={(e) => e.currentTarget.select()}
                   value={renaming.value}
                   onChange={(e) => setRenaming({ ...renaming, value: e.target.value })}
                   onKeyDown={(e) => {
@@ -2587,34 +2656,27 @@ function MaturityBoardInner({
       ) : columns.length === 0 ? (
         // The tag board starts with no columns by design, so "no documents"
         // would be a lie — the documents are there, the columns aren't yet.
-        effectiveConfig.dimension === "folder" && canEditDocs ? (
-          <div
-            className="flex flex-col items-center gap-3 rounded-lg border border-dashed py-12 text-center text-sm text-muted-foreground"
-            data-testid="board-first-run"
-          >
-            <p>
-              <span className="font-medium text-foreground">Add a column to get started.</span> A column is a folder; its
-              tasks show as cards.
-            </p>
-            <div className="flex flex-wrap justify-center gap-2">
-              <Button size="sm" onClick={() => newColumnInput.current?.focus()}>
-                Add a column
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => setAddingIn({ cell: UNCATEGORIZED, col: UNCATEGORIZED })}
-              >
-                Add your first task
-              </Button>
-            </div>
-          </div>
+        // PO-1853 EX-7: the line explains the board; the steps fit the role.
+        effectiveConfig.dimension === "folder" ? (
+          <EmptyState
+            title="A board shows this nest's tasks as cards, one column per stage."
+            hint="Add a column to get started. A column is a folder; its tasks show as cards."
+            readerHint="No tasks here yet. Cards appear as soon as someone adds a task."
+            steps={[
+              { label: "Add a column", onClick: () => newColumnInput.current?.focus(), need: "write" },
+              { label: "Add your first task", onClick: () => setAddingIn({ cell: UNCATEGORIZED, col: UNCATEGORIZED }), need: "write" },
+            ]}
+            permission={canEditDocs ? "write" : "read"}
+            className="rounded-lg border border-dashed"
+            testId="board-first-run"
+          />
         ) : (
-        <div className="text-sm text-muted-foreground py-8">
-          {effectiveConfig.dimension === "tag"
-            ? "No tag columns yet — add one above to start sorting documents into it, or a pattern like status* for every matching tag."
-            : "No documents to show."}
-        </div>
+          <EmptyState
+            compact
+            title="A tag board sorts documents into a column per tag."
+            hint={canEditDocs ? "Add a tag column above, or a pattern like status* for every matching tag." : "No tag columns yet."}
+            testId="board-empty-tags"
+          />
         )
       ) : viewMode === "list" ? (
         <BoardListView

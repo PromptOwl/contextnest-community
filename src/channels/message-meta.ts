@@ -29,6 +29,7 @@ import { extractMentions, resolveMention } from "../shared/mentions.js";
 import { deserializeClient, parseClientMetadata, type ClientMetadata } from "../shared/client-metadata.js";
 import { resolveActorLabel, type ActorLabel } from "./actor-label.js";
 import { HOOTIE_HANDLE, isReservedHandle, SERVER_CLIENT_KEYS } from "../agents/reserved.js";
+import { hootieAnswersInChannels, isHootieAlias } from "../agents/hootie-in-channels.js";
 import { effectiveHootieBrand } from "../hootie/brand.js";
 import { isBroadcastName } from "./broadcast.js";
 import { hiredAgentHandles } from "../agents/principals.js";
@@ -63,11 +64,30 @@ export async function namedActor(
   if ((client as Record<string, unknown> | undefined)?.model_answer === true) {
     const asker = String((client as Record<string, unknown>).for ?? "");
     const askerName = names.get(asker.toLowerCase()) ?? asker;
+    // The nest agent answering an @mention of it (PO-1550 follow-up): the
+    // same answer, under its persona's current name.
+    if ((client as Record<string, unknown>).nest_agent === true) {
+      const agentName = names.get(String(email ?? "").toLowerCase()) ?? "Nest agent";
+      return { actor: { human: askerName, agent: agentName, label: `${agentName}, for ${askerName}` }, name: agentName };
+    }
+    // A nest agent document answering in-house (Agents room, PO-1655): its own
+    // name, never Hootie's. Only the server writes `agent_name` (SERVER_CLIENT_KEYS).
+    const own = (client as Record<string, unknown>).agent_name;
+    const handle = normHandle((client as Record<string, unknown>).agent);
+    if (typeof own === "string" && own && handle && handle !== HOOTIE_HANDLE) {
+      return { actor: { human: askerName, agent: handle, label: `${own}, for ${askerName}` }, name: own };
+    }
     const brand = effectiveHootieBrand().name;
     return {
       actor: { human: askerName, agent: HOOTIE_HANDLE, label: `${brand}, for ${askerName}` },
       name: brand,
     };
+  }
+  // The nest agent (PO-1549): its persona's CURRENT name, always marked as an
+  // agent. Only the server sets `nest_agent` (SERVER_CLIENT_KEYS).
+  if ((client as Record<string, unknown> | undefined)?.nest_agent === true) {
+    const agentName = names.get(String(email ?? "").toLowerCase()) ?? "Nest agent";
+    return { actor: { human: agentName, agent: agentName, label: `${agentName} (agent)` }, name: agentName };
   }
   const actor = await resolveActorLabel({ email, client });
   const name = names.get(String(email ?? "").toLowerCase()) ?? email;
@@ -152,6 +172,14 @@ export interface KnownAgent {
   /** An @mention of it sends a wake-up POST. False: it finds the mention in
    *  its own `context_my_work`. */
   wakeable: boolean;
+  /** The nest agent (cold start, PO-1550): its display name, and the handles
+   *  of names it had before, which still point to it (EX-20). */
+  name?: string;
+  aliases?: string[];
+  nest_agent?: true;
+  /** "nest": answers in-house: Hootie, or a published agent document (Agents
+   *  room, PO-1655; agents/nest-agents.ts). Absent: an outside agent. */
+  kind?: "nest";
 }
 
 /**
@@ -159,7 +187,7 @@ export interface KnownAgent {
  * every declared agent label seen on a message in the nest's channels. Never
  * a target, never a key label.
  */
-export async function knownAgents(nestId: string, only?: Set<string>): Promise<KnownAgent[]> {
+export async function knownAgents(nestId: string, only?: Set<string>, viewer?: { userId: string; email: string }): Promise<KnownAgent[]> {
   const db = getDb();
   const hooks = (await db.all("SELECT handle FROM agent_webhooks WHERE nest_id = ? ORDER BY handle", [nestId])) as Array<{
     handle: string;
@@ -187,8 +215,38 @@ export async function knownAgents(nestId: string, only?: Set<string>): Promise<K
   // A reserved handle is never an agent (C7): Hootie answers through ask-nest.
   for (const h of [...handles]) if (isReservedHandle(h)) handles.delete(h);
   const { agentWakeTarget } = await import("../stream/agent-wake.js");
+  // The nest agent (PO-1550): its current handle, with its old ones as aliases.
+  const { getNestAgent, nestAgentHandles } = await import("./nest-agent.js");
+  const nestAgent = await getNestAgent(nestId).catch(() => null);
+  const own = nestAgent ? nestAgentHandles(nestAgent) : null;
+  if (own) for (const h of [own.handle, ...own.previous]) handles.delete(h);
   const list = [...handles].filter((h) => h && (!only || only.has(h))).slice(0, MAX_KNOWN_AGENTS).sort();
-  return Promise.all(list.map(async (handle) => ({ handle, wakeable: (await agentWakeTarget(nestId, handle)) !== null })));
+  // Nest agents (published agent documents) answer in-house. With a viewer,
+  // only the ones they may open. A handle with a runner (a webhook or a hired
+  // key) stays the runner's; a label seen on a message (a nest agent's own
+  // answers carry its handle) does not make a document an outside agent.
+  const { nestAgentDocs, readableNestAgents } = await import("../agents/nest-agents.js");
+  const everyDoc = await nestAgentDocs(nestId);
+  const allDocs = new Set(everyDoc.map((d) => d.handle));
+  const runners = new Set([...hooks.map((h) => normHandle(h.handle)), ...(await hiredAgentHandles(nestId)).map(normHandle)]);
+  const outside = await Promise.all(
+    list.filter((h) => runners.has(h) || !allDocs.has(h)).map(async (handle) => ({ handle, wakeable: (await agentWakeTarget(nestId, handle)) !== null })),
+  );
+  const docs = viewer ? await readableNestAgents(nestId, viewer.userId, viewer.email, everyDoc) : everyDoc;
+  const taken = new Set([...outside.map((a) => a.handle), ...(own ? [own.handle, ...own.previous] : [])]);
+  const nest = docs
+    .filter((d) => !taken.has(d.handle) && (!only || only.has(d.handle)))
+    .slice(0, MAX_KNOWN_AGENTS)
+    .map((d): KnownAgent => ({ handle: d.handle, wakeable: true, kind: "nest" }));
+  const out: KnownAgent[] = [...outside, ...nest];
+  if (own && nestAgent && (!only || [own.handle, ...own.previous].some((h) => only.has(h)))) {
+    // Woken by a mention where it answers one (PO-1550 follow-up): a question
+    // to it runs the same turn as @hootie, posted as the agent.
+    const { hootieAnswersInChannels } = await import("../agents/hootie-in-channels.js");
+    const wakeable = nestAgent.enabled && hootieAnswersInChannels();
+    out.unshift({ handle: own.handle, wakeable, name: nestAgent.persona.name, aliases: own.previous, nest_agent: true });
+  }
+  return out;
 }
 
 // ─── Mentions in a body ─────────────────────────────────────────────────
@@ -220,7 +278,7 @@ export interface ResolvedMention {
 export async function resolveBodyMentions(
   nestId: string,
   bodies: string[],
-  opts: { broadcast?: boolean } = {},
+  opts: { broadcast?: boolean; viewer?: { userId: string; email: string } } = {},
 ): Promise<ResolvedMention[][]> {
   // Each name costs a lookup; nobody tags this many people in one message.
   const names = bodies.map((b) => extractMentions(b || "").slice(0, MAX_NAMES_PER_BODY));
@@ -244,9 +302,18 @@ export async function resolveBodyMentions(
         row.push({ name, person });
         continue;
       }
+      // `@hootie` / `@nest` where Hootie answers in channels (PO-1650): the
+      // nest's assistant, never "matched nobody". It answers in-house, like a
+      // nest agent (agents/crew.ts, the wake path), under its one handle. Not
+      // a known agent: no one can claim the handle, and the agent lists stay
+      // as they are (C7).
+      if (isHootieAlias(name) && hootieAnswersInChannels()) {
+        row.push({ name, agent: { handle: HOOTIE_HANDLE, wakeable: true, kind: "nest" } });
+        continue;
+      }
       agents ??= new Map(
-        (await knownAgents(nestId, new Set(names.flat().filter((n) => !people.get(n.toLowerCase())).map(normHandle)))).map(
-          (a) => [a.handle, a],
+        (await knownAgents(nestId, new Set(names.flat().filter((n) => !people.get(n.toLowerCase())).map(normHandle)), opts.viewer)).flatMap(
+          (a) => [[a.handle, a] as const, ...(a.aliases ?? []).map((h) => [h, a] as const)],
         ),
       );
       const agent = agents.get(normHandle(name));

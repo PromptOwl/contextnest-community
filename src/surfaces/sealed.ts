@@ -20,6 +20,12 @@ import { logCaught } from "./log.js";
 export interface SealedNest {
   ownerId: string;
   ownerEmail: string;
+  /** A private channel's own nest (PO-1555): sealed against everyone who is
+   *  not a channel member. It has no single owner here (`ownerId` is
+   *  unknown), so the server-admin bypasses that ask "sealed against this
+   *  user?" stay off for everyone; who may read is the core resolver's
+   *  answer (shared/access.ts). */
+  chat?: true;
 }
 
 const UNKNOWN: SealedNest = { ownerId: "\u0000unknown", ownerEmail: "\u0000unknown" };
@@ -44,6 +50,8 @@ export async function boundNest(nestId: string): Promise<boolean> {
 }
 
 export async function sealedNest(nestId: string): Promise<SealedNest | null> {
+  const chat = await chatSealed(nestId);
+  if (chat) return chat;
   try {
     if (sealedTestHooks.fail) throw new Error("injected sealed lookup failure");
     const r = (await getDb().get(
@@ -57,6 +65,20 @@ export async function sealedNest(nestId: string): Promise<SealedNest | null> {
   } catch (err) {
     if (missingSealedTable(err instanceof Error ? err.message : String(err))) return null;
     logCaught("guard", err, { nest: nestId, call: "sealed_nest" }); // failing closed
+    return UNKNOWN;
+  }
+}
+
+/** A channel's own nest (PO-1555) is sealed. Fails CLOSED like the rest: only
+ *  a database without the table means "not a channel nest". */
+async function chatSealed(nestId: string): Promise<SealedNest | null> {
+  try {
+    const r = await getDb().get("SELECT 1 AS x FROM container_nests WHERE nest_id = ? LIMIT 1", [nestId]);
+    return r ? { ...UNKNOWN, chat: true } : null;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/no such table:\s*container_nests\b|relation "container_nests" does not exist/i.test(msg)) return null;
+    logCaught("guard", err, { nest: nestId, call: "chat_sealed" }); // failing closed
     return UNKNOWN;
   }
 }

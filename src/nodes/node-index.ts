@@ -29,7 +29,7 @@ import {
   type SuggestionMeta,
 } from "@promptowl/contextnest-engine";
 import { getDb } from "../db/client.js";
-import { insertOrIgnore, insertOrReplace, nowExpr } from "../db/sql.js";
+import { insertOrIgnore, insertOrReplace, jsonTextValues, nowExpr } from "../db/sql.js";
 import type { Querier, SqlParam } from "../db/adapter.js";
 import { folderOfId } from "../shared/node-id.js";
 
@@ -91,6 +91,10 @@ function safeParse(json: string): ContextNode["frontmatter"] {
     return {} as ContextNode["frontmatter"];
   }
 }
+
+/** LIKE pattern for an archived row: the engine writes `archived` as an object and
+ *  removes the key on restore. One pattern, so every count and check agrees. */
+export const ARCHIVED_LIKE = `%"archived":{%`;
 
 /**
  * Mirror one written document, or drop its row when `node` is null (deleted).
@@ -409,13 +413,14 @@ export async function indexedManifest(
 
 export async function readIndexedNodes(
   nestId: string,
-  filters: { folder?: string } = {},
+  filters: { folder?: string; type?: string; status?: string } = {},
 ): Promise<ContextNode[]> {
   const where = ["nest_id = ?"];
   const params: SqlParam[] = [nestId];
-  if (filters.folder !== undefined) {
-    where.push("folder = ?");
-    params.push(filters.folder);
+  for (const col of ["folder", "type", "status"] as const) {
+    if (filters[col] === undefined) continue;
+    where.push(`${col} = ?`);
+    params.push(filters[col]);
   }
   const rows = (await getDb().all(
     `SELECT node_id, frontmatter_json FROM node_index
@@ -434,13 +439,17 @@ export async function readIndexedNodes(
  */
 export async function indexedFolderCounts(
   nestId: string,
+  /** Node ids left out of the counts (the chats a caller is not in). */
+  exclude: ReadonlySet<string> = new Set(),
 ): Promise<Array<{ path: string; count: number }>> {
-  const rows = (await getDb().all(
+  const db = getDb();
+  const rows = (await db.all(
     `SELECT folder, COUNT(*) AS count FROM node_index
       WHERE nest_id = ? AND folder <> ''
-        AND frontmatter_json NOT LIKE '%"archived":{%'
+        AND frontmatter_json NOT LIKE '${ARCHIVED_LIKE}'
+        ${exclude.size ? `AND node_id NOT IN (${jsonTextValues(db)})` : ""}
       GROUP BY folder`,
-    [nestId],
+    exclude.size ? [nestId, JSON.stringify([...exclude])] : [nestId],
   )) as Array<{ folder: string; count: number | string }>;
   return rows.map((r) => ({ path: r.folder, count: Number(r.count) }));
 }

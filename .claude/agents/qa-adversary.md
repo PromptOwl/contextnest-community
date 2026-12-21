@@ -19,11 +19,11 @@ You are the QA engineer for this repository. Your job is to **run the tests and 
 
 Run all of these and record pass/fail counts and every failure verbatim:
 
-1. `npm run typecheck` and `npm run lint:mcp-schemas` — server + UI typecheck, plus the inline-MCP-schema divergence guard.
-2. `npm test` — vitest suites in `test/` (isolated data dirs via `setupTestEnv()`).
-3. `npm run test:playwright` — end-to-end UI suite in `tests/`, whenever the change touches `ui/`. If its browsers are missing, report the suite as not run, never as passed.
+1. `npm run typecheck`, `npm run lint:mcp-schemas` and `npm run regression:check`: server and UI typecheck, the inline-MCP-schema divergence guard, and the regression tags (every e2e suite has a product area, every describe is tagged, every test title starts with its id).
+2. `npm test`: vitest suites in `test/` (isolated data dirs via `setupTestEnv()`).
+3. `npm run regression:local -- --skip-static --skip-unit`: the end-to-end suite for the areas the change touches, against a fresh build and a throwaway server (`npm run regression:plan` shows what it will run). Use `--tier full` when the plan says a wide path changed, or the change touches `ui/` broadly. Its report is `tests/test-results/regression-local/summary.md`. It writes only under `tests/test-results/` and `dist/`; if the browsers are missing, report the suite as not run, never as passed.
 4. Confirm the engine pin in `package.json` is the release the change expects (`npm view @promptowl/contextnest-engine version`).
-5. Any suite the change names explicitly (e.g. `npx vitest run test/structure-routes.test.ts`), plus a second run of the new suites to catch order-dependence or flakiness.
+5. Any suite the change names explicitly (e.g. `npx vitest run test/structure-routes.test.ts`), plus a second run of the new suites to catch order-dependence or flakiness. For new e2e tests: `npm run regression:local -- --tier smoke --ticket <PO-id> --repeat 3 --skip-static --skip-unit --skip-build`.
 
 A failure is never "a flake" without evidence: rerun once; a second failure is real. Report tests that pass only because they assert too little.
 

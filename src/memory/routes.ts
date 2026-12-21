@@ -31,6 +31,8 @@ import { correctNode } from "./correct.js";
 import { listDecisions } from "./decisions.js";
 import { channelKnowledge } from "./knowledge.js";
 import { getChannelWatch, runChannelWatchAs, setChannelWatch } from "./watcher.js";
+import { getNestAgentName, renameNestAgent } from "../channels/nest-agent-name.js";
+import { getApproveAlways, listApproveAlways, setApproveAlways } from "../channels/approve-always.js";
 
 export const memoryThreadRoutes = new Hono<AuthEnv>();
 export const memoryChannelRoutes = new Hono<AuthEnv>();
@@ -95,3 +97,32 @@ memoryChannelRoutes.put("/:name/watch", async (c) => {
 });
 
 memoryChannelRoutes.post("/:name/watch/run", async (c) => c.json(await runChannelWatchAs(await caller(c), channelParam(c))));
+
+// Cold start story 2 (PO-1550): the nest agent's name. Read: any person added
+// to the nest. Rename: owner or admin, never an agent (checked in the service).
+//   GET /nests/:nestId/nest-agent            → { nest_agent }
+//   PUT /nests/:nestId/nest-agent { name }   → { nest_agent }
+export const nestAgentRoutes = new Hono<AuthEnv>();
+nestAgentRoutes.get("/", async (c) => c.json(await getNestAgentName(await caller(c))));
+nestAgentRoutes.put("/", async (c) => {
+  const b = await jsonObject(c);
+  return c.json(await renameNestAgent(await caller(c), b.name));
+});
+
+// Cold start story 4 (PO-1552): Approve always, on a short leash.
+// Read: any member of the channel. On: a person who may approve, signed in to
+// the app (a session, never an API key or an agent, EX-13). Off: the holder,
+// an owner or admin, or any key or agent. Every rule is in the service.
+//   GET /nests/:nestId/channels/:name/approve-always              → { approve_always }
+//   PUT /nests/:nestId/channels/:name/approve-always { enabled }  → { approve_always }
+//   GET /nests/:nestId/approve-always                             → every one (owner/admin) or your own (EX-14)
+const signedIn = (c: any) => c.get("apiKeyId") === null && c.get("principalKind") === "human";
+memoryChannelRoutes.get("/:name/approve-always", async (c) =>
+  c.json(await getApproveAlways({ ...(await caller(c)), signedIn: signedIn(c) }, channelParam(c))),
+);
+memoryChannelRoutes.put("/:name/approve-always", async (c) => {
+  const b = await jsonObject(c);
+  return c.json(await setApproveAlways({ ...(await caller(c)), signedIn: signedIn(c) }, channelParam(c), b.enabled));
+});
+export const approveAlwaysRoutes = new Hono<AuthEnv>();
+approveAlwaysRoutes.get("/", async (c) => c.json(await listApproveAlways(await caller(c))));

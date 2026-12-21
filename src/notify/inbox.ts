@@ -7,9 +7,12 @@
 import { v4 as uuid } from "uuid";
 import { getDb } from "../db/client.js";
 import { recordOutbound, senderFor, type OutboundContext } from "./outbound-log.js";
+import { announceWorkTo } from "../me/work-events.js";
 
 export interface InboxRow {
-  nestId: string;
+  /** The nest the row is about; null for an account-level notice, which is
+   *  about the person and no nest (W-1: "You no longer have access to …"). */
+  nestId: string | null;
   userEmail: string;
   kind: string;
   subjectId: string;
@@ -35,19 +38,26 @@ export async function insertNotification(
   if (row.nestId) {
     const { sealedNest } = await import("../surfaces/sealed.js");
     const sealed = await sealedNest(row.nestId);
-    if (sealed && sealed.ownerEmail.toLowerCase() !== email) return;
+    if (sealed?.chat) {
+      // A channel's own nest (PO-1555): only someone who can read it now.
+      const { resolveNestAccess } = await import("../shared/access.js");
+      const u = (await getDb().get("SELECT id FROM users WHERE LOWER(email) = ?", [email])) as { id: string } | undefined;
+      if (!u || (await resolveNestAccess(row.nestId, u.id)).permission === "none") return;
+    } else if (sealed && sealed.ownerEmail.toLowerCase() !== email) return;
   }
   await getDb().run(
     `INSERT INTO notifications (id, nest_id, user_email, kind, subject_id, message, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?)`,
     [uuid(), row.nestId, email, row.kind, row.subjectId, row.message, row.createdAt ?? new Date().toISOString()],
   );
+  // The person's open streams re-read My Work now (PO-1681).
+  void announceWorkTo(email, "work");
   const { from, ...rest } = ctx;
   await recordOutbound({
     channel: "inbox",
     ...senderFor(from),
     ...rest,
-    nestId: rest.nestId ?? row.nestId,
+    nestId: rest.nestId ?? row.nestId ?? undefined,
     recipients: [email],
     subject: row.kind,
     body: row.message,

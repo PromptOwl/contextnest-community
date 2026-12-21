@@ -31,7 +31,7 @@ function personalVerdict(owner: PersonalNestOwner, userEmail: string): Permissio
     : { allowed: false, reason: personalNestRefusal(owner), role: "viewer" };
 }
 import { config, isEmailish } from "../config.js";
-import { assertCanGrant, stewardClass } from "../auth/seats.js";
+import { assertCanGrant, stewardClass, type BillingClass, type GrantChange } from "../auth/seats.js";
 import { resolveNodeGrant } from "./grants-service.js";
 import {
   type EffectiveRole,
@@ -172,7 +172,9 @@ export async function updateSteward(id: string, update: StewardUpdate): Promise<
     const u = (await db.get("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", [
       current.user_email,
     ])) as { id: string } | undefined;
-    await assertCanGrant([{ userId: u?.id, next: stewardClass(role), email: current.user_email }]);
+    await assertCanGrant([
+      { userId: u?.id, next: stewardClass(role), email: current.user_email, from: stewardClass(current.role) },
+    ]);
   }
 
   await db.run(
@@ -264,7 +266,7 @@ async function enrichWithTitles(
   const titleByNodeId = await buildTitleMap(nestId);
   for (const s of stewards) {
     if (s.scope === "document" && s.nodePattern) {
-      s.nodeTitle = titleByNodeId.get(s.nodePattern);
+      s.nodeTitle = titleByNodeId.get(s.nodePattern) || undefined;
     }
   }
   return stewards;
@@ -297,6 +299,9 @@ export async function createStewardRecord(params: {
   if (params.users.length === 0) {
     throw new Error("At least one user is required");
   }
+  // A channel's own nest (PO-1555): its readers are the channel's members, so
+  // no steward row either (review R4).
+  await (await import("../chat/chat-nests.js")).assertMembershipFollowsChannel(params.nestId);
 
   // Pick the right target column for the scope.
   let nodePattern: string | undefined;
@@ -335,7 +340,7 @@ export async function createStewardRecord(params: {
     // Owner check first: an owner adding themselves gets the owner message.
     if (ownerEmail && email === ownerEmail) {
       throw new ValidationError(
-        "The nest owner already holds full stewardship and approval authority over all documents. Steward roles are for delegating authority to other team members.",
+        "The nest owner already holds full stewardship and review authority over all documents. Steward roles are for delegating authority to other team members.",
       );
     }
     if (email === actor) {
@@ -372,7 +377,7 @@ export async function createStewardRecord(params: {
     }
 
     const userRow = await db.get(
-      "SELECT id FROM users WHERE email = ?",
+      "SELECT id FROM users WHERE LOWER(email) = LOWER(?)",
       [email],
     ) as { id: string } | undefined;
     await assertCanGrant([{ userId: userRow?.id, next: stewardClass(user.role ?? "reviewer"), email }]);
@@ -748,12 +753,14 @@ export async function resolveNestWideRoles(
 export async function stewardCoverageForUser(
   nestId: string,
   userEmail: string,
+  /** po-1568: only rows with one of these roles (editor/reviewer coverage). */
+  opts: { roles?: string[] } = {},
 ): Promise<{ nestWide: boolean; nodeIds: Set<string> }> {
   const db = getDb();
   const rows = (await db.all(
     `SELECT scope, node_pattern, tag_name FROM stewards
-       WHERE nest_id = ? AND is_active = 1 AND LOWER(user_email) = LOWER(?)`,
-    [nestId, userEmail],
+       WHERE nest_id = ? AND is_active = 1 AND LOWER(user_email) = LOWER(?)${opts.roles?.length ? ` AND role IN (${opts.roles.map(() => "?").join(", ")})` : ""}`,
+    [nestId, userEmail, ...(opts.roles ?? [])],
   )) as { scope: string; node_pattern: string | null; tag_name: string | null }[];
 
   const nodeIds = new Set<string>();
@@ -918,7 +925,7 @@ export async function canUserEdit(
   if (userId && (await resolveNodeGrant(nestId, userId, nodeId)) === "write") {
     return { allowed: true, reason: "write share on this document", role: "editor" };
   }
-  return { allowed: false, reason: "no editor role on this node", role: null };
+  return { allowed: false, reason: "You can't edit this document.", role: null };
 }
 
 async function getCurrentVersionAuthor(
@@ -941,7 +948,7 @@ async function getCurrentVersionAuthor(
  * asking for approval, so SoD should block them — not whoever happened
  * to write an earlier edit. Returns null when no pending review exists.
  */
-async function getPendingReviewRequester(
+export async function getPendingReviewRequester(
   nestId: string,
   nodeId: string,
 ): Promise<string | null> {
@@ -960,7 +967,7 @@ async function getPendingReviewRequester(
  *  is a person's, so an agent can never approve its own card. */
 const AGENT_DECIDES_NOTHING: PermissionResult = {
   allowed: false,
-  reason: "An agent can't approve or reject a review. A person decides.",
+  reason: "An agent can't publish, send back or reject a review. A person decides.",
   role: "viewer",
 };
 
@@ -1150,7 +1157,7 @@ function decideApproval(
       return {
         allowed: false,
         reason:
-          "You submitted this version for review, so you can't approve it yourself. Ask another reviewer to approve it (separation of duties).",
+          "You submitted this version for review, so you can't publish it yourself. Ask another reviewer to publish it (separation of duties).",
         role: roles.includes("admin") ? "admin" : "reviewer",
       };
     }
@@ -1161,22 +1168,39 @@ function decideApproval(
     };
   }
 
-  // Path 2 — ownership/super-admin without a steward role. Approval is gated by
-  // the nest's allow_self_approve flag: off -> approvals go to assigned
-  // reviewers; on -> the owner may approve anything, including own submissions.
-  if (isOwner || isSuper) {
-    if (allowSelf) {
+  // Path 2 — the nest owner without a steward role. The owner holds approval
+  // authority over other people's work whatever the flag says (PO-1630: the
+  // owner is the implicit steward of a nest with no delegated reviewers, and
+  // Assign Steward refuses to make them one). allow_self_approve governs only
+  // their OWN submission: off -> separation of duties, on -> they may approve
+  // it too (seeding).
+  if (isOwner) {
+    if (isOwnSubmission && !allowSelf) {
       return {
-        allowed: true,
-        reason: isOwner ? "nest owner (self-approve enabled)" : "super admin",
-        role: isOwner ? "owner" : "super_admin",
+        allowed: false,
+        reason:
+          "You submitted this version for review, so you can't publish it yourself while auto-publish is off. Ask a reviewer or admin to publish it, or turn on “Auto-publish owner & admin edits” in nest settings (e.g. while seeding).",
+        role: "owner",
       };
+    }
+    return {
+      allowed: true,
+      reason: isOwnSubmission ? "nest owner (self-approve enabled)" : "nest owner",
+      role: "owner",
+    };
+  }
+
+  // Path 2b — a server super-admin who is neither owner nor steward: unchanged
+  // by PO-1630. Approval follows the nest's allow_self_approve flag.
+  if (isSuper) {
+    if (allowSelf) {
+      return { allowed: true, reason: "super admin", role: "super_admin" };
     }
     return {
       allowed: false,
       reason:
-        "Approvals go to assigned reviewers while self-approve is off. Enable self-approve in nest settings to approve directly (e.g. while seeding), or add a reviewer steward.",
-      role: isOwner ? "owner" : "super_admin",
+        "Reviews go to assigned reviewers while auto-publish is off. Turn on “Auto-publish owner & admin edits” in nest settings to publish directly (e.g. while seeding), or add a reviewer steward.",
+      role: "super_admin",
     };
   }
 
@@ -1185,8 +1209,10 @@ function decideApproval(
   return {
     allowed: false,
     reason: held
-      ? `You're a "${held}" on this document — only reviewers (or admins) can approve. Ask the nest owner to grant you the reviewer steward role.`
-      : "You're not a steward on this document, so you can't approve it. Ask the nest owner to add you as a reviewer.",
+      // Answers publish, send back and reject alike, so it names the decision
+      // rather than one verb (#768 W3-15: a refused reject said "approve").
+      ? `You're a "${held}" on this document — only reviewers (or admins) can publish, send back or reject it. Ask the nest owner to grant you the reviewer steward role.`
+      : "You're not a steward on this document, so you can't publish, send back or reject it. Ask the nest owner to add you as a reviewer.",
     role: held,
   };
 }
@@ -1222,6 +1248,28 @@ export async function syncFromConfig(
   const db = getDb();
   let count = 0;
 
+  // Seat check before anything changes (po-1807): a refused sync leaves the roster as it was.
+  // `from` is the person's current steward level here, so re-syncing the same file raises nothing.
+  const current = (await db.all(
+    "SELECT LOWER(user_email) AS email, role FROM stewards WHERE nest_id = ? AND is_active = 1",
+    [nestId],
+  )) as Array<{ email: string; role: string }>;
+  const held = new Map<string, BillingClass>();
+  for (const r of current) if (stewardClass(r.role) === "user") held.set(r.email, "user");
+  const all = [
+    ...(config.nest ?? []),
+    ...Object.values(config.tags ?? {}).flat(),
+    ...Object.values(config.documents ?? {}).flat(),
+  ];
+  const changes: GrantChange[] = [];
+  for (const entry of all) {
+    const email = entry.email.toLowerCase();
+    const u = (await db.get("SELECT id FROM users WHERE LOWER(email) = ?", [email])) as { id: string } | undefined;
+    const raw = (entry.role || "reviewer") as string;
+    changes.push({ userId: u?.id, email, next: stewardClass(raw === "admin" ? "reviewer" : raw), from: held.get(email) ?? "viewer" });
+  }
+  await assertCanGrant(changes);
+
   // Deactivate existing stewards for this nest (will re-create from config)
   await db.run(
     "UPDATE stewards SET is_active = 0 WHERE nest_id = ?",
@@ -1242,7 +1290,7 @@ export async function syncFromConfig(
     for (const entry of entries) {
       // Look up user by email
       const user = await db.get(
-        "SELECT id FROM users WHERE email = ?",
+        "SELECT id FROM users WHERE LOWER(email) = LOWER(?)",
         [entry.email],
       ) as { id: string } | undefined;
 

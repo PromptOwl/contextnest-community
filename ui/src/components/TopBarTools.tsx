@@ -3,18 +3,20 @@
  * nest. They sit beside My Work and My Drafts and are on every screen, so the
  * top bar never changes shape from one page to the next.
  *
- * Inside a nest, Views lists that nest's views and the two review surfaces
- * (Review queue, External edits). On the dashboard there is no nest yet, so
+ * Inside a nest, Views lists that nest's views: first its three (Chat,
+ * Documents, Stream with what waits on your decision, as the header switch
+ * names them), then Board, Graph and the rest. On the dashboard there is no nest yet, so
  * the same menu stays live and starts with a nest picker instead of going dead.
  * Connect is one quiet labelled item here and nowhere else. An open document's
  * edit actions (Publish, Save draft, Submit) follow New document.
  *
  * Gated exactly like the sidebar rows it replaced (see nestSidebarViews).
  */
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronDown, FileDiff, Home, LayoutGrid, Plug, Plus } from "lucide-react";
+import { AlignLeft, ChevronDown, FileText, Home, LayoutGrid, MessageCircle, Plug, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -30,6 +32,12 @@ import { useAuth } from "../auth/AuthContext";
 import { nestSidebarViews, type NestSidebarView } from "../lib/doc-page";
 
 const MAX_PICKER = 12;
+
+/** The dashboard picker's nests: those whose name holds the query, at most MAX_PICKER (po-1570). */
+export function pickNests<N extends { name?: unknown; id?: unknown }>(nests: N[], query: string): N[] {
+  const q = query.trim().toLowerCase();
+  return (q ? nests.filter((n) => String(n.name ?? n.id).toLowerCase().includes(q)) : nests).slice(0, MAX_PICKER);
+}
 
 export function TopBarTools({
   nestId,
@@ -72,11 +80,6 @@ export function TopBarTools({
       isArchived: isNestArchived(m.nest),
     });
   }, [nestId, meta.data, isOwner, isAdmin]);
-  const queue = useQuery({
-    ...reads.reviewQueue(nestId ?? ""),
-    enabled: !!nestId && !!caps && !caps.isReadOnly && !caps.isReaderView,
-  });
-  const pending = queue.data?.total ?? queue.data?.requests?.length ?? 0;
   const viewNodes = useQuery({
     ...reads.viewNodes(nestId ?? ""),
     enabled: !!nestId && !!caps && !caps.isReaderView && typeViewEnabled,
@@ -93,6 +96,7 @@ export function TopBarTools({
   // public reader gets no entry (GET /nests/:id `member`).
   const isMember = (meta.data as any)?.member === true;
   const chatOn = meta.data?.chat;
+  const grantOnly = (meta.data as any)?.grant_only === true;
   const views = useMemo(
     () =>
       caps
@@ -102,30 +106,41 @@ export function TopBarTools({
           isMember,
           chatOn,
           stewardshipEnabled,
-          hasPending: pending > 0,
+          grantOnly,
         })
         : [],
-    [caps, workflowPlaneEnabled, agentStreamEnabled, isMember, chatOn, stewardshipEnabled, pending],
+    [caps, workflowPlaneEnabled, agentStreamEnabled, isMember, chatOn, stewardshipEnabled, grantOnly],
   );
+  // The nest's three views come first, in the header switch's order and with
+  // its Stream count, so the menu and the switch name the same places.
+  const hasStream = views.some((v) => v.id === "stream");
+  const decisions = useQuery({ ...reads.nestDecisionCount(nestId ?? ""), enabled: !!nestId && hasStream });
+  const streamCount = decisions.data?.needs_decision ?? 0;
   // Dashboard: the nests to pick from.
   const nestList = useQuery({ ...reads.nestList(), enabled: !nestId });
+  const [nestQuery, setNestQuery] = useState("");
 
   if (nestId && caps?.isReaderView) return null;
 
-  const review = views.find((v) => v.id === "review");
+  const THREE: Record<string, { label: string; icon: typeof Home }> = {
+    channels: { label: "Chat", icon: MessageCircle },
+    documents: { label: "Documents", icon: FileText },
+    stream: { label: "Stream", icon: AlignLeft },
+  };
+  const three = ["channels", "documents", "stream"]
+    .map((id) => views.find((v) => v.id === id))
+    .filter((v): v is NestSidebarView => !!v);
   const grouped = views.filter((v) => v.group === "views" && v.id !== "channels");
   const viewActive =
     grouped.some((v) => v.id === activeView) ||
-    activeView === "external-edits" ||
     userViews.some((v) => v.id === currentNodeId);
   const activeLabel =
-    grouped.find((v) => v.id === activeView)?.label ??
-    (activeView === "external-edits" ? "External edits" : undefined);
-  const picker = (nestList.data?.nests ?? []).slice(0, MAX_PICKER);
+    grouped.find((v) => v.id === activeView)?.label;
+  const picker = pickNests(nestList.data?.nests ?? [], nestQuery);
 
   return (
     <div className="flex shrink-0 items-center gap-0.5" data-testid="top-bar-tools">
-      <DropdownMenu modal={false}>
+      <DropdownMenu modal={false} onOpenChange={(open) => !open && setNestQuery("")}>
         <DropdownMenuTrigger asChild>
           <Button
             variant="ghost"
@@ -148,8 +163,21 @@ export function TopBarTools({
               <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
                 Pick a nest to see its views
               </DropdownMenuLabel>
+              <div className="px-2 pb-1.5">
+                <Input
+                  value={nestQuery}
+                  onChange={(e) => setNestQuery(e.target.value)}
+                  // The menu's typeahead would take the keys: typing stays in the box.
+                  onKeyDown={(e) => e.stopPropagation()}
+                  placeholder="Search nests"
+                  aria-label="Search nests"
+                  className="h-8"
+                  autoFocus
+                  data-testid="top-bar-nest-search"
+                />
+              </div>
               {picker.length === 0 && (
-                <DropdownMenuItem disabled>No nests yet</DropdownMenuItem>
+                <DropdownMenuItem disabled>{nestQuery.trim() ? "No nests match" : "No nests yet"}</DropdownMenuItem>
               )}
               {picker.map((n: any) => (
                 <DropdownMenuItem
@@ -168,19 +196,29 @@ export function TopBarTools({
           )}
           {nestId && (
             <>
-              {views
-                .filter((v) => v.id === "documents")
-                .map((v) => (
+              {three.map((v) => {
+                const { label, icon: Icon } = THREE[v.id];
+                return (
                   <DropdownMenuItem
                     key={v.id}
                     onSelect={() => onOpen(v)}
-                    className="cursor-pointer"
+                    className={cn("cursor-pointer", v.id === activeView && "bg-muted font-medium")}
                     data-testid={`top-bar-view-${v.id}`}
                   >
-                    <Home className="mr-2 h-3.5 w-3.5" />
-                    Documents
+                    <Icon className="mr-2 h-3.5 w-3.5" />
+                    {label}
+                    {v.id === "stream" && streamCount > 0 && (
+                      <span
+                        className="ml-auto inline-flex h-5 min-w-5 items-center justify-center rounded-md bg-orange-100 px-1.5 text-xs font-semibold text-orange-700"
+                        aria-label={`${streamCount} waiting on your decision`}
+                      >
+                        {streamCount}
+                      </span>
+                    )}
                   </DropdownMenuItem>
-                ))}
+                );
+              })}
+              {grouped.length > 0 && <DropdownMenuSeparator />}
               {grouped.map((v) => {
                 const Icon = v.icon ?? LayoutGrid;
                 return (
@@ -207,19 +245,6 @@ export function TopBarTools({
                   {v.title}
                 </DropdownMenuItem>
               ))}
-              {review && (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    onSelect={() => onOpen({ ...review, id: "external-edits" as any, label: "External edits", tab: "external-edits" as any })}
-                    className={cn("cursor-pointer", activeView === "external-edits" && "bg-muted font-medium")}
-                    data-testid="top-bar-view-external-edits"
-                  >
-                    <FileDiff className="mr-2 h-3.5 w-3.5" />
-                    External edits
-                  </DropdownMenuItem>
-                </>
-              )}
             </>
           )}
         </DropdownMenuContent>

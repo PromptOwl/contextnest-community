@@ -51,8 +51,8 @@ class StewardsPage {
     this.ownerNote = page.getByText(/already holds full\s+stewardship authority/);
 
     // ── Billing confirmation (a free account moved to a paid role) ─────────
-    this.billingDialog = page.getByRole('alertdialog').filter({ hasText: 'This raises what someone is billed' });
-    this.billingConfirm = this.billingDialog.getByRole('button', { name: 'Confirm and save', exact: true });
+    this.billingDialog = page.getByRole('alertdialog').filter({ hasText: 'This gives someone a billed role' });
+    this.billingConfirm = this.billingDialog.getByRole('button', { name: 'Confirm', exact: true });
     this.billingCancel = this.billingDialog.getByRole('button', { name: 'Cancel', exact: true });
 
     // ── Remove confirmation ────────────────────────────────────────────────
@@ -67,14 +67,15 @@ class StewardsPage {
     this.documentMenu = page.getByTestId('document-editor-more');
     this.editButton = page.getByTestId('document-editor-start-edit');
     this.editableBody = page.locator('[contenteditable="true"]');
-    this.approveButton = this.main.getByRole('button', { name: 'Approve', exact: true });
-    this.rejectButton = this.main.getByRole('button', { name: 'Reject', exact: true });
+    // The document page's decision bar says Publish / Request changes (#768 W-2).
+    this.approveButton = this.main.getByTestId('review-actions-publish');
+    this.rejectButton = this.main.getByTestId('review-actions-request-changes');
     this.saveDraftButton = page.getByRole('button', { name: 'Save draft', exact: true });
-    this.approveDialog = page.getByRole('dialog').filter({ hasText: 'Approve Document' });
-    this.rejectDialog = page.getByRole('dialog').filter({ hasText: 'Reject Document' });
-    this.cantApproveOwn = page.getByText(/can't approve your own changes/);
+    this.approveDialog = page.getByRole('dialog').filter({ hasText: 'Publish document' });
+    this.rejectDialog = page.getByRole('dialog').filter({ hasText: 'Request changes' });
+    this.cantApproveOwn = page.getByText(/can't publish your own changes/);
     this.publishedBadge = page.getByText('Published', { exact: true }).first();
-    this.rejectedBadge = page.getByText('Rejected', { exact: true }).first();
+    this.rejectedBadge = page.getByText(/^(Sent back|Rejected)$/).first();
 
     // Sonner toasts (mounted at the app root in ui/src/main.tsx)
     this.toasts = page.locator('[data-sonner-toast]');
@@ -101,7 +102,13 @@ class StewardsPage {
       )
       .catch(() => null);
     await this.page.goto(`/nest/${nestId}${query}`);
-    await this.tabs.first().waitFor({ state: 'visible' });
+    // The nest page has drawn: its view switch, or Setup (an old ?tab= link
+    // opens Setup since One nest shape, PO-1635, and Setup hides the header).
+    await this.page
+      .locator('[data-testid="nest-view-switch"], [data-testid="nest-setup-page"]')
+      .filter({ visible: true })
+      .first()
+      .waitFor({ state: 'visible' });
     await settings;
     await this.page.waitForTimeout(500);
   }
@@ -125,11 +132,13 @@ class StewardsPage {
     await this.ownerRow.or(this.emptyRoster).first().waitFor({ state: 'visible' });
   }
 
-  /** Open one document and wait for it to load. */
+  /** Open one document and wait for it to load, or for its "not found" page:
+   *  a steward scoped to another document can't read this one, and an
+   *  unreadable document answers like a missing one (PO-1722). */
   async gotoDocument(nestId, nodeId) {
     this._log(`Opening ${nodeId}`);
     await this.page.goto(`/nest/${nestId}?doc=${encodeURIComponent(nodeId)}`);
-    await this.documentMenu.waitFor({ state: 'visible' });
+    await this.documentMenu.or(this.page.getByTestId('document-not-found')).first().waitFor({ state: 'visible' });
     await this.page.getByText('Loading document...').waitFor({ state: 'hidden' }).catch(() => {});
   }
 
@@ -173,7 +182,7 @@ class StewardsPage {
 
   /** The Role dropdown of a dialog. */
   roleSelect(dialog = this.assignDialog) {
-    return dialog.getByRole('combobox').filter({ hasText: /can approve|can edit|read-only/ });
+    return dialog.getByRole('combobox').filter({ hasText: /can publish|can edit|read-only/ });
   }
 
   /** The error shown at the top of a dialog. */

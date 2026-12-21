@@ -1,30 +1,34 @@
 /**
  * The team chat harness (PO-1200): the nest's channels beside the open
- * conversation, with the thread beside that. `useChannels` owns the data and
- * the refresh, the URL (through `location`) owns which channel and thread
- * are open, `paneLayout` says where each pane goes at this width, and each
- * part of the screen is its own component in this folder.
+ * conversation, each post's thread under it (PO-1790). `useChannels` owns the
+ * data and the refresh, the URL (through `location`) owns which channel is
+ * open and which thread shows in full, `paneLayout` says where the channel
+ * list goes at this width, and each part of the screen is its own component
+ * in this folder.
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Hash, PanelLeft } from "lucide-react";
+import { Bot, Hash, PanelLeft } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useAuth } from "../../auth/AuthContext";
-import type { ChannelPost, ChannelSummary, MentionItem, MessageSearchHit, PinnedMessage, SavedItem } from "../../lib/api";
-import { messageFeatures } from "../../lib/chat-harness";
+import { retryChannelOpener, decideChannelCard, type ChannelPost, type ChannelSummary, type MentionItem, type MessageSearchHit, type PinnedMessage, type SavedItem } from "../../lib/api";
+import { AddAgentDialog } from "../AddAgentDialog";
+import * as api from "../../lib/api";
+import { createChannelWithMembers, messageFeatures } from "../../lib/chat-harness";
 import { keyOfConversationId } from "../../lib/chat-live";
 import { channelThreadLink, readChannelDeepLink } from "../../lib/channel-deep-link";
-import { initialChannel } from "../../lib/channels";
+import { channelLabel, initialChannel } from "../../lib/channels";
 import { paneLayout } from "../../lib/chat-layout";
-import { mentionsForNest, threadNodes, unreadElsewhere } from "../../lib/chat-sidebar";
+import { mentionsForNest, unreadElsewhere } from "../../lib/chat-sidebar";
 import { copyTextWithToast } from "../../lib/clipboard";
 import { keys, reads } from "../../lib/queries";
 import { ReasonDialog } from "../governance";
 import { ChannelNavProvider } from "./channel-nav";
 import { ChannelMenu, MembersButton } from "./ChannelMenu";
 import { ChatIntro } from "./ChatIntro";
+import { DmNestBar } from "./DmNestBar";
 import { MembersPanel } from "./MembersPanel";
 import { NewConversationDialog } from "./NewConversationDialog";
 import { ChatSheet, SheetClose } from "./ChatSheet";
@@ -36,9 +40,10 @@ import { noticeMentions, useMessageExtras } from "./MessageExtras";
 import { PinsButton } from "./PinsPanel";
 import { SavedPane } from "./SavedPane";
 import { SearchPane } from "./SearchPane";
-import { ConversationSkeleton, EmptyState, ErrorState, SidebarSkeleton } from "./States";
-import { ContextRail, ThreadPane } from "./ThreadPane";
+import { ConversationSkeleton, ErrorState, SidebarSkeleton } from "./States";
+import { EmptyState } from "../EmptyState";
 import { useChannels } from "./useChannels";
+import { useChannelAgent } from "./NestAgent";
 
 export interface ChannelLocation {
   channel: string | null;
@@ -49,10 +54,12 @@ interface Props {
   nestId: string;
   nestName: string;
   onBack: () => void;
-  /** The selected channel and open thread, from the URL. */
+  /** The selected channel and the thread shown in full, from the URL. */
   channel: string | null;
   thread: string | null;
-  /** Select a channel and/or open a thread; `replace` adds no Back stop. */
+  /** The message a link named inside that thread (a mention, a notification). */
+  message?: string | null;
+  /** Select a channel and/or expand a thread; `replace` adds no Back stop. */
   onLocation: (loc: ChannelLocation, opts?: { replace?: boolean }) => void;
   onOpenNode: (nodeId: string) => void;
   /** A document mention in the sidebar opens the document's thread. */
@@ -60,13 +67,16 @@ interface Props {
   /** Chat across every nest (One chat 2): the caller draws the list, and gets
    *  the per-nest actions that list needs. */
   sidebar?: (tools: { newChannel: (() => void) | null; newMessage: (() => void) | null }) => ReactNode;
+  /** Where the caller wants that list: Home keeps it behind its button up to
+   *  a wider screen than a nest's chat does. Default: by the window's width. */
+  sidebarAs?: "inline" | "sheet";
 }
 
 const fail = (fallback: string) => (e: unknown) => {
   toast.error((e as Error | undefined)?.message || fallback);
 };
 
-function useViewportWidth(): number {
+export function useViewportWidth(): number {
   const [w, setW] = useState(() => (typeof window === "undefined" ? 1440 : window.innerWidth));
   useEffect(() => {
     const on = () => setW(window.innerWidth);
@@ -95,14 +105,14 @@ function usePageTop(): [React.RefObject<HTMLDivElement>, number] {
   return [ref, top];
 }
 
-export function ChatPage({ nestId, nestName, channel: selected, thread: openThread, onLocation, onOpenNode, onOpenDocumentThread, sidebar: ownSidebar }: Props) {
+export function ChatPage({ nestId, nestName, channel: selected, thread: openThread, message: linkedMessage, onLocation, onOpenNode, onOpenDocumentThread, sidebar: ownSidebar, sidebarAs }: Props) {
   const [pageRef, top] = usePageTop();
   const data = useChannels(nestId, selected, openThread);
   const { list, channel, timeline, actions } = data;
-  const { adminStatus } = useAuth();
+  const { adminStatus, agentStreamEnabled } = useAuth();
   const me = adminStatus?.me ?? null;
   const width = useViewportWidth();
-  const layout = paneLayout(width);
+  const layout = { ...paneLayout(width), ...(sidebarAs ? { sidebar: sidebarAs } : {}) };
   const mentionsQuery = useQuery(reads.myMentions());
   const mentions = useMemo(() => mentionsForNest(mentionsQuery.data?.mentions, nestId), [mentionsQuery.data, nestId]);
   // C1: who may delete whose message, and the saved count for the sidebar.
@@ -111,9 +121,16 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
   const roles = meta.data?.roles ?? [];
   // The nest's owner or an admin makes a channel private or public (C2).
   const nestAdmin = permission === "owner" || permission === "admin" || roles.includes("owner") || roles.includes("admin");
+  // PO-1557: the empty @-list offers to add an agent, to whoever may hire
+  // one (writers, agent stream on).
+  const nestWriter = nestAdmin || permission === "write" || roles.includes("editor");
+  const [registering, setRegistering] = useState<string | null>(null);
+  const onRegisterAgent = nestWriter && agentStreamEnabled ? (typed: string) => setRegistering(typed) : undefined;
   const qc = useQueryClient();
+  const qcRef = useRef(qc);
+  qcRef.current = qc;
   const savedQuery = useQuery(reads.mySaved());
-  const extras = useMessageExtras({ channel, actions, permission });
+  const extras = useMessageExtras({ channel, actions, permission, nestId });
   // What stands in the conversation's place: nothing, Saved, or a search.
   const [pane, setPane] = useState<null | { kind: "saved" } | { kind: "search"; q: string }>(null);
 
@@ -122,18 +139,57 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
   go.current = onLocation;
   const openNode = useRef(onOpenNode);
   openNode.current = onOpenNode;
-  const nav = useMemo(() => ({ nestId, openNode: (nodeId: string) => openNode.current(nodeId) }), [nestId]);
+  // Cold start (PO-1549): the first message's questions go into the open
+  // channel's composer, unsent; "Try again" composes it again.
+  const openChannel = useRef<string | null>(null);
+  const nav = useMemo(
+    () => ({
+      nestId,
+      openNode: (nodeId: string) => openNode.current(nodeId),
+      ask: (text: string) => {
+        const name = openChannel.current;
+        if (!name) return;
+        setDrafts((d) => ({ ...d, [name]: text }));
+        requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('[data-testid="chat-page"] main textarea')?.focus());
+      },
+      retryOpener: async (messageId: string) => {
+        const name = openChannel.current;
+        if (!name) return;
+        try {
+          await retryChannelOpener(nestId, name, messageId);
+          await qcRef.current.invalidateQueries({ queryKey: keys.channelTimeline(nestId, name) });
+        } catch (e) {
+          fail("Could not look again")(e);
+        }
+      },
+      decideCard: async (messageId: string, decision: "approve" | "edit" | "dismiss" | "approve_always" | "undo", content?: string, confirm?: boolean) => {
+        const name = openChannel.current;
+        if (!name) return;
+        try {
+          await decideChannelCard(nestId, name, messageId, decision, content, confirm);
+        } finally {
+          await qcRef.current.invalidateQueries({ queryKey: keys.channelTimeline(nestId, name) });
+          // Approve always (PO-1552) shows in the agent's panel too.
+          if (decision === "approve_always") await qcRef.current.invalidateQueries({ queryKey: keys.approveAlways(nestId, name) });
+        }
+      },
+    }),
+    [nestId],
+  );
 
   const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [creating, setCreating] = useState(false);
   const [promoting, setPromoting] = useState<ChannelPost | null>(null);
   const [archiving, setArchiving] = useState<ChannelSummary | null>(null);
   const [sidebarSheet, setSidebarSheet] = useState(false);
   const [startingDm, setStartingDm] = useState(false);
   const [membersOpen, setMembersOpen] = useState(false);
+  const [invitingAgent, setInvitingAgent] = useState(false);
   const [leaving, setLeaving] = useState<ChannelSummary | null>(null);
   const features = messageFeatures(channel);
+  // Cold start story 2 (PO-1550): who is listening, in the header.
+  const agent = useChannelAgent(nestId, channel ?? null, me?.email ?? null);
+  openChannel.current = channel?.name ?? selected;
   const allRows = useMemo(() => [...list.live, ...data.conversations.rows], [list.live, data.conversations.rows]);
 
   // Landing with no channel in the URL: the most recently active one.
@@ -143,36 +199,41 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
     if (first) go.current({ channel: first }, { replace: true });
   }, [selected, list.data]);
 
-  // A thread opened by a click is just opened. One that arrives with the URL
-  // (a My Work mention, a copied link, Back/Forward) is scrolled to and flashed.
+  // A thread expanded by a click is just expanded. One that arrives with the
+  // URL (a My Work mention, a copied link, Back/Forward) is scrolled to and flashed.
   const clicked = useRef<string | null>(null);
   const [arrived, setArrived] = useState<string | null>(null);
   useEffect(() => {
     setArrived(openThread && openThread !== clicked.current ? openThread : null);
   }, [selected, openThread]);
   // A permalink's message (C1): from the address on arrival, from a search
-  // hit or a pin after; scrolled to and flashed in its thread.
-  const [message, setMessage] = useState(() => (typeof window === "undefined" ? null : readChannelDeepLink(window.location.search).message));
+  // hit or a pin after; scrolled to and flashed in its expanded thread.
+  const [message, setMessage] = useState(() => linkedMessage ?? (typeof window === "undefined" ? null : readChannelDeepLink(window.location.search).message));
+  // An in-app jump (My Work, a notification) names it after mount.
+  useEffect(() => {
+    if (linkedMessage) setMessage(linkedMessage);
+  }, [linkedMessage, openThread]);
 
   // The unread count the channel was opened with, for the "New" line.
   const unreadAtOpen = useRef<{ channel: string; unread: number } | null>(null);
   const row = (selected?.startsWith("~") ? data.conversations.rows : (list.data?.channels ?? [])).find((c) => c.name === selected) ?? null;
+  const selectedLabel = channelLabel({ name: selected ?? "", private: row?.private });
   if (selected && row && unreadAtOpen.current?.channel !== selected) unreadAtOpen.current = { channel: selected, unread: row.unread };
+
+  // A caller's own list picks a channel through the caller: close the sheet
+  // that held it once the pick lands.
+  useEffect(() => setSidebarSheet(false), [selected]);
 
   const select = (name: string) => {
     clicked.current = null;
     setSidebarSheet(false);
     go.current({ channel: name });
   };
-  const openThreadOf = (post: ChannelPost) => {
-    clicked.current = post.id;
-    go.current({ channel: selected, thread: post.id });
-  };
-  const closeThread = () => {
-    clicked.current = null;
-    go.current({ channel: selected, thread: null });
-    // Back to the message the thread came from.
-    if (openThread) document.getElementById(`message-${openThread}`)?.focus();
+  // Expanding a thread in place is no place to come Back to.
+  const expand = (post: ChannelPost | null) => {
+    clicked.current = post?.id ?? null;
+    setMessage(null);
+    go.current({ channel: selected, thread: post?.id ?? null }, { replace: true });
   };
 
   // Removed from what is open (left in another tab, or the list changed):
@@ -182,20 +243,6 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
     if (data.live.closedKey === selected) go.current({ channel: list.data ? initialChannel(null, list.data) : null }, { replace: true });
     data.live.clearClosed();
   }, [data.live, selected, list.data]);
-
-  // Escape closes the thread pane (a sheet handles its own).
-  useEffect(() => {
-    if (!openThread || layout.thread !== "beside") return;
-    const on = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
-      const t = e.target as HTMLElement | null;
-      if (t && (t.closest("[role=dialog]") || t.closest("[role=menu]") || t.closest("[role=listbox]"))) return;
-      closeThread();
-    };
-    window.addEventListener("keydown", on);
-    return () => window.removeEventListener("keydown", on);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [openThread, layout.thread, selected]);
 
   const notify = noticeMentions;
   const post = async (body: string) => {
@@ -249,7 +296,7 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
         const next = list.live.find((x) => x.name !== c.name)?.name ?? null;
         go.current({ channel: next });
       }
-      toast.success(c.conversation ? "You left the group" : `You left #${c.name}`);
+      toast.success(c.conversation ? "You left the group" : `You left ${channelLabel(c)}`);
     } catch (e) {
       fail("Could not leave")(e);
     }
@@ -271,7 +318,7 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
     jumpTo(item.channel, item.thread_id, item.message.id);
   };
   const openHit = (hit: MessageSearchHit) => jumpTo(hit.channel, hit.thread_id, hit.message_id);
-  // Escape leaves Saved or a search (the thread pane handles its own).
+  // Escape leaves Saved or a search.
   useEffect(() => {
     if (!pane) return;
     const on = (e: KeyboardEvent) => {
@@ -288,9 +335,11 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
     const convKey = m.kind === "conversation" ? keyOfConversationId(m.node_id) : null;
     if (convKey) {
       clicked.current = null;
+      setMessage(m.comment_id);
       go.current({ channel: convKey, thread: m.thread_id });
     } else if (m.kind === "channel" && m.channel) {
       clicked.current = null;
+      setMessage(m.comment_id);
       go.current({ channel: m.channel, thread: m.thread_id });
     } else if (onOpenDocumentThread) onOpenDocumentThread(m.node_id, m.thread_id);
     else onOpenNode(m.node_id);
@@ -322,56 +371,25 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
   );
 
   const noChannels = !!list.data && list.live.length === 0 && !selected;
-  const openPost = timeline.state?.posts.find((p) => p.id === openThread) ?? data.thread.data?.post ?? null;
-  const threadRail = openThread && channel && layout.rail === "column";
-
-  const threadPane = openThread && channel && (
-    <ThreadPane
-      nestId={nestId}
-      channel={channel}
-      post={openPost}
-      thread={data.thread}
-      canManage={list.canManage}
-      people={data.roster.people}
-      agents={data.roster.agents}
-      draft={replyDrafts[openThread] ?? ""}
-      onDraft={(next) => setReplyDrafts((d) => ({ ...d, [openThread]: next }))}
-      onReply={reply}
-      onSetResolved={(p, to) => void actions.setResolved(p.id, to).catch(fail("Could not update the thread"))}
-      onPromote={setPromoting}
-      onCopyLink={copyLink}
-      onOpenNode={onOpenNode}
-      onClose={closeThread}
-      highlightMessage={message}
-      extraActions={extras.extraActions}
-      renderUnder={extras.renderUnder}
-      rowProps={extras.rowProps}
-      rail={layout.rail}
-      leading={layout.thread === "sheet" ? <SheetClose label="Close thread" /> : undefined}
-      className={layout.thread === "beside" ? "w-[23rem] shrink-0 border-l" : undefined}
-    />
-  );
-
   const conversation = pane?.kind === "saved" ? (
     <SavedPane onOpen={openSaved} onClose={() => setPane(null)} />
   ) : pane?.kind === "search" ? (
-    <SearchPane nestId={nestId} query={pane.q} channel={features.pins ? (channel?.name ?? null) : null} onOpen={openHit} onClose={() => setPane(null)} />
+    <SearchPane nestId={nestId} query={pane.q} channel={features.pins ? channel : null} onOpen={openHit} onClose={() => setPane(null)} />
   ) : noChannels ? (
+    // Rare since every nest starts with #general (PO-1853): all its channels archived.
     <EmptyState
       icon={Hash}
-      title="No channels yet"
-      hint={list.canManage ? "Create the first one to give your team and its agents a place to talk." : "Someone who can edit this nest can create the first channel."}
+      title="Channels are where this nest's people and agents talk."
+      hint="Make one to start a conversation."
+      readerHint="There is no open channel here right now. Someone who can edit this nest can make one."
+      steps={[{ label: "New channel", onClick: () => setCreating(true), need: "write", testId: "chat-first-channel" }]}
+      permission={list.canManage ? "write" : "read"}
       className="h-full"
-    >
-      {list.canManage && (
-        <Button size="sm" onClick={() => setCreating(true)} data-testid="chat-first-channel">
-          New channel
-        </Button>
-      )}
-    </EmptyState>
+      testId="empty-chat"
+    />
   ) : timeline.error ? (
     <ErrorState
-      title={timeline.notFound ? `There is no #${selected} here, or you can't open it` : `Couldn't load #${selected}`}
+      title={timeline.notFound ? `There is no ${selectedLabel} here, or you can't open it` : `Couldn't load ${selectedLabel}`}
       detail={timeline.notFound ? null : timeline.error}
       onRetry={timeline.retry}
       className="m-4"
@@ -394,19 +412,31 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
       canManage={list.canManage}
       people={data.roster.people}
       agents={data.roster.agents}
-      openThread={openThread}
+      expanded={openThread}
+      thread={data.thread}
       highlightThread={arrived}
+      highlightMessage={message}
       draft={drafts[channel.name] ?? ""}
       onDraft={(next) => setDrafts((d) => ({ ...d, [channel.name]: next }))}
       onPost={post}
-      onOpenThread={openThreadOf}
+      onReply={reply}
+      onExpand={expand}
       onSetResolved={(p, to) => void actions.setResolved(p.id, to).catch(fail("Could not update the thread"))}
       onPromote={setPromoting}
-      onCopyLink={(p) => copyLink(p)}
+      onCopyLink={copyLink}
       onLoadMore={() => actions.loadMore().catch(fail("Could not load older posts"))}
       onOpenNode={onOpenNode}
+      onRegisterAgent={onRegisterAgent}
       lag={list.lag}
-      banner={<ChatIntro me={me?.email ?? null} />}
+      banner={
+        <>
+          {channel.conversation?.kind === "dm" && channel.conversation.members.filter((m) => m.kind === "person").length === 2 && (
+            <DmNestBar nestId={nestId} conversationId={channel.conversation.id} />
+          )}
+          <ChatIntro me={me?.email ?? null} />
+          {agent.banner}
+        </>
+      }
       typingLine={data.live.typingLine}
       onType={data.live.onType}
       online={data.live.online}
@@ -415,9 +445,22 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
       rowProps={extras.rowProps}
       trailing={
         <>
-          {features.pins && <PinsButton nestId={nestId} channel={channel.name} onOpen={openPin} />}
+          {agent.line}
+          {features.pins && <PinsButton nestId={nestId} channel={channel} onOpen={openPin} />}
           {channel.conversation?.kind === "group" && <MembersButton count={channel.conversation.members.length} onClick={() => setMembersOpen(true)} />}
-          {!channel.conversation && <MembersButton count={null} onClick={() => setMembersOpen(true)} />}
+          {!channel.conversation && <MembersButton count={null} onClick={() => (setInvitingAgent(false), setMembersOpen(true))} />}
+          {channel.conversation?.kind !== "dm" && channel.can_post && !channel.archived && (
+            <button
+              type="button"
+              onClick={() => (setInvitingAgent(true), setMembersOpen(true))}
+              aria-label="Invite agent"
+              title="Invite agent"
+              data-testid="chat-invite-agent"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              <Bot className="h-4 w-4" aria-hidden />
+            </button>
+          )}
           <ChannelMenu
             nestId={nestId}
             channel={channel}
@@ -467,33 +510,37 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
               <div className="min-h-0 flex-1">{sidebar}</div>
             </ChatSheet>
           )}
-          <main className={cn("min-w-0 flex-1", openThread && layout.thread === "beside" && "min-w-[26rem]")}>{conversation}</main>
-          {layout.thread === "beside" ? (
-            threadPane
-          ) : (
-            <ChatSheet open={!!openThread && !!channel} onOpenChange={(o) => !o && closeThread()} side="right" title="Thread" width="min(100vw, 26rem)" testId="chat-thread-sheet">
-              {threadPane}
-            </ChatSheet>
-          )}
-          {threadRail && (
-            <aside className="w-56 shrink-0 border-l">
-              <ContextRail
-                nodes={threadNodes(data.thread.data?.post ?? openPost, data.thread.data?.replies ?? [], nestId)}
-                canPromote={list.canManage && !channel.archived && !!openPost}
-                onOpenNode={onOpenNode}
-                onPromote={() => openPost && setPromoting(openPost)}
-              />
-            </aside>
-          )}
+          <main className="min-w-0 flex-1">{conversation}</main>
         </div>
       </div>
 
+      <AddAgentDialog
+        open={registering !== null}
+        onOpenChange={(o) => !o && setRegistering(null)}
+        nests={[{ id: nestId, name: nestName }]}
+        defaultNest={nestId}
+        initialName={registering ?? ""}
+      />
       <NewChannelDialog
         open={creating}
         onOpenChange={setCreating}
-        onCreate={async (name, purpose) => {
-          const created = await actions.create(name, purpose);
+        people={data.roster.people}
+        agents={data.roster.agents}
+        me={me?.email ?? null}
+        onCreate={async (input) => {
+          const { channel: created, notAdded } = await createChannelWithMembers(
+            { create: actions.create, invite: (name, member, confirmNest) => api.inviteChannelMember(nestId, name, member, confirmNest) },
+            input,
+          );
           select(created.name);
+          if (notAdded.length) {
+            toast.error(`${channelLabel(created)} was made, but ${notAdded.length === 1 ? "one person was" : `${notAdded.length} people were`} not added`, {
+              // Name, not the raw spec; "; " because the toast drops newlines.
+              description: notAdded
+                .map((n) => `${data.roster.people.find((p) => p.email === n.member)?.name || n.member}: ${n.reason}`)
+                .join("; "),
+            });
+          }
         }}
       />
       <NewConversationDialog
@@ -514,16 +561,26 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
           online={data.live.online}
           people={data.roster.people}
           agents={data.roster.agents}
-          onAdd={async (member) => {
-            await actions.addMember(member);
+          inviteAgent={invitingAgent}
+          permission={permission}
+          onAdd={async (member, confirmNest) => {
+            await actions.addMember(member, confirmNest);
             await qc.invalidateQueries({ queryKey: channel.conversation ? keys.conversations(nestId) : keys.channelList(nestId) });
           }}
+          onRemove={
+            nestAdmin && !channel.conversation
+              ? async (email) => {
+                  await api.removeChannelMember(nestId, channel.name, email);
+                  await qc.invalidateQueries({ queryKey: keys.channelList(nestId) });
+                }
+              : undefined
+          }
         />
       )}
       <ReasonDialog
         open={!!leaving}
         onOpenChange={(open) => !open && setLeaving(null)}
-        title={leaving ? (leaving.conversation ? "Leave this group?" : `Leave #${leaving.name}?`) : ""}
+        title={leaving ? (leaving.conversation ? "Leave this group?" : `Leave ${channelLabel(leaving)}?`) : ""}
         description="It is private: once you leave, you can't read it until someone in it adds you back."
         confirmLabel="Leave"
         onConfirm={async () => {

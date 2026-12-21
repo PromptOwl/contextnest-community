@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { columnKeysOf } from "../src/nests/board-items";
 import {
   folderOf,
+  occupiedFolders,
   folderColumnLabel,
   tagValueInNamespace,
   cardColumnKey,
@@ -282,7 +283,7 @@ describe("status columns", () => {
     ]);
     expect(cols.map((c) => c.label)).toEqual([
       "Draft",
-      "Pending Review",
+      "In review",
       "Approved",
       "Published",
       "Rejected",
@@ -780,5 +781,19 @@ describe("po-1220: Created by columns", () => {
   it("a card cannot move to another creator, and a task cannot be added to one", () => {
     expect(planMove(a, "bob@acme.dev", config, "ada@acme.dev").kind).toBe("unsupported");
     expect(newCardPlacement("ada@acme.dev", config)).toBeNull();
+  });
+});
+
+describe("occupiedFolders (po-1690)", () => {
+  it("counts a folder whose documents a filter hides as occupied", () => {
+    const occ = occupiedFolders([{ id: "nodes/readme" }, { id: "nodes/gtm/deal" }], []);
+    expect(occ.has("")).toBe(true); // (Root)
+    expect(occ.has("gtm")).toBe(true);
+  });
+
+  it("takes census folders with documents, not empty ones", () => {
+    const occ = occupiedFolders([], [{ path: "ops", total: 3 }, { path: "new", total: 0 }]);
+    expect(occ.has("ops")).toBe(true);
+    expect(occ.has("new")).toBe(false);
   });
 });

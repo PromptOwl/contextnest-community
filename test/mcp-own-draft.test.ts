@@ -248,7 +248,8 @@ describe("MCP context_my_drafts: reading back the author's own draft", () => {
     const byTitle = await callTool(app, nestId, writer.apiKey, "context_my_drafts", { title: "Bounced Doc" });
     expect(byTitle.isError).toBeFalsy();
     expect(textOf(byTitle)).toContain("needs another pass");
-    expect(textOf(byTitle)).toContain("rejected");
+    // A send-back leaves the author's draft (#768 W-3).
+    expect(textOf(byTitle)).toMatch(/draft|sent back/i);
 
     // PO-1493 EX-6: the reviewer and the reason show in the version history.
     const history = await callTool(app, nestId, writer.apiKey, "context_versions", { id: "nodes/bounced-doc" });

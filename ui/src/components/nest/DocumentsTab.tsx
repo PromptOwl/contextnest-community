@@ -12,6 +12,7 @@ import * as api from "../../lib/api";
 import { toast } from "sonner";
 import { reads } from "../../lib/queries";
 import { isChannelDoc } from "../../lib/channel-docs";
+import { listPlace, type DocListPlace } from "../../lib/doc-back";
 import { useHidesChannelDocs } from "../../lib/use-hides-channel-docs";
 import { selectionState, toggleMany } from "../../lib/bulk-select";
 import { matchesFilters } from "../../lib/node-filter";
@@ -50,12 +51,14 @@ import {
 } from "../governance";
 import { PublishDialog } from "../PublishDialog";
 import { shareDocumentLink } from "../../lib/share-link";
+import { usePublicLinkConfirm } from "../SharePublicLinkConfirm";
 import { ShareTargetDialog } from "../ShareTargetDialog";
 import { folderGrantTarget } from "../../lib/folder-target";
 import { checkFolderPath } from "../../lib/folder-path";
 import type { NestCaps } from "../../lib/nest-caps";
 import { NodeTypeIcon } from "./NodeTypeIcon";
 import { DocPinControl } from "./DocPins";
+import { pinTileProps } from "../../lib/app-pins";
 import { typePill, byPathSegments, folderOfNode, STATUS_LABELS, DATE_LABELS, TYPE_LABELS } from "./node-display";
 
 import { Badge } from "@/components/ui/badge";
@@ -129,7 +132,8 @@ interface Props {
   reviewableQueue: ReviewRequest[];
   deletionRequests: api.DeletionRequest[];
   stats: { total: number; pending: number; approved: number };
-  onOpenDocument: (nodeId: string, opts?: { folder?: string; thread?: string }) => void;
+  /** `list`: the folder, search and tags on screen, so Back returns there (PO-1696). */
+  onOpenDocument: (nodeId: string, opts?: { folder?: string; thread?: string; list?: DocListPlace }) => void;
   /** Open the review modal (shared with the Review tab). */
   onReview: (node: Node) => void;
   /** Re-read the nest after a write. */
@@ -141,6 +145,7 @@ interface Props {
    *  ⋯ menu (po-1213). */
   viewMode: "list" | "cards";
 }
+
 
 export function DocumentsTab({
   nestId,
@@ -176,7 +181,7 @@ export function DocumentsTab({
   reviewableQueue,
   deletionRequests,
   stats,
-  onOpenDocument,
+  onOpenDocument: openFromList,
   onReview,
   onRefresh,
   onWithdrawDeletion,
@@ -258,6 +263,8 @@ export function DocumentsTab({
   }, [deletionRequests]);
 
   const [publishNode, setPublishNode] = useState<any | null>(null);
+  // Share public link asks before a document becomes public (PO-1631).
+  const { confirmPublic, dialog: publicLinkDialog } = usePublicLinkConfirm();
   // Share's Manage opens the Publish dialog on its Links tab.
   const [publishTab, setPublishTab] = useState<"new" | "links">("new");
   const [submitNode, setSubmitNode] = useState<any | null>(null);
@@ -487,6 +494,9 @@ export function DocumentsTab({
     search: initialSearch ?? "",
     tags: initialTags ?? [],
   });
+  // Every open from this list carries where the list stood (PO-1696).
+  const onOpenDocument = (nodeId: string, opts?: { folder?: string; thread?: string }) =>
+    openFromList(nodeId, { ...opts, list: listPlace(folderFilter, filter.search, filter.tags) });
   const setFilter = <K extends keyof DocFilters>(key: K, value: DocFilters[K]) =>
     setFilters((prev) => ({ ...prev, [key]: value }));
   // Multi-tag AND filter; toggled by clicking tag chips on list rows.
@@ -1225,7 +1235,7 @@ export function DocumentsTab({
                   const actionMenu = (
                     <div className="flex items-center" onClick={(e) => e.stopPropagation()}>
                       {/* Same pin control the list rows and document header use (CU-wdqcq06256). */}
-                      <DocPinControl nestId={nestId} nodeId={node.id} />
+                      <DocPinControl nestId={nestId} nodeId={node.id} {...pinTileProps(node.type)} />
                       <DropdownMenu modal={false}>
                         <DropdownMenuTrigger asChild>
                           <Button
@@ -1292,6 +1302,7 @@ export function DocumentsTab({
                                     setPublishTab("links");
                                     setPublishNode(node);
                                   },
+                                  confirmPublic,
                                 })
                               }
                             >
@@ -1382,11 +1393,13 @@ export function DocumentsTab({
                       {!cards && selectBox}
                       {!cards && <NodeTypeIcon type={node.type} className="h-5 w-5" />}
                       <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-2">
+                        {/* po-1610: on a phone a list row's name takes the whole
+                            first line and the badges wrap under it. */}
+                        <div className={`flex items-center gap-2 ${cards ? "" : "flex-wrap gap-y-1 sm:flex-nowrap"}`}>
                           {cards && selectBox}
                           {cards && <NodeTypeIcon type={node.type} className="h-4 w-4" />}
                           <span
-                            className="font-medium truncate min-w-0 max-w-full"
+                            className={`font-medium truncate min-w-0 max-w-full ${cards ? "" : "basis-full sm:basis-auto"}`}
                             title={node.title}
                           >
                             {node.title}
@@ -1428,8 +1441,8 @@ export function DocumentsTab({
                               className="shrink-0 inline-flex items-center gap-1 rounded px-1.5 py-px text-[10px] font-semibold uppercase tracking-wide border bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-500/10 dark:text-amber-400 dark:border-amber-500/30"
                               title={
                                 typeof node.prime === "boolean"
-                                  ? "Prime: flagged on this document. Always requires steward approval."
-                                  : "Prime: inherited from a prime tag. Always requires steward approval."
+                                  ? "Prime: flagged on this document. Every change goes to a reviewer."
+                                  : "Prime: inherited from a prime tag. Every change goes to a reviewer."
                               }
                               data-testid={`prime-badge-${node.id}`}
                             >
@@ -1517,7 +1530,7 @@ export function DocumentsTab({
                                     line never ends on a separator. */}
                                 <span className="inline-flex min-w-0 max-w-full items-center gap-1" data-testid={`last-edit-${node.id}`}>
                                   <span aria-hidden className="mr-1">·</span>
-                                  <LastEditText edit={edit} />
+                                  <LastEditText edit={edit} wrap />
                                 </span>
                               </>
                             );
@@ -1580,7 +1593,7 @@ export function DocumentsTab({
                               <FolderInput className="h-3.5 w-3.5" />
                             </Button>
                           )}
-                          <DocPinControl nestId={nestId} nodeId={node.id} />
+                          <DocPinControl nestId={nestId} nodeId={node.id} {...pinTileProps(node.type)} />
                           <Button variant="ghost" size="sm" onClick={() => openVersions(node)} title="History">
                             <History className="h-3.5 w-3.5" />
                           </Button>
@@ -1970,8 +1983,8 @@ export function DocumentsTab({
                                 />
                               </div>
                             )}
-                            <FolderOpen className="h-4 w-4 text-blue-500" />
-                            <span className="text-sm font-medium">
+                            <FolderOpen className="h-4 w-4 shrink-0 text-blue-500" />
+                            <span className="min-w-0 truncate text-sm font-medium" title={node.label}>
                               {node.label}
                             </span>
                             {/* An empty folder shows delete without a hover,
@@ -1986,7 +1999,7 @@ export function DocumentsTab({
                             {node.total > 0 && (
                               <Badge
                                 variant="secondary"
-                                className="text-[10px] px-1.5 py-0 h-5"
+                                className="shrink-0 text-[10px] px-1.5 py-0 h-5"
                                 title={
                                   node.count !== node.total
                                     ? `${node.count} here · ${node.total} in this folder`
@@ -2260,6 +2273,7 @@ export function DocumentsTab({
         />
       )}
 
+      {publicLinkDialog}
       {publishNode && (
         <PublishDialog
           nestId={nestId}

@@ -15,7 +15,8 @@
 import logger from '../../helper/logger/logger.js';
 
 /** The page's rows, in order. */
-export const ACCOUNT_ROWS = ['Profile photo', 'Name', 'Email address', 'Password'];
+// 'Browser alerts' is the browser notification switch (PO-1542).
+export const ACCOUNT_ROWS = ['Profile photo', 'Name', 'Email address', 'Password', 'Browser alerts'];
 
 class AccountPage {
   /**

@@ -67,7 +67,8 @@
       "tags",
       "title",
       "type",
-      "version"
+      "version",
+      "view_app"
     ],
     "type": "view",
     "title": "Golden Disk View",

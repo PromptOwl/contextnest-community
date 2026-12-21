@@ -4,6 +4,7 @@ import type { Querier } from "../db/adapter.js";
 import { generateApiKey, getKeyPrefix, hashApiKey } from "./keys.js";
 import { parseSharedTeams } from "../governance/teams-service.js";
 import { isAgentPrincipalEmail } from "../agents/principals.js";
+import { isSystemNest, SYSTEM_NEST_NOT_SHARED } from "../nests/system-nest-guard.js";
 
 /**
  * Headless publishing (CU-wdqcq0314u): a private nest handed out as API-only
@@ -288,11 +289,18 @@ export async function setNestHeadless(
   if (typeof enabled !== "boolean") {
     return { ok: false, status: 400, error: "enabled must be a boolean" };
   }
+  // Hootie's system nest is never published, API-only or otherwise (rollup 6 red team F-4).
+  if (enabled && (await isSystemNest(nestId))) return { ok: false, status: 400, error: SYSTEM_NEST_NOT_SHARED };
   const db = getDb();
   const nest = (await db.get("SELECT visibility FROM nests WHERE id = ?", [nestId])) as
     | { visibility: string }
     | undefined;
   if (!nest) return { ok: false, status: 404, error: "Nest not found" };
+  if (enabled) {
+    const { chatNestOf, containerLabel } = await import("../chat/chat-nests.js");
+    const link = await chatNestOf(nestId);
+    if (link) return { ok: false, status: 409, error: `This nest belongs to the private channel ${containerLabel(link)}. Only the channel's members read it, so it cannot be published API-only.` };
+  }
   if (enabled && nest.visibility !== "private") {
     return {
       ok: false,
@@ -317,6 +325,7 @@ export async function createHeadlessKey(
   rawLabel: unknown,
   createdBy: string,
 ): Promise<HeadlessResult<{ key: HeadlessKeySummary; apiKey: string }>> {
+  if (await isSystemNest(nestId)) return { ok: false, status: 400, error: SYSTEM_NEST_NOT_SHARED };
   const label = typeof rawLabel === "string" ? rawLabel.trim() : "";
   if (!label) {
     return {

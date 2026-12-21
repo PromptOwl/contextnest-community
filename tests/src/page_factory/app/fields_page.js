@@ -85,7 +85,8 @@ class FieldsPage {
     // Tag groups and stages
     this.tagGroupsInput = this.numberingCard.getByPlaceholder('stage', { exact: true });
     this.startStageInput = this.numberingCard.getByPlaceholder('stage:backlog', { exact: true });
-    this.stageOrderInput = this.numberingCard.getByPlaceholder('backlog, in-progress, in-review, done', { exact: true });
+    // One row per stage (PO-1608): the name inputs are "Stage 1 name", "Stage 2 name" …
+    this.stageNameInputs = this.numberingCard.getByTestId('stage-editor').locator('input[aria-label^="Stage "]');
     // Priority levels
     this.customizeLevels = this.numberingCard.getByRole('button', { name: 'Customize levels' });
     this.addLevel = this.numberingCard.getByRole('button', { name: 'Add level' });
@@ -150,13 +151,13 @@ class FieldsPage {
       numbering: String(Boolean(rules.ticket_numbering)),
       prefix: rules.ticket_prefix ?? '',
       startAt: rules.ticket_start_at ? String(rules.ticket_start_at) : '',
-      stageOrder: (rules.stage_order ?? []).join(', '),
+      stageCount: (rules.stage_order ?? []).length,
     };
     const shown = async () => ({
       numbering: await this.numberingSwitch.getAttribute('aria-checked'),
       prefix: await this.prefixInput.inputValue(),
       startAt: await this.startAtInput.inputValue(),
-      stageOrder: await this.stageOrderInput.inputValue(),
+      stageCount: await this.stageNameInputs.count(),
     });
     const deadline = Date.now() + 30_000;
     while (JSON.stringify(await shown()) !== JSON.stringify(want)) {

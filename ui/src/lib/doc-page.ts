@@ -6,6 +6,7 @@
 import type { LucideIcon } from "lucide-react";
 import { folderOf } from "./board-dimensions";
 import { visibleNestPages } from "./nest-pages";
+import { nestStreamAllowed } from "./nest-tabs";
 
 /** Every folder on the way to a document — "a/b/c/doc" → ["a", "a/b", "a/b/c"].
  *  The sidebar opens these so the current document is visible on arrival. */
@@ -74,6 +75,8 @@ export interface DocPagePrefs {
   viewsOpen: boolean;
   /** Dashboard rail groups the user folded (Work, Admin, …). Open by default. */
   closedGroups: string[];
+  /** A table document opens on its grid or on its raw CSV (PO-1755). */
+  tableView: "table" | "csv";
 }
 
 export const DOC_PAGE_PREFS_KEY = "contextnest:doc-page";
@@ -83,6 +86,7 @@ const DEFAULT_PREFS: DocPagePrefs = {
   commentsOpen: false,
   viewsOpen: false,
   closedGroups: [],
+  tableView: "table",
 };
 
 type StorageLike = {
@@ -113,6 +117,7 @@ export function readDocPagePrefs(storage: StorageLike): DocPagePrefs {
       closedGroups: Array.isArray(parsed?.closedGroups)
         ? parsed.closedGroups.filter((g: unknown) => typeof g === "string")
         : [...DEFAULT_PREFS.closedGroups],
+      tableView: parsed?.tableView === "csv" ? "csv" : DEFAULT_PREFS.tableView,
     };
   } catch {
     return { ...DEFAULT_PREFS };
@@ -144,11 +149,11 @@ export interface NestSidebarView {
   /** App view page to open. */
   page: "nest" | "board" | "ontology-graph" | "definitions" | "workflows" | "structure" | "channels";
   /** Nest-page tab, for views that are tabs of the nest page. */
-  tab?: "documents" | "review";
+  tab?: "documents" | "stream";
 }
 
 /**
- * The nest's views listed under its name in the sidebar, so the review queue,
+ * The nest's views listed under its name in the sidebar, so the Stream,
  * board and graph are one click from any document. Same gates as the nest
  * view switcher and NestView's tab strip: the review queue and workflows are
  * for people who can act in them, and a docs-site reader (reader mode) sees
@@ -169,17 +174,20 @@ export function nestSidebarViews(
     /** Something is already waiting (reviews, deletion flags) — the queue
      *  shows on an ungoverned nest too, same as NestView's tab. */
     hasPending?: boolean;
+    /** A share-grant-only reader gets no Stream (nestStreamAllowed). */
+    grantOnly?: boolean;
   },
 ): NestSidebarView[] {
   const views: NestSidebarView[] = [
     { id: "documents", label: "Documents", page: "nest", tab: "documents" },
   ];
   if (caps.isReaderView) return views;
-  // Mirrors NestView's showReviewTab && !isReadOnly: an editor on an
-  // ungoverned nest with nothing pending would otherwise get a row that
-  // lands on Documents.
-  if (!caps.isReadOnly && (opts.stewardshipEnabled || opts.hasPending))
-    views.push({ id: "review", label: "Review queue", page: "nest", tab: "review" });
+  // The nest's Stream (PO-1629, One nest shape) holds what the Review queue
+  // and External edits rows used to open, so it is one of the menu's views,
+  // gated as the header's Chat / Documents / Stream switch gates it.
+  if (nestStreamAllowed({ grantOnly: !!opts.grantOnly, isReaderView: caps.isReaderView })) {
+    views.push({ id: "stream", label: "Stream", page: "nest", tab: "stream" });
+  }
   // The registry pages, each gated by its own meta.visible (workflows: the
   // workflow-plane flag and write access).
   for (const p of visibleNestPages({ ...caps, workflowPlaneEnabled: opts.workflowPlaneEnabled, agentStreamEnabled: !!opts.agentStreamEnabled, isMember: opts.isMember === true, chatOn: opts.chatOn }))

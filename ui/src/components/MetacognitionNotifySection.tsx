@@ -6,39 +6,11 @@
  */
 import { useEffect, useState } from "react";
 import { X } from "lucide-react";
-import { listConnectors, listMentionablePeople, type Connector, type MetacognitionNotifyConfig } from "../lib/api";
+import { listConnectors, listMentionablePeople, type Connector } from "../lib/api";
+import type { NotifyDraft } from "../lib/metacognition-form";
 import { Checkbox } from "./ui/checkbox";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
-
-export interface NotifyDraft {
-  recipients: string[];
-  email: boolean;
-  connectors: boolean;
-  max_per_run: number;
-}
-
-export const EMPTY_NOTIFY: NotifyDraft = { recipients: [], email: true, connectors: false, max_per_run: 3 };
-
-export function toNotifyDraft(n: MetacognitionNotifyConfig | undefined): NotifyDraft {
-  if (!n || !n.recipients.length) return EMPTY_NOTIFY;
-  return {
-    recipients: n.recipients,
-    email: n.channels.includes("email"),
-    connectors: n.channels.includes("connectors"),
-    max_per_run: n.max_per_run,
-  };
-}
-
-/** Nobody chosen = notify off (channels are then irrelevant). */
-export function toNotifyConfig(d: NotifyDraft): MetacognitionNotifyConfig {
-  if (!d.recipients.length) return { recipients: [], channels: [], max_per_run: d.max_per_run };
-  return {
-    recipients: d.recipients,
-    channels: [...(d.email ? (["email"] as const) : []), ...(d.connectors ? (["connectors"] as const) : [])],
-    max_per_run: d.max_per_run,
-  };
-}
 
 const ROLE_LABEL: Record<string, string> = { owner: "The nest owner", reviewers: "Reviewers" };
 

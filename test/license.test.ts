@@ -593,15 +593,27 @@ describe("license contract v2", () => {
     vi.restoreAllMocks();
   });
 
-  it("reports seat count and server version on every validate", async () => {
+  it("EX-7 reports seat count and server version on every validate: users includes editors, subscribers is 0", async () => {
     process.env.PROMPTOWL_KEY = "pk_v2_report";
     const fetchMock = mockFetch({ body: { valid: true, tier: "team" } });
     const { validateLicense } = await loadLicense();
+    // Given: one nest owner and one editor on their nest.
+    const { initDb, getDb } = await import("../src/db/client.js");
+    await initDb();
+    await getDb().run("INSERT INTO users (id, email, name, password_hash) VALUES ('u-own', 'own@co.com', 'Own', 'x')");
+    await getDb().run("INSERT INTO users (id, email, name, password_hash) VALUES ('u-ed', 'ed@co.com', 'Ed', 'x')");
+    await getDb().run("INSERT INTO nests (id, user_id, name, slug) VALUES ('n-1', 'u-own', 'N', 'n')");
+    await getDb().run(
+      "INSERT INTO nest_collaborators (id, nest_id, user_id, permission, granted_by) VALUES ('c-ed', 'n-1', 'u-ed', 'write', 'u-own')",
+    );
+    // When: the license check-in runs.
     await validateLicense({ forceFresh: true });
+    // Then: both count as seats; no separate editor count is reported.
     const init = (fetchMock.mock.calls[0] as unknown[])[1] as RequestInit;
     const sent = JSON.parse(String(init.body));
     expect(sent.key).toBe("pk_v2_report");
-    expect(typeof sent.stats.users).toBe("number");
+    expect(sent.stats.users).toBe(2);
+    expect(sent.stats.subscribers).toBe(0);
     expect(typeof sent.stats.nests).toBe("number");
     expect(typeof sent.server.version).toBe("string");
   });
@@ -707,7 +719,7 @@ describe("pricing entitlement", () => {
 
   it("runs as Free with no license, or when PromptOwl names no plan", async () => {
     const { entitlementOf } = await loadLicense();
-    const free = { plan: "free", maxUsers: 10, maxAccountOwners: 1, maxSubscribers: 0 };
+    const free = { plan: "free", maxUsers: 10, maxAccountOwners: 1 };
     expect(entitlementOf(null)).toEqual(free);
     expect(entitlementOf(lic({ plan: "enterprise" }, false))).toEqual(free);
     // An older PromptOwl's maxUsers 0 (= unlimited) must not lift the Free cap.
@@ -717,14 +729,14 @@ describe("pricing entitlement", () => {
   it("takes PromptOwl's caps over the plan defaults; null = unlimited", async () => {
     const { entitlementOf } = await loadLicense();
     expect(entitlementOf(lic({ plan: "enterprise" }))).toEqual({
-      plan: "enterprise", maxUsers: null, maxAccountOwners: null, maxSubscribers: null,
+      plan: "enterprise", maxUsers: null, maxAccountOwners: null,
     });
     expect(
-      entitlementOf(lic({ plan: "self_hosted", maxUsers: 45, maxSubscribers: 12, maxAccountOwners: null })),
-    ).toEqual({ plan: "self_hosted", maxUsers: 45, maxAccountOwners: null, maxSubscribers: 12 });
+      entitlementOf(lic({ plan: "self_hosted", maxUsers: 45, maxAccountOwners: null })),
+    ).toEqual({ plan: "self_hosted", maxUsers: 45, maxAccountOwners: null });
     // Malformed fields fall back to the plan's default; an unknown plan is Free.
-    expect(entitlementOf(lic({ plan: "free", maxUsers: "lots", maxSubscribers: -1 }))).toMatchObject({
-      maxUsers: 10, maxSubscribers: 0,
+    expect(entitlementOf(lic({ plan: "free", maxUsers: "lots", maxAccountOwners: -1 }))).toMatchObject({
+      maxUsers: 10, maxAccountOwners: 1,
     });
     expect(entitlementOf(lic({ plan: "platinum" })).plan).toBe("free");
   });

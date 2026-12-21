@@ -39,7 +39,7 @@ export function RailBrand({
         type="button"
         onClick={onOpen}
         className="flex min-w-0 items-center gap-2 hover:opacity-80"
-        title="Dashboard"
+        title="Home"
         data-testid={preview ? undefined : "document-sidebar-brand"}
       >
         {/* The owl is navy, so it sits on a white tile against the colored rail. */}

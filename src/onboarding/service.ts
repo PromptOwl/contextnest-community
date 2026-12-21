@@ -30,7 +30,8 @@ import { deserializeClient } from "../shared/client-metadata.js";
 
 import { hostedEnabled } from "../surfaces/flags.js";
 import { surfacesEnabled } from "../surfaces/flags.js";
-import { resolveModelCredential } from "../shared/model-credential.js";
+import { distillCredential } from "../shared/model-credential.js";
+import { storedEnvValues } from "../workflow/env-routes.js";
 import { ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
 
 const iso = () => new Date().toISOString();
@@ -120,7 +121,12 @@ async function upsert(userId: string, patch: Partial<Omit<OnboardingRow, "user_i
 
 async function ownedNests(userId: string): Promise<NestRef[]> {
   return (await getDb().all(
-    "SELECT id, name FROM nests WHERE user_id = ? AND archived_at IS NULL ORDER BY created_at DESC",
+    // A private channel's own nest (PO-1555) is the channel's, not a nest the
+    // person set up: Getting started never points at it.
+    `SELECT id, name FROM nests
+      WHERE user_id = ? AND archived_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM container_nests cn WHERE cn.nest_id = nests.id)
+      ORDER BY created_at DESC`,
     [userId],
   )) as NestRef[];
 }
@@ -215,7 +221,8 @@ export async function getOnboardingState(userId: string, baseUrl: string): Promi
   // After "Create my nest" the screen stays on (nest_id set) so the person can
   // connect and fill it. Reopened from Home, it shows whatever they own.
   const show = enabled && !dismissed && (firstRun || !!r?.nest_id || !!r?.reopened);
-  const modelAvailable = !!resolveModelCredential();
+  // The same key rule as the distill itself, so "server" here means a server run.
+  const modelAvailable = !!distillCredential(nest ? await storedEnvValues(nest.id) : {});
   const distillOn = config.DISTILL_ENABLED;
   const base = baseUrl.replace(/\/+$/, "");
   return {

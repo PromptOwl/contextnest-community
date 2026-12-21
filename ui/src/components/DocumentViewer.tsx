@@ -20,7 +20,8 @@
  * would otherwise autolink.
  *
  * Math: `$…$` / `$$…$$` parse via `remark-math` and typeset with KaTeX.
- * Invalid TeX renders in red instead of throwing.
+ * Invalid TeX renders in red instead of throwing. Dollar amounts stay text:
+ * `remarkMathNoCurrency` applies the pandoc rule to single-dollar spans.
  *
  * Text color: the editor's color swatches persist as a raw
  * `<span style="color: …">` (valid CommonMark inline HTML — see

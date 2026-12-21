@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { draftFromRules, draftProblem, rulesFromDraft, TASK_PRESETS } from "./TaskNumberingCard";
+import { doneTagsFromDraft, draftFromRules, draftProblem, rulesFromDraft, TASK_PRESETS } from "./TaskNumberingCard";
 import type { TaskRules } from "../../lib/api";
 
 describe("task numbering form <-> task_rules", () => {
@@ -12,6 +12,7 @@ describe("task numbering form <-> task_rules", () => {
     default_surface: "Core",
     priorities: [{ key: "p0", label: "P0" }, { key: "p1", label: "P1" }],
     stage_order: ["backlog", "in-progress", "done"],
+    stage_styles: { "in-progress": { label: "Doing", color: "sky" } },
     surfaces: [
       { name: "Core", tags: ["contextnest", "engine"] },
       { name: "Docs", tags: ["docs"] },
@@ -54,6 +55,39 @@ describe("task numbering form <-> task_rules", () => {
       surfaces: [],
       priorities: [],
       stage_order: [],
+      stage_styles: {},
+    });
+  });
+
+  describe("po-1608: stages", () => {
+    it("a rename keeps the key and stores only the new name", () => {
+      const d = draftFromRules(rules);
+      d.stages[0]!.label = "Icebox";
+      const out = rulesFromDraft(d);
+      expect(out.stage_order).toEqual(["backlog", "in-progress", "done"]);
+      expect(out.stage_styles).toEqual({ backlog: { label: "Icebox" }, "in-progress": { label: "Doing", color: "sky" } });
+    });
+    it("a new stage takes its key from its name", () => {
+      const d = draftFromRules(rules);
+      d.stages.push({ key: "", label: "QA Staging", color: "amber", done: false, saved: false });
+      const out = rulesFromDraft(d);
+      expect(out.stage_order).toEqual(["backlog", "in-progress", "done", "qa-staging"]);
+      // "QA Staging" differs from the key spelled out ("Qa staging"), so it is kept.
+      expect(out.stage_styles!["qa-staging"]).toEqual({ label: "QA Staging", color: "amber" });
+    });
+    it("Done boxes set the nest's done tags and keep other done tags", () => {
+      const d = draftFromRules(rules, ["done", "shipped"]);
+      expect(d.stages.map((s) => s.done)).toEqual([false, false, true]);
+      d.stages[1]!.done = true;
+      d.stages[2]!.done = false;
+      expect(doneTagsFromDraft(d, ["done", "shipped"])).toEqual(["shipped", "in-progress"]);
+    });
+    it("blocks a nameless or duplicate stage", () => {
+      const d = draftFromRules(rules);
+      d.stages.push({ key: "", label: " ", color: "", done: false, saved: false });
+      expect(draftProblem(d)).toBe("Give every stage a name.");
+      d.stages[3]!.label = "Backlog";
+      expect(draftProblem(d)).toBe("Two stages have the same name.");
     });
   });
 

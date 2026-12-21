@@ -122,6 +122,16 @@ export async function hiredAgentHandles(nestId: string): Promise<string[]> {
   return rows.map((r) => r.handle);
 }
 
+/** The addresses of every key agent this person hired, let go included: what
+ *  they wrote stays written in that person's name (PO-1699). */
+export async function agentAddressesHiredBy(userId: string): Promise<string[]> {
+  const rows = (await getDb().all(
+    "SELECT nest_id, handle FROM hired_agents WHERE kind = 'key' AND hired_by_user_id = ?",
+    [userId],
+  )) as Array<{ nest_id: string; handle: string }>;
+  return rows.map((r) => agentPrincipalEmail(r.nest_id, r.handle));
+}
+
 /** PO-1581: an agent (let go included) named `name` on a nest this person owns or collaborates on. */
 export async function agentNamedOnNestsOf(userId: string, name: string): Promise<AgentPrincipal | null> {
   const lower = name.trim().toLowerCase();

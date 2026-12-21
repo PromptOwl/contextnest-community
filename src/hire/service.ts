@@ -99,6 +99,8 @@ export interface HiredAgentView {
   principal?: PrincipalView | null;
   /** key: hired before agent principals — the key belongs to the hirer. */
   legacy?: boolean;
+  /** key: the agent's last call with its key; null until its first contact (PO-1557). */
+  last_used_at?: string | null;
 }
 
 export interface PrincipalView {
@@ -327,6 +329,7 @@ function keyView(nestId: string, r: KeyAgentRow): HiredAgentView {
     manage: catalogEntry("key").manage,
     principal,
     legacy: !principal,
+    last_used_at: r.last_used_at,
   };
 }
 
@@ -421,6 +424,8 @@ function watcherInstructions(handle: string, channels: string[]): string {
 
 export async function hireAgent(caller: HireCaller, input: HireInput): Promise<HireResult> {
   if (await isSystemUser(caller.userId)) throw new ForbiddenError(SYSTEM_DENIED);
+  // A hired agent is a write collaborator: never one on the system nest (F7).
+  await (await import("../nests/system-nest-guard.js")).assertNotSystemNest(caller.nestId, "share");
   const kind = parseKind(input.kind);
   const handle = kind === "hootie" ? HOOTIE_HANDLE : parseAgentHandle(input.handle);
   const channels = parseChannels(input.channels);

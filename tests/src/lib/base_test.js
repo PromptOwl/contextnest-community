@@ -107,10 +107,15 @@ import NestSettingsApi from './nest_settings_api.js';
 import ReaderModePage from '../page_factory/app/reader_mode_page.js';
 // REST helper used to arrange Reader Mode preconditions (Reader mode, visibility, shares)
 import ReaderModeApi from './reader_mode_api.js';
+import AppPinsApi from './app_pins_api.js';
 // Document Version History (the history dialog, restore, Compare, the HTML page's version banner)
 import VersionHistoryPage from '../page_factory/app/version_history_page.js';
 // REST helper used to arrange Version History preconditions (versions, reviews, shares)
 import VersionHistoryApi from './version_history_api.js';
+// Team chat (channels, inline replies, dms)
+import ChatPage from '../page_factory/app/chat_page.js';
+// REST helper used to arrange chat preconditions (channels, posts, replies)
+import ChatApi from './chat_api.js';
 
 /**
  * Global fixtures available to all tests
@@ -553,6 +558,12 @@ const roleFixtures = roleAliases.reduce((acc, roleName) => {
         return this._readerModeApi;
       },
 
+      /** REST helper for the App Pins suite (PO-1613). One instance per role and test. */
+      get appPinsApi() {
+        if (!this._appPinsApi) this._appPinsApi = new AppPinsApi(this.page);
+        return this._appPinsApi;
+      },
+
       // Document page → Version history dialog, Compare menu, HTML page's version banner
       get versionHistoryPage() {
         return new VersionHistoryPage(this.page, role.alias);
@@ -566,6 +577,20 @@ const roleFixtures = roleAliases.reduce((acc, roleName) => {
       get versionHistoryApi() {
         if (!this._versionHistoryApi) this._versionHistoryApi = new VersionHistoryApi(this.page);
         return this._versionHistoryApi;
+      },
+
+      // Nest → Chat: channels, posts and their inline replies
+      get chatPage() {
+        return new ChatPage(this.page, role.alias);
+      },
+
+      /**
+       * REST helper for the chat suites. One instance per role and test, so
+       * the nests it remembers for cleanup belong to that test alone.
+       */
+      get chatApi() {
+        if (!this._chatApi) this._chatApi = new ChatApi(this.page);
+        return this._chatApi;
       },
 
       /**

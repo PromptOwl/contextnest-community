@@ -15,7 +15,6 @@
  * notification failure must never fail the save or the comment that triggered
  * it.
  */
-import { v4 as uuid } from "uuid";
 import { getDb } from "../db/client.js";
 import { listNestPeople, findDirectoryPerson } from "../nests/people-service.js";
 import {
@@ -26,8 +25,11 @@ import {
 } from "../shared/mentions.js";
 import { buildDocContext } from "./title-resolver.js";
 import { filterMentionRecipients } from "../chat/preferences.js";
+import { config } from "../config.js";
 import { canReadNode } from "./access-guard.js";
-import { resolveNestAccess, permissionLevel } from "../shared/access.js";
+import { isChatMember, resolveNestAccess } from "../shared/access.js";
+import { isChannelId } from "../channels/channel-node.js";
+import { isConversationId } from "../chat/containers.js";
 import { resolveNodeGrant } from "./grants-service.js";
 import { dispatchEvent, hasAnyConnector } from "../notify/dispatch.js";
 import { isEmailConfigured, sendEmailToRecipient } from "../notify/email.js";
@@ -35,7 +37,6 @@ import { tryConsume } from "../shared/rate-limit.js";
 import { insertNotification, personLabel } from "../notify/inbox.js";
 import { listWatchers } from "./notify-service.js";
 import { resolveStewardsForNode } from "./stewardship-service.js";
-import { yieldAgentNameTo } from "../agents/principals.js";
 
 /**
  * Can this person open this document at all?
@@ -55,6 +56,11 @@ export async function canOpenNode(
   email: string,
 ): Promise<boolean> {
   const access = await resolveNestAccess(nestId, userId);
+  // A channel or a conversation is for people added to the nest. Its member
+  // list is share rows, and a row outlives the person's place in the nest:
+  // someone removed was still told about its mentions (PO-1726).
+  // (Open mode has no members: everyone is the one local user, as in chat/containers.ts.)
+  if (config.AUTH_MODE !== "open" && (isChannelId(nodeId) || isConversationId(nodeId)) && !isChatMember(access)) return false;
   if (access.permission === "none") {
     return (await resolveNodeGrant(nestId, userId, nodeId)) !== null;
   }
@@ -84,7 +90,6 @@ async function resolveRecipients(params: {
   const roster = await listNestPeople(nestId);
   const actor = actorEmail.toLowerCase();
   const candidates = new Map<string, Recipient>();
-  const outsiders: Recipient[] = [];
   for (const name of names) {
     // Roster first so a directory namesake can't make a member's name ambiguous.
     const member = resolveMention(roster, name);
@@ -94,16 +99,17 @@ async function resolveRecipients(params: {
     if (!person?.userId) continue;
     const key = person.email.toLowerCase();
     if (key === actor || candidates.has(key)) continue;
-    const r = { email: person.email, userId: person.userId };
-    candidates.set(key, r);
-    if (!member) outsiders.push(r);
+    // PO-1597: a mention never changes who can read the nest. Someone off
+    // the nest (a directory match, a removed member, a server admin never
+    // added) is still a candidate here, and canOpenNode below drops them.
+    // Sharing is the collaborators screen or context_share_nest, nothing else.
+    candidates.set(key, { email: person.email, userId: person.userId });
     // Capped here rather than after the loop: everything past this point —
     // one access check, one row, one email per candidate — is work this write
     // causes, and the point of the cap is to bound it. Names are visited in
     // order of appearance, so the first people named are the ones notified.
     if (candidates.size >= MAX_MENTION_RECIPIENTS) break;
   }
-  if (outsiders.length) await inviteMentioned(nestId, actorEmail, outsiders);
 
   // Access-checked in parallel: each check is a couple of independent reads,
   // and a comment naming a handful of people shouldn't serialise all of them.
@@ -120,41 +126,6 @@ async function resolveRecipients(params: {
     nodeId,
     checked.filter((c) => c.allowed).map((c) => c.r),
   );
-}
-
-/**
- * A mention of someone off the nest (PEOPLE_SUGGEST_ALL_USERS) doubles as a
- * read invite — but only from a write+ author: commenting is read-tier, and a
- * read-only reviewer must not be able to grant access by tagging. Otherwise
- * the outsider stays off the nest and canOpenNode drops them as before.
- *
- * A raw insert, not addCollaborator: that path also emails and channel-posts
- * "added as read", and the mention is about to notify the same person itself.
- */
-async function inviteMentioned(
-  nestId: string,
-  actorEmail: string,
-  outsiders: Recipient[],
-): Promise<void> {
-  const db = getDb();
-  const actor = (await db.get("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", [
-    actorEmail,
-  ])) as { id: string } | undefined;
-  if (!actor) return;
-  const access = await resolveNestAccess(nestId, actor.id);
-  if (permissionLevel(access.permission) < permissionLevel("write")) return;
-  // No unique index on (nest_id, user_id): the NOT EXISTS keeps two mentions
-  // racing on the same outsider from leaving two rows, which DELETE by row id
-  // would then only half-remove.
-  for (const r of outsiders) {
-    await db.run(
-      `INSERT INTO nest_collaborators (id, nest_id, user_id, permission, granted_by)
-       SELECT ?, ?, ?, 'read', ?
-        WHERE NOT EXISTS (SELECT 1 FROM nest_collaborators WHERE nest_id = ? AND user_id = ?)`,
-      [uuid(), nestId, r.userId, actor.id, nestId, r.userId],
-    );
-    await yieldAgentNameTo(nestId, r.userId);
-  }
 }
 
 /** Inbox row per recipient. `subject_id` is the node id: listNotifications

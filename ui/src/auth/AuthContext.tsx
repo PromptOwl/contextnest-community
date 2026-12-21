@@ -22,7 +22,7 @@ import {
 } from "react";
 import * as api from "../lib/api";
 import { DEFAULT_HOOTIE_BRAND, type HootieBrand } from "../lib/api";
-import { initAnalytics } from "../lib/analytics";
+import { initAnalytics, identifyUser } from "../lib/analytics";
 import { setChannelsOn } from "../lib/queries";
 import { captureOAuthReturn, takeOAuthReturn } from "../lib/oauth-return";
 import { createIdentityTracker, hardReset } from "../lib/identity-switch";
@@ -94,6 +94,9 @@ export interface AuthContextValue {
   /** Whether the server holds an Anthropic key (presence only, from /health).
    *  Hootie stays visible without one — it explains what's missing instead. */
   runnerKeyConfigured: boolean;
+  /** From /health (PO-1633): why there is no model key, in the same words
+   *  agent runs and Settings use; null once a credential resolves. */
+  modelKeyReason: string | null;
   /** From /health — this server hosts several organizations (the
    *  PromptOwl-hosted deployment). The nest visibility picker confirms before
    *  'Organization' and words its tiers by it. Default false. */
@@ -152,6 +155,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
   const [hootieBrand, setHootieBrand] = useState<HootieBrand>(DEFAULT_HOOTIE_BRAND);
   const [navColor, setNavColor] = useState<string | null>(null);
   const [runnerKeyConfigured, setRunnerKeyConfigured] = useState(false);
+  const [modelKeyReason, setModelKeyReason] = useState<string | null>(null);
   const [subagentRunsEnabled, setSubagentRunsEnabled] = useState(false);
   // Defaults mirror config.ts; overwritten by /health so operator overrides
   // flow through to the picker.
@@ -202,6 +206,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
       setHootieBrand(h.hootie_brand ?? DEFAULT_HOOTIE_BRAND);
       setNavColor(typeof h.nav_color === "string" ? h.nav_color : null);
       setRunnerKeyConfigured(!!h.runner_key_configured);
+      setModelKeyReason(typeof h.model_key_reason === "string" ? h.model_key_reason : null);
       setSharedDeployment(!!h.shared_deployment);
       setNestPublicVisibility(h.nest_public_visibility === "admins" ? "admins" : "owners");
       setNestOrgVisibility(h.nest_org_visibility === "admins" ? "admins" : "owners");
@@ -217,6 +222,9 @@ export function AuthProvider({ children }: PropsWithChildren) {
     // Every path that sets adminStatus lands here, so a switch to another
     // person resets even when the sibling-tab refresh lost the seq race.
     if (identity.current.seen(adminStatus?.me?.email ?? null)) hardReset(window, "/");
+    // Product analytics: tie events to this person by an email hash (no-op
+    // when analytics is off); signing out forgets them.
+    identifyUser(adminStatus?.me?.email ?? null);
   }, [adminStatus?.me?.email]);
 
   const refresh = useCallback(async () => {
@@ -267,6 +275,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
         setHootieBrand(h.hootie_brand ?? DEFAULT_HOOTIE_BRAND);
         setNavColor(typeof h.nav_color === "string" ? h.nav_color : null);
         setRunnerKeyConfigured(!!h.runner_key_configured);
+        setModelKeyReason(typeof h.model_key_reason === "string" ? h.model_key_reason : null);
         setSharedDeployment(!!h.shared_deployment);
         setNestPublicVisibility(h.nest_public_visibility === "admins" ? "admins" : "owners");
         setNestOrgVisibility(h.nest_org_visibility === "admins" ? "admins" : "owners");
@@ -423,6 +432,8 @@ export function AuthProvider({ children }: PropsWithChildren) {
     const ssoSession = document.cookie
       .split(";")
       .some((c) => c.trim().startsWith("cnst_sso_session="));
+    // Forget the analytics identity before the page goes away.
+    identifyUser(null);
     if (ssoSession) {
       window.location.assign("/auth/oidc/logout");
       return;
@@ -471,6 +482,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
         hootieBrand,
         navColor,
         runnerKeyConfigured,
+        modelKeyReason,
         sharedDeployment,
         nestPublicVisibility,
         nestOrgVisibility,

@@ -19,8 +19,9 @@ import { config, isEmailish } from "../config.js";
 import { sendEmailToRecipient } from "../notify/email.js";
 import { nestName, docLink } from "./title-resolver.js";
 import { notifyNestInvite } from "./notify-service.js";
-import { teamRoleToPermission } from "./roles.js";
+import { collabPermToRole, teamRoleToPermission } from "./roles.js";
 import { assertCanGrant, permissionClass } from "../auth/seats.js";
+import { settleGainedAccess, settleGainedTeamAccess, settleLostTeamAccess } from "../nests/lost-access.js";
 
 /** Plan-limit check for team roles. A team only bills once it is shared onto
  *  a nest, so an unshared team's roster changes nothing. */
@@ -29,6 +30,16 @@ async function assertTeamRolesFit(
   members: Array<{ userId?: string | null; email?: string | null; role: string }>,
   force = false,
 ): Promise<void> {
+  // A member's role already on this team is where their change starts — never
+  // their seat elsewhere on the server (PO-1637). A share (force) is new to the
+  // nest, so everyone starts as a viewer there.
+  const current = new Map<string, string>();
+  if (!force) {
+    const row = (await getDb().get("SELECT members FROM teams WHERE id = ?", [teamId])) as
+      | { members?: string }
+      | undefined;
+    for (const m of parseMembers(row?.members)) current.set(m.userId, m.role);
+  }
   if (!force) {
     const shared = await getDb().get(
       "SELECT 1 AS x FROM nests WHERE shared_teams LIKE ? LIMIT 1",
@@ -45,7 +56,13 @@ async function assertTeamRolesFit(
       ])) as { id: string } | undefined;
       userId = u?.id ?? null;
     }
-    changes.push({ userId, next: permissionClass(teamRoleToPermission(m.role)) });
+    const was = userId ? current.get(userId) : undefined;
+    changes.push({
+      userId,
+      next: permissionClass(teamRoleToPermission(m.role)),
+      email: m.email ?? undefined,
+      from: was ? permissionClass(teamRoleToPermission(was)) : undefined,
+    });
   }
   await assertCanGrant(changes);
 }
@@ -99,32 +116,43 @@ function rowToTeam(row: TeamRow): Team {
 }
 
 /**
- * Enrich a team for the client: resolve the owner's email and flag each member
- * as `registered` (real account) vs an invited placeholder. One batched user
- * lookup for the members plus one for the owner.
+ * Enrich a team for the client: resolve the owner's email. Members carry no
+ * `registered` flag here: whether an address has an account is not a team
+ * owner's to learn (a shared server holds several organizations, PO-1638).
+ * Only a server admin's view adds it, through withRegistered.
  */
 async function enrichTeam(team: Team): Promise<Team> {
-  const db = getDb();
+  const owner = (await getDb().get("SELECT email FROM users WHERE id = ?", [
+    team.owner_id,
+  ])) as { email?: string } | undefined;
+  return { ...team, owner_email: owner?.email };
+}
+
+/**
+ * A server admin's view of a roster: each member flagged `registered` (a real
+ * account) vs an invited placeholder. Server admins administer the accounts
+ * and see the whole directory anyway; nobody else gets the flag, so adding an
+ * address to a team answers the same whether or not it has an account
+ * (PO-1638). One batched user lookup.
+ */
+export async function withRegistered<T extends { members: TeamMember[] }>(
+  team: T,
+  isServerAdmin: boolean,
+): Promise<T> {
+  if (!isServerAdmin) return team;
   const ids = team.members.map((m) => m.userId);
   const invited = new Map<string, number>();
   if (ids.length) {
-    const rows = (await db.all(
+    const rows = (await getDb().all(
       `SELECT id, is_invited FROM users WHERE id IN (${ids.map(() => "?").join(",")})`,
       ids,
     )) as Array<{ id: string; is_invited: number }>;
-    for (const r of rows) invited.set(r.id, r.is_invited);
+    for (const r of rows) invited.set(r.id, Number(r.is_invited));
   }
-  const owner = (await db.get("SELECT email FROM users WHERE id = ?", [
-    team.owner_id,
-  ])) as { email?: string } | undefined;
   return {
     ...team,
-    owner_email: owner?.email,
     // Unknown id (deleted user) → treat as not registered.
-    members: team.members.map((m) => ({
-      ...m,
-      registered: (invited.get(m.userId) ?? 1) === 0,
-    })),
+    members: team.members.map((m) => ({ ...m, registered: (invited.get(m.userId) ?? 1) === 0 })),
   };
 }
 
@@ -332,6 +360,7 @@ export async function deleteTeam(params: {
     throw new ForbiddenError("Only the team owner can delete this team.");
   }
   const db = getDb();
+  const nests = await nestsSharingTeam(params.teamId);
   // Delete + ref cleanup are one unit: shared_teams is a JSON blob with no FK,
   // so a crash between them would strand a {teamId, teamName} ref pointing at a
   // row that no longer exists, with nothing left to self-heal from.
@@ -339,6 +368,7 @@ export async function deleteTeam(params: {
     await tx.run("DELETE FROM teams WHERE id = ?", [params.teamId]);
     await removeTeamRefs(tx, params.teamId);
   });
+  await settleLostTeamAccess(nests, memberIds(row.members));
 }
 
 export async function addMember(params: {
@@ -379,6 +409,7 @@ export async function addMember(params: {
       { userId: resolvedId, email: resolvedEmail, role: params.role as TeamMemberRole },
     ];
   });
+  await settleGainedTeamAccess(await nestsSharingTeam(params.teamId), [resolvedId]);
   return enrichTeam(rowToTeam(await loadTeamRow(params.teamId)));
 }
 
@@ -447,13 +478,22 @@ export async function replaceTeamRoster(params: {
     );
   }
   await assertTeamRolesFit(params.teamId, params.members);
-  await mutateMembers(params.teamId, () =>
-    params.members.map((m) => ({
+  let dropped: string[] = [];
+  let added: string[] = [];
+  await mutateMembers(params.teamId, (before) => {
+    const kept = new Set(params.members.map((m) => m.userId));
+    dropped = before.map((m) => m.userId).filter((id) => !kept.has(id));
+    const had = new Set(before.map((m) => m.userId));
+    added = params.members.map((m) => m.userId).filter((id) => !had.has(id));
+    return params.members.map((m) => ({
       userId: m.userId,
       email: m.email,
       role: m.role,
-    })),
-  );
+    }));
+  });
+  const nests = await nestsSharingTeam(params.teamId);
+  await settleLostTeamAccess(nests, dropped);
+  await settleGainedTeamAccess(nests, added);
   return enrichTeam(rowToTeam(await loadTeamRow(params.teamId)));
 }
 
@@ -473,7 +513,11 @@ export async function updateMemberRole(params: {
   if (rank < OWNER_RANK && ROLE_RANK[params.role] > rank) {
     throw new ForbiddenError("You can't set a role higher than your own.");
   }
-  await assertTeamRolesFit(params.teamId, [{ userId: params.userId, role: params.role }]);
+  // 404 before the confirm, so a non-member id answers like a random one
+  // (PO-1816); the roster address names the person, which the caller can see.
+  const onTeam = parseMembers(row.members).find((m) => m.userId === params.userId);
+  if (!onTeam) throw new NotFoundError("Team member not found");
+  await assertTeamRolesFit(params.teamId, [{ userId: params.userId, email: onTeam.email, role: params.role }]);
   await mutateMembers(params.teamId, (members) => {
     const member = members.find((m) => m.userId === params.userId);
     if (!member) throw new NotFoundError("Team member not found");
@@ -500,6 +544,7 @@ export async function removeMember(params: {
     }
     return next;
   });
+  await settleLostTeamAccess(await nestsSharingTeam(params.teamId), [params.userId]);
   return enrichTeam(rowToTeam(await loadTeamRow(params.teamId)));
 }
 
@@ -604,7 +649,12 @@ export async function shareTeamWithNest(params: {
   allowAdmin?: boolean;
   /** Request origin, for building the notification's nest link. */
   baseUrl?: string;
+  /** Every member already holds their role on the nest (createTeamFromNest):
+   *  the share grants nothing new, so it asks no billing confirm, does not
+   *  turn stewardship on and tells nobody they were given access. */
+  fromNestMembers?: boolean;
 }): Promise<SharedTeamRef[]> {
+  await (await import("../nests/system-nest-guard.js")).assertNotSystemNest(params.nestId, "share");
   const db = getDb();
   let sharedMembers: TeamMember[] = [];
   let sharedTeamName = "";
@@ -613,7 +663,9 @@ export async function shareTeamWithNest(params: {
   const roster = (await db.get("SELECT members FROM teams WHERE id = ?", [params.teamId])) as
     | { members?: string }
     | undefined;
-  if (roster) await assertTeamRolesFit(params.teamId, parseMembers(roster.members), true);
+  // Made from the nest's own people, each at the role they already hold there:
+  // nobody's billed role rises, so there is nothing to confirm (walk W-4).
+  if (roster && !params.fromNestMembers) await assertTeamRolesFit(params.teamId, parseMembers(roster.members), true);
   const refs = await db.transaction(async (tx) => {
     const team = (await tx.get(
       "SELECT id, name, owner_id, members FROM teams WHERE id = ?",
@@ -667,13 +719,16 @@ export async function shareTeamWithNest(params: {
     const hasGovernanceRole = members.some(
       (m) => m.role === "viewer" || m.role === "editor",
     );
-    if (hasGovernanceRole) {
+    if (hasGovernanceRole && !params.fromNestMembers) {
       await tx.run("UPDATE nests SET stewardship_enabled = 1 WHERE id = ?", [
         params.nestId,
       ]);
     }
     return refs;
   });
+  // Made from the nest's own people: nobody gained anything, so nothing to settle or tell.
+  if (params.fromNestMembers) return refs;
+  await settleGainedAccess(params.nestId, sharedMembers.map((m) => m.userId));
 
   // Tell every team member the nest was shared with them: an email per
   // distinct role (each carries a different access level) plus an inbox row
@@ -725,13 +780,64 @@ export async function shareTeamWithNest(params: {
   return refs;
 }
 
+/**
+ * A team made from people already in the nest, and shared onto it, in one
+ * step (PO-1853 EX-10, friction audit F-3: "she types nothing she has already
+ * typed"). Each person keeps the role they hold on the nest (Viewer, Editor,
+ * Admin); the caller owns the team. Anyone named who is not a person added to
+ * the nest is refused, and nothing is made. Only a nest owner or admin may
+ * call it (checked here, first). REST POST /nests/:id/teams with
+ * `name` + `members`; MCP context_nest_teams action "create".
+ */
+export async function createTeamFromNest(params: {
+  nestId: string;
+  name: string;
+  members: unknown;
+  callerUserId: string;
+  allowAdmin?: boolean;
+  baseUrl?: string;
+}): Promise<{ team: Team; teams: SharedTeamRef[] }> {
+  // The gate comes first, for REST and MCP alike: a non-admin is refused
+  // before any team row exists, and never reaches the "not in this nest"
+  // answer below, which would let them probe who is in the nest.
+  const { isNestAdmin } = await import("../auth/systems.js");
+  if (!(await isNestAdmin(params.nestId, params.callerUserId))) {
+    throw new ForbiddenError("Only a nest owner or admin can make a team from its people.");
+  }
+  if (!Array.isArray(params.members) || params.members.some((m) => typeof m !== "string")) {
+    throw new ValidationError("members must be a list of email addresses of people in this nest.");
+  }
+  const wanted = [...new Set((params.members as string[]).map((m) => m.trim().toLowerCase()).filter(Boolean))];
+  if (wanted.length === 0) throw new ValidationError("Pick at least one person from this nest.");
+  const { addedToNest, listNestPeople } = await import("../nests/people-service.js");
+  const { resolveNestAccess } = await import("../shared/access.js");
+  const people = new Map((await listNestPeople(params.nestId)).filter((p) => p.userId && addedToNest(p)).map((p) => [p.email.toLowerCase(), p]));
+  const members: TeamMember[] = [];
+  for (const email of wanted) {
+    const p = people.get(email);
+    if (!p) throw new ValidationError(`${email} is not in this nest. Add them to the nest first.`);
+    if (p.userId === params.callerUserId) continue; // the caller owns the team
+    const role = collabPermToRole((await resolveNestAccess(params.nestId, p.userId!)).permission);
+    members.push({ userId: p.userId!, email: p.email, role: (role === "owner" ? "admin" : role ?? "viewer") as TeamMemberRole });
+  }
+  const team = await createTeam({ name: params.name, ownerId: params.callerUserId });
+  try {
+    const made = members.length ? await replaceTeamRoster({ teamId: team.id, members, callerUserId: params.callerUserId }) : await enrichTeam(team);
+    const teams = await shareTeamWithNest({ ...params, teamId: team.id, fromNestMembers: true });
+    return { team: made, teams };
+  } catch (err) {
+    await deleteTeam({ teamId: team.id, callerUserId: params.callerUserId }).catch(() => {});
+    throw err;
+  }
+}
+
 /** Remove a team's share from a nest. */
 export async function unshareTeamFromNest(params: {
   nestId: string;
   teamId: string;
 }): Promise<SharedTeamRef[]> {
   const db = getDb();
-  return db.transaction(async (tx) => {
+  const next = await db.transaction(async (tx) => {
     const nest = (await tx.get("SELECT shared_teams FROM nests WHERE id = ?", [
       params.nestId,
     ])) as { shared_teams?: string } | undefined;
@@ -747,7 +853,20 @@ export async function unshareTeamFromNest(params: {
     ]);
     return next;
   });
+  const team = (await db.get("SELECT members FROM teams WHERE id = ?", [params.teamId])) as { members?: string } | undefined;
+  await settleLostTeamAccess([params.nestId], memberIds(team?.members));
+  return next;
 }
+
+/** The nests a team is shared onto (read before a change that may end that). */
+async function nestsSharingTeam(teamId: string): Promise<string[]> {
+  const rows = (await getDb().all("SELECT id, shared_teams FROM nests WHERE shared_teams LIKE ?", [
+    `%${teamId}%`,
+  ])) as Array<{ id: string; shared_teams?: string }>;
+  return rows.filter((n) => parseSharedTeams(n.shared_teams).some((r) => r.teamId === teamId)).map((n) => n.id);
+}
+
+const memberIds = (json: string | null | undefined) => parseMembers(json).map((m) => m.userId);
 
 /** Refresh the cached teamName in every nest that shares this team. */
 async function refreshTeamNameRefs(

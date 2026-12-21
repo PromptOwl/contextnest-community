@@ -15,7 +15,7 @@
  */
 import { v4 as uuid } from "uuid";
 import { getDb } from "../db/client.js";
-import { ValidationError } from "../shared/errors.js";
+import { ConflictError, ValidationError } from "../shared/errors.js";
 import { assertCanGrant, permissionClass } from "../auth/seats.js";
 import { sendEmailToRecipient } from "../notify/email.js";
 import {
@@ -149,10 +149,34 @@ export async function createGrant(params: {
   userId: string;
   role: GrantRole;
   grantedBy: string;
+  /** The address the caller named, echoed in a billing confirm. */
+  email?: string;
   /** Request origin for the email link; falls back to PUBLIC_BASE_URL. */
   baseUrl?: string;
+  /** Set only by the chat membership routes (chat/containers.ts addPersonMember). */
+  chatMembership?: boolean;
+  /** false: no "shared with you" email (#general joins: the nest share told them). */
+  notify?: boolean;
 }): Promise<GrantRow> {
   const { nestId, targetType, target, userId, role, grantedBy } = params;
+  await (await import("../nests/system-nest-guard.js")).assertNotSystemNest(nestId, "share");
+  // A channel's own nest (PO-1555): no share grants into it.
+  await (await import("../chat/chat-nests.js")).assertMembershipFollowsChannel(nestId);
+  // A grant on a conversation or a private channel node IS its membership
+  // (team chat C2), and through it the reader list of a channel's own nest
+  // (PO-1555). Only the chat routes make one: a share from MCP context_grant
+  // or an approved access request would let a nest admin who is not in the
+  // channel add themselves (PO-1555 review R1).
+  if (!params.chatMembership && targetType === "document") {
+    const { isConversationId, isPrivateContainer } = await import("../chat/containers.js");
+    const { isChannelId } = await import("../channels/channel-node.js");
+    const t = target.trim();
+    if (isConversationId(t) || (isChannelId(t) && (await isPrivateContainer(nestId, t)))) {
+      throw new ConflictError(
+        "This document is a chat conversation or a private channel: its members are managed through the chat routes (invite, join, leave), not as shares.",
+      );
+    }
+  }
   if (!["document", "folder"].includes(targetType)) {
     throw new ValidationError("target_type must be document | folder");
   }
@@ -169,15 +193,18 @@ export async function createGrant(params: {
       throw new ValidationError("folder target must name a subfolder, not the nest root");
     }
   }
-  await assertCanGrant([{ userId, next: permissionClass(role) }]);
   const db = getDb();
-  const now = new Date().toISOString();
   // Never shadow the nest owner (they already have everything) — but that's a
   // route-level concern; here we just upsert by (nest, type, target, user).
   const existing = (await db.get(
-    "SELECT id FROM grants WHERE nest_id = ? AND target_type = ? AND target = ? AND user_id = ?",
+    "SELECT id, role FROM grants WHERE nest_id = ? AND target_type = ? AND target = ? AND user_id = ?",
     [nestId, targetType, target, userId],
-  )) as { id: string } | undefined;
+  )) as { id: string; role: string } | undefined;
+  // `from` is this grant's own level, never the person's seat elsewhere (PO-1637).
+  await assertCanGrant([
+    { userId, next: permissionClass(role), email: params.email, from: existing ? permissionClass(existing.role) : undefined },
+  ]);
+  const now = new Date().toISOString();
   if (existing) {
     await db.run(
       "UPDATE grants SET role = ?, granted_by = ?, updated_at = ? WHERE id = ?",
@@ -191,7 +218,7 @@ export async function createGrant(params: {
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [id, nestId, targetType, target, userId, role, grantedBy, now, now],
   );
-  void emailGrantee(params);
+  if (params.notify !== false) void emailGrantee(params);
   return (await db.get("SELECT * FROM grants WHERE id = ?", [id])) as GrantRow;
 }
 

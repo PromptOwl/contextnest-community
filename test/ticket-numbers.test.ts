@@ -500,4 +500,21 @@ describe("stage order", () => {
   it("rejects a bad stage name", async () => {
     expect((await rules({ stage_order: ["no spaces!"] })).status).toBe(400);
   });
+  it("po-1608: saves a display name and colour per stage, the key unchanged", async () => {
+    const r = await rules({
+      exclusive_namespaces: ["stage"],
+      stage_order: ["backlog", "in-progress", "done"],
+      stage_styles: { "in-progress": { label: " Doing ", color: "sky" }, backlog: { label: "" } },
+    });
+    expect(r.status).toBe(200);
+    expect(r.data.task_rules.stage_order).toEqual(["backlog", "in-progress", "done"]);
+    // An empty style is dropped rather than stored.
+    expect(r.data.task_rules.stage_styles).toEqual({ "in-progress": { label: "Doing", color: "sky" } });
+  });
+  it("po-1608: refuses a style for a stage not in the order, an unknown colour or a long name", async () => {
+    const base = { stage_order: ["backlog", "done"] };
+    expect((await rules({ ...base, stage_styles: { nope: { label: "X" } } })).status).toBe(400);
+    expect((await rules({ ...base, stage_styles: { backlog: { color: "chartreuse" } } })).status).toBe(400);
+    expect((await rules({ ...base, stage_styles: { backlog: { label: "x".repeat(25) } } })).status).toBe(400);
+  });
 });

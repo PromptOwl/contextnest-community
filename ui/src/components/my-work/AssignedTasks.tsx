@@ -8,7 +8,10 @@ import { useMemo, useState } from "react";
 import { Check, Loader2, Search, X } from "lucide-react";
 import type { AssignedItem } from "../../lib/api";
 import { BlockedBadge, DueChip, PriorityIcon } from "../board/CardParts";
+import { useQueries } from "@tanstack/react-query";
 import { stageTone } from "../../lib/tones";
+import { reads } from "../../lib/queries";
+import { stageStyle } from "../../lib/task-details";
 import {
   DEFAULT_TASK_FILTERS,
   isDefaultTaskFilters,
@@ -55,6 +58,11 @@ export function AssignedTasks({ items, today, loadingDone, onStatusChange, onOpe
   const [showAll, setShowAll] = useState(false);
 
   const stages = useMemo(() => stagesOf(items), [items]);
+  // Each nest names and colours its own stages (Settings → Stages). Cached, one per nest.
+  const nestIds = useMemo(() => [...new Set(items.map((a) => a.nest_id))], [items]);
+  const settings = useQueries({ queries: nestIds.map((id) => reads.settings(id)) });
+  const styleOf = (nestId: string, stage: string) =>
+    stageStyle((settings[nestIds.indexOf(nestId)]?.data as any)?.task_rules, stage);
   const shown = useMemo(
     () => sortTasks(items.filter((a) => matchesTaskFilters(a, filters, today)), today),
     [items, filters, today],
@@ -224,9 +232,9 @@ export function AssignedTasks({ items, today, loadingDone, onStatusChange, onOpe
                   <span className={`min-w-0 flex-1 truncate ${a.done ? "text-muted-foreground line-through" : ""}`}>{a.title}</span>
                   {stage && (
                     <span
-                      className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide ${stageTone(stage) ?? "bg-muted text-muted-foreground"}`}
+                      className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide ${stageTone(stage, styleOf(a.nest_id, stage).color) ?? "bg-muted text-muted-foreground"}`}
                     >
-                      {stage}
+                      {styleOf(a.nest_id, stage).label || stage}
                     </span>
                   )}
                   {!a.done && <BlockedBadge count={a.open_blockers ?? 0} />}

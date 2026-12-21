@@ -23,7 +23,7 @@ import { v4 as uuid } from "uuid";
 import { getDb } from "../db/client.js";
 import type { SqlParam } from "../db/adapter.js";
 import { nowExpr, nowMsExpr } from "../db/sql.js";
-import { config } from "../config.js";
+import { config, isEmailish } from "../config.js";
 import { ANON_USER_ID } from "../shared/constants.js";
 import { AppError, NotFoundError, ValidationError } from "../shared/errors.js";
 import { assertSafeNodeId } from "../shared/node-id.js";
@@ -52,6 +52,7 @@ import { dispatchEvent } from "../notify/dispatch.js";
 import { personaHomeNests } from "../metacognition/store.js";
 import { notifyNestEvent } from "../notify/notify.js";
 import { sendEmailToRecipient } from "../notify/email.js";
+import { isConversationId } from "../chat/containers.js";
 
 export type AccessTargetType = "node" | "folder" | "nest";
 export type AccessLevel = "read" | "write";
@@ -79,6 +80,10 @@ export interface AccessRequest {
   resolution_note: string | null;
   /** The agent run that filed it, when one did (migration 060). */
   run_id: string | null;
+  /** PO-1625: the member who asked an owner to invite the requester after
+   *  mentioning them (migration 111). Null when the requester asked for
+   *  themselves. The requester never asked and is not told about it. */
+  invited_by: string | null;
   /** Human label: the document title, the folder path, or the nest name. */
   title?: string;
 }
@@ -239,6 +244,7 @@ function rowToRequest(row: any): AccessRequest {
     resolved_at: row.resolved_at ?? null,
     resolution_note: row.resolution_note ?? null,
     run_id: row.run_id ?? null,
+    invited_by: row.invited_by ?? null,
   };
 }
 
@@ -324,6 +330,26 @@ export async function accessRequestHint(params: {
   };
 }
 
+/** TooSoonError when this requester was denied this target within
+ *  ASK_AGAIN_AFTER_MS. */
+async function assertNotRecentlyDenied(nestId: string, requesterId: string, target: AccessTarget): Promise<void> {
+  const cutoff = sqlTime(new Date(Date.now() - ASK_AGAIN_AFTER_MS));
+  const recentDenial = (await getDb().get(
+    `SELECT resolved_at FROM access_requests
+      WHERE nest_id = ? AND requester_id = ? AND target_type = ? AND target_id = ?
+        AND status = 'denied' AND resolved_at > ?
+      ORDER BY resolved_at DESC LIMIT 1`,
+    [nestId, requesterId, target.type, target.id, cutoff],
+  )) as { resolved_at: string } | undefined;
+  if (recentDenial) {
+    const deniedAt = parseSqlTime(recentDenial.resolved_at);
+    const minutes = Number.isFinite(deniedAt)
+      ? Math.max(1, Math.ceil((deniedAt + ASK_AGAIN_AFTER_MS - Date.now()) / 60_000))
+      : Math.round(ASK_AGAIN_AFTER_MS / 60_000);
+    throw new TooSoonError(minutes);
+  }
+}
+
 /**
  * File an access request. Returns the existing pending one (created: false)
  * rather than a second row when the caller already asked for this target.
@@ -341,6 +367,14 @@ export async function createAccessRequest(params: {
   note?: unknown;
   /** Request origin, for the notification links. */
   baseUrl?: string;
+  /**
+   * Server-side callers only, never from a request body: the person has a
+   * reason to ask for this NEST that does not come from seeing it — a Slack
+   * account link from a card in a conversation bound to it (PO-1624). Skips
+   * the "can see the target" 404 for a nest target only; every other rule
+   * (dedupe, the pending cap, the denial cooldown) still applies.
+   */
+  viaSurfaceLink?: boolean;
 }): Promise<{ request: AccessRequest; created: boolean }> {
   const { nestId, requesterId, requesterEmail } = params;
   const target = normalizeAccessTarget(nestId, params.targetType, params.targetId);
@@ -364,7 +398,8 @@ export async function createAccessRequest(params: {
   const visible =
     kind === "persona"
       ? await personaSeesTarget(nestId, target)
-      : await canSeeTarget(nestId, requesterId, requesterEmail, target);
+      : (params.viaSurfaceLink === true && target.type === "nest") ||
+        (await canSeeTarget(nestId, requesterId, requesterEmail, target));
   if (!visible) {
     throw new NotFoundError(
       target.type === "nest" ? "Nest not found" : `${target.type === "node" ? "Node" : "Folder"} not found`,
@@ -407,21 +442,7 @@ export async function createAccessRequest(params: {
   // can never switch the cooldown off; the clock only shapes the message.
   // The text comparison relies on resolved_at staying in that second-
   // resolution format (decideAccessRequest writes it with nowExpr).
-  const cutoff = sqlTime(new Date(Date.now() - ASK_AGAIN_AFTER_MS));
-  const recentDenial = (await db.get(
-    `SELECT resolved_at FROM access_requests
-      WHERE nest_id = ? AND requester_id = ? AND target_type = ? AND target_id = ?
-        AND status = 'denied' AND resolved_at > ?
-      ORDER BY resolved_at DESC LIMIT 1`,
-    [nestId, requesterId, target.type, target.id, cutoff],
-  )) as { resolved_at: string } | undefined;
-  if (recentDenial) {
-    const deniedAt = parseSqlTime(recentDenial.resolved_at);
-    const minutes = Number.isFinite(deniedAt)
-      ? Math.max(1, Math.ceil((deniedAt + ASK_AGAIN_AFTER_MS - Date.now()) / 60_000))
-      : Math.round(ASK_AGAIN_AFTER_MS / 60_000);
-    throw new TooSoonError(minutes);
-  }
+  await assertNotRecentlyDenied(nestId, requesterId, target);
 
   const id = uuid();
   try {
@@ -459,6 +480,185 @@ export async function createAccessRequest(params: {
   return { request, created: true };
 }
 
+/** Most invite asks one member may have waiting in one nest (PO-1625). */
+export const MAX_PENDING_INVITES_PER_NEST = 10;
+
+/** 409: this nest takes no invites (a chat container nest, PO-1555). */
+export class NoInvitesError extends AppError {
+  constructor() {
+    super(409, "This nest belongs to a private channel. Its readers are the channel's members: add the person to the channel instead.");
+    this.name = "NoInvitesError";
+  }
+}
+
+/**
+ * What an invite ask answers, whoever it names. It carries the address the
+ * asker typed and nothing about any account: no request id, no user id, no
+ * "already asked" flag. See createInviteRequest.
+ */
+export interface InviteAskReceipt {
+  nest_id: string;
+  /** "nest" (read) for someone outside the nest; "node" (write) for someone on
+   *  its roster who cannot edit the document named (PO-1788). */
+  target_type: "nest" | "node";
+  target_id: string;
+  level: "read" | "write";
+  status: "pending";
+  requested_by: string;
+  invited_by: string;
+  note: string | null;
+}
+
+/**
+ * "Ask an owner to invite Sal" (PO-1625). A member who mentioned someone
+ * outside the nest, and who may not share it, files this. It is an ordinary
+ * nest-level `read` access request FOR the invitee (requester_id is theirs,
+ * so approving grants through the usual addCollaborator path, with the usual
+ * invite notification and billing check), with `invited_by` naming the
+ * member who asked.
+ *
+ * The response body never depends on whether the address has an account
+ * (tenancy audit 2026-12-05). The cap (filed asks only) and response time can
+ * still hint; the route needs the people directory on, which lists every
+ * account anyway. So every
+ * ask that gets past the checks about the ASKER (roster, nest, directory,
+ * a well-formed address, their own cap) answers the same 201 receipt, and
+ * what happens behind it differs:
+ *   - a person with an account and no access yet: one pending request per
+ *     invitee per nest (asking again keeps it), every admin told;
+ *   - no account, not a person (a system, an agent), access only through the
+ *     nest's visibility, or a denial in the last hour: nothing is filed and
+ *     nobody is told.
+ * Someone on the nest's roster is refused (400) unless the ask names a
+ * document (`nodeId`, PO-1788): the asker can see the roster, so that answer
+ * says nothing new. With a document, the ask is for that roster member to
+ * EDIT it: a `node` / `write` request the owners approve into a document
+ * grant (grantRequested). A document named for someone outside the nest is
+ * ignored: they are asked into the nest, exactly as without it.
+ *
+ * Rules about the asker, which answer the same whoever is named:
+ *   - on the nest's roster (canSeeRoster), or the 404 a hidden nest gives;
+ *   - the people directory on: with it off this route is not offered;
+ *   - at most MAX_PENDING_INVITES_PER_NEST pending asks per asker per nest
+ *     (429), checked before anyone is looked up;
+ *   - never for a chat container nest (409), or an archived one.
+ * Nothing is granted here.
+ */
+export async function createInviteRequest(params: {
+  nestId: string;
+  askerId: string;
+  askerEmail: string;
+  inviteEmail: unknown;
+  /** PO-1788: the document a roster member should be able to edit. */
+  nodeId?: unknown;
+  note?: unknown;
+  baseUrl?: string;
+}): Promise<InviteAskReceipt> {
+  const { nestId, askerId } = params;
+  const asker = params.askerEmail.toLowerCase();
+  const { canSeeRoster, listNestPeople } = await import("../nests/people-service.js");
+  const roster = await listNestPeople(nestId);
+  if ((await requesterKind(askerId, nestId)) !== "person" || !(await canSeeRoster(nestId, askerId, asker, roster))) {
+    throw new NotFoundError("Nest not found");
+  }
+  const { nestTakesInvites } = await import("../mentions/invite-offer.js");
+  if (!(await nestTakesInvites(nestId))) throw new NoInvitesError();
+  const access = await resolveNestAccess(nestId, askerId);
+  if (access.archived) {
+    throw new ValidationError("This nest is archived, so it is read-only. Ask an owner to restore it.");
+  }
+  const email = typeof params.inviteEmail === "string" ? params.inviteEmail.trim().toLowerCase() : "";
+  if (!email) throw new ValidationError("invite_email is required");
+  if (!isEmailish(email)) throw new ValidationError("Enter a valid email address.");
+  if (email === asker) throw new ValidationError("You are already in this nest.");
+  // The roster is the asker's to see, so naming someone on it is no news.
+  const onRoster = roster.some((p) => p.email.toLowerCase() === email);
+  const rawNode = typeof params.nodeId === "string" ? params.nodeId.trim() : "";
+  if (onRoster && !rawNode) {
+    throw new ValidationError(`${email} is already in this nest.`);
+  }
+  // With the people directory off, asking for someone outside the nest would
+  // confirm an account exists, so it is refused, the same for every address.
+  // A roster member's document ask stays open (rollup 4 red team F2): the
+  // asker can see the roster, so it says nothing new.
+  if (!onRoster && !config.PEOPLE_SUGGEST_ALL_USERS) {
+    throw new ValidationError("Ask a nest owner or admin to share the nest from Collaborators.");
+  }
+  // PO-1788: a roster member who cannot edit this document. The asker must be
+  // able to open it (they named the person on it); the request is for edit.
+  const nodeId = onRoster ? assertSafeNodeId(rawNode) : null;
+  if (nodeId && !(await canSeeTarget(nestId, askerId, asker, { type: "node", id: nodeId }))) {
+    throw new NotFoundError("Node not found");
+  }
+  const db = getDb();
+  // The asker's own cap, before anyone is looked up: the same 429 whoever is named.
+  const open = (await db.get(
+    "SELECT COUNT(*) AS n FROM access_requests WHERE nest_id = ? AND invited_by = ? AND status = 'pending'",
+    [nestId, asker],
+  )) as { n: number | string };
+  if (Number(open.n) >= MAX_PENDING_INVITES_PER_NEST) {
+    throw new AppError(
+      429,
+      `You already have ${MAX_PENDING_INVITES_PER_NEST} invites waiting for an owner in this nest. Wait for an answer first.`,
+    );
+  }
+  const note =
+    typeof params.note === "string" && params.note.trim() ? params.note.trim().slice(0, MAX_NOTE) : null;
+  const target: AccessTarget = nodeId ? { type: "node", id: nodeId } : { type: "nest", id: nestId };
+  const level: AccessLevel = nodeId ? "write" : "read";
+  const receipt: InviteAskReceipt = {
+    nest_id: nestId,
+    target_type: target.type as "nest" | "node",
+    target_id: target.id,
+    level,
+    status: "pending",
+    requested_by: email,
+    invited_by: asker,
+    note,
+  };
+
+  const invitee = (await db.get("SELECT id, email FROM users WHERE LOWER(email) = ?", [email])) as
+    | { id: string; email: string }
+    | undefined;
+  if (!invitee || (await requesterKind(invitee.id, nestId)) !== "person") return receipt;
+  if (nodeId) {
+    const { canUserEdit } = await import("./stewardship-service.js");
+    if ((await canUserEdit(nestId, nodeId, invitee.email)).allowed) return receipt;
+  } else {
+    const held = await resolveNestAccess(nestId, invitee.id);
+    if (permissionLevel(held.permission) >= permissionLevel("read")) return receipt;
+  }
+  const pendingSql = `SELECT id FROM access_requests
+      WHERE nest_id = ? AND requester_id = ? AND target_type = ? AND target_id = ? AND status = 'pending'`;
+  const pending = await db.get(pendingSql, [nestId, invitee.id, target.type, target.id]);
+  if (pending) return receipt;
+  try {
+    await assertNotRecentlyDenied(nestId, invitee.id, target);
+  } catch (err) {
+    // A recent denial is the owners' answer already given: file nothing, tell
+    // no one, and answer like any ask (a 429 would say the account exists).
+    if (err instanceof TooSoonError) return receipt;
+    throw err;
+  }
+
+  const id = uuid();
+  try {
+    await db.run(
+      `INSERT INTO access_requests
+         (id, nest_id, requester_id, requested_by, target_type, target_id, level, note, invited_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ${nowMsExpr(db)})`,
+      [id, nestId, invitee.id, invitee.email.toLowerCase(), target.type, target.id, level, note, asker],
+    );
+  } catch (err) {
+    // Lost a race to an identical ask: that one stands.
+    const winner = await db.get(pendingSql, [nestId, invitee.id, target.type, target.id]);
+    if (winner) return receipt;
+    throw err;
+  }
+  await notifyAccessRequested((await getAccessRequest(id))!, params.baseUrl);
+  return receipt;
+}
+
 export async function listAccessRequests(params: {
   /** Newest first, at most this many (default 200). */
   limit?: number;
@@ -486,8 +686,12 @@ export async function listAccessRequests(params: {
     args.push(status);
   }
   if (params.requesterId) {
-    where.push("requester_id = ?");
-    args.push(params.requesterId);
+    // "Mine" is what this person asked for: their own asks, and the invites
+    // they asked an owner for (PO-1625). An invite ask is filed FOR someone
+    // (requester_id is the invitee's) who never asked: it is not theirs
+    // (walk-through W-3).
+    where.push("((requester_id = ? AND invited_by IS NULL) OR invited_by = (SELECT LOWER(email) FROM users WHERE id = ?))");
+    args.push(params.requesterId, params.requesterId);
   }
   const rows = (await getDb().all(
     `SELECT * FROM access_requests${where.length ? ` WHERE ${where.join(" AND ")}` : ""}
@@ -503,7 +707,7 @@ export async function listAccessRequests(params: {
     let title: string;
     if (r.target_type === "node") {
       if (!titlesByNest.has(r.nest_id)) titlesByNest.set(r.nest_id, await buildTitleMap(r.nest_id));
-      title = titlesByNest.get(r.nest_id)!.get(r.target_id) ?? (await titleForNode(r.nest_id, r.target_id));
+      title = titlesByNest.get(r.nest_id)!.get(r.target_id) || (await titleForNode(r.nest_id, r.target_id));
     } else if (r.target_type === "folder") {
       title = prettyFolderPath(r.target_id);
     } else {
@@ -540,6 +744,7 @@ async function grantRequested(
       userId,
       role: level,
       grantedBy: decidedByEmail,
+      email: request.requested_by,
       baseUrl,
     });
     return;
@@ -553,7 +758,7 @@ async function grantRequested(
     // Only ever an upgrade: approving "write" must not demote an admin who
     // asked while a cap was in force.
     if (permissionLevel(existing.permission) >= permissionLevel(level)) return;
-    await assertCanGrant([{ userId, next: permissionClass(level) }]);
+    await assertCanGrant([{ userId, next: permissionClass(level), email: request.requested_by, from: permissionClass(existing.permission) }]);
     await db.run("UPDATE nest_collaborators SET permission = ? WHERE id = ?", [level, existing.id]);
     return;
   }
@@ -561,6 +766,7 @@ async function grantRequested(
     nestId,
     userId,
     permission: level,
+    email: request.requested_by,
     grantedByUserId: decidedById,
     grantedByEmail: decidedByEmail,
     baseUrl,
@@ -605,6 +811,12 @@ export async function decideAccessRequest(params: {
   // Denying stays possible so the queue can still be cleared.
   if (approve && (await resolveNestAccess(params.nestId, params.decidedById)).archived) {
     throw new ValidationError("This nest is archived, so access can't be granted. Restore it first, or deny the request.");
+  }
+  // An invite into a chat container nest is never granted (PO-1555, PO-1625),
+  // even if one was filed before the nest became one.
+  if (approve && pending.invited_by) {
+    const { nestTakesInvites } = await import("../mentions/invite-offer.js");
+    if (!(await nestTakesInvites(params.nestId))) throw new NoInvitesError();
   }
   const note = params.note?.trim() ? params.note.trim().slice(0, MAX_NOTE) : null;
   const db = getDb();
@@ -659,6 +871,8 @@ async function targetContext(
 ): Promise<{ docTitle: string; path: string; link: string; noun: string }> {
   if (request.target_type === "node") {
     const ctx = await buildDocContext(request.nest_id, request.target_id, baseUrl);
+    // A conversation's title is its people's names: name the kind, or it reads as access to a person (po-1883).
+    if (isConversationId(request.target_id)) return { docTitle: "a conversation", path: ctx.path, link: ctx.link, noun: "conversation" };
     return { docTitle: ctx.docTitle, path: ctx.path, link: ctx.link, noun: "document" };
   }
   const name = await nestName(request.nest_id);
@@ -675,9 +889,10 @@ const excerpt = (note: string | null) =>
   note ? ` — "${note.length > 140 ? `${note.slice(0, 140)}…` : note}"` : "";
 
 async function notifyAccessRequested(request: AccessRequest, baseUrl?: string): Promise<void> {
+  if (request.invited_by) return notifyInviteRequested(request, baseUrl);
   try {
     const ctx = await targetContext(request, baseUrl);
-    const label = `${ctx.noun === "document" ? "" : `${ctx.noun} `}"${ctx.docTitle}"`;
+    const label = ctx.noun === "conversation" ? ctx.docTitle : `${ctx.noun === "document" ? "" : `${ctx.noun} `}"${ctx.docTitle}"`;
     const noteText = request.note ? ` — "${request.note}"` : "";
     const admins = (await nestAdminEmails(request.nest_id)).filter(
       (e) => e !== request.requested_by.toLowerCase(),
@@ -693,7 +908,8 @@ async function notifyAccessRequested(request: AccessRequest, baseUrl?: string): 
     // and a short line keeps one person's text from taking over a channel.
     // (Slack text is escaped downstream — escapeMrkdwn — so `<!channel>` in a
     // note posts as literal text.)
-    const line = `${request.requested_by} asked for ${levelWord(request.level)} access to ${ctx.noun} *${ctx.docTitle}*${excerpt(request.note)}`;
+    const what = ctx.noun === "conversation" ? ctx.docTitle : `${ctx.noun} *${ctx.docTitle}*`;
+    const line = `${request.requested_by} asked for ${levelWord(request.level)} access to ${what}${excerpt(request.note)}`;
     void dispatchEvent({
       kind: "access_requested",
       nestId: request.nest_id,
@@ -718,11 +934,95 @@ async function notifyAccessRequested(request: AccessRequest, baseUrl?: string): 
   }
 }
 
-async function notifyAccessDecided(request: AccessRequest, baseUrl?: string): Promise<void> {
+/** "to invite sal to view nest "Fernhill"" or (PO-1788) "to let dana edit "Service Line"". */
+function inviteWhat(request: AccessRequest, title: string, mark: string): string {
+  const t = mark ? `${mark}${title}${mark}` : `"${title}"`;
+  return request.target_type === "node"
+    ? `to let ${request.requested_by} edit ${t}`
+    : `to invite ${request.requested_by} to view nest ${t}`;
+}
+
+/**
+ * PO-1625: a member asked the owners to invite someone. The admins hear who
+ * asked and for whom. The person to be invited hears nothing: they did not
+ * ask, and approval sends them the ordinary invite (addCollaborator).
+ */
+async function notifyInviteRequested(request: AccessRequest, baseUrl?: string): Promise<void> {
+  try {
+    const ctx = await targetContext(request, baseUrl);
+    const asker = request.invited_by!;
+    const noteText = request.note ? ` — "${request.note}"` : "";
+    const admins = (await nestAdminEmails(request.nest_id)).filter((e) => e !== asker);
+    await inboxInsert(
+      request.nest_id,
+      admins,
+      "access_requested",
+      request.id,
+      `${asker} asked ${inviteWhat(request, ctx.docTitle, "")}${noteText}`,
+    );
+    const line = `${asker} asked ${inviteWhat(request, ctx.docTitle, "*")}${excerpt(request.note)}`;
+    void dispatchEvent({
+      kind: "access_requested",
+      nestId: request.nest_id,
+      subjectId: request.target_id,
+      actor: asker,
+      message: line,
+    });
+    void notifyNestEvent(request.nest_id, `:key: ${line}`, undefined, { skipEmail: true });
+    if (admins.length > 0) {
+      void sendEmailToRecipient(admins, {
+        status: "access_requested",
+        docTitle: ctx.docTitle,
+        path: ctx.path,
+        link: ctx.link,
+        actor: asker,
+        permission: request.level,
+        note: `Invite ${request.requested_by}${request.note ? `: ${request.note}` : ""}`,
+      }, { nestId: request.nest_id });
+    }
+  } catch (err) {
+    console.error("[notify] invite request fan-out failed", request.nest_id, request.id, err);
+  }
+}
+
+/** PO-1625: the answer goes to the member who asked, never to the invitee. */
+async function notifyInviteDecided(request: AccessRequest, baseUrl?: string): Promise<void> {
   try {
     const approved = request.status === "approved";
     const ctx = await targetContext(request, baseUrl);
-    const label = `${ctx.noun === "document" ? "" : `${ctx.noun} `}"${ctx.docTitle}"`;
+    const by = request.resolved_by ?? "an admin";
+    const asker = request.invited_by!;
+    const noteText = request.resolution_note ? ` — "${request.resolution_note}"` : "";
+    await markNotificationsReadBySubject(request.id, "access_requested");
+    if (asker.toLowerCase() !== by.toLowerCase()) {
+      await inboxInsert(
+        request.nest_id,
+        [asker],
+        approved ? "access_approved" : "access_denied",
+        request.id,
+        approved
+          ? `${by} approved your ask ${inviteWhat(request, ctx.docTitle, "")}`
+          : `${by} did not approve your ask ${inviteWhat(request, ctx.docTitle, "")}${noteText}`,
+      );
+    }
+    void dispatchEvent({
+      kind: approved ? "access_approved" : "access_denied",
+      nestId: request.nest_id,
+      subjectId: request.target_id,
+      actor: by,
+      message: `${by} ${approved ? "approved" : "denied"} ${asker}'s ask ${inviteWhat(request, ctx.docTitle, "*")}${excerpt(request.resolution_note)}`,
+    });
+  } catch (err) {
+    console.error("[notify] invite decision fan-out failed", request.nest_id, request.id, err);
+  }
+}
+
+async function notifyAccessDecided(request: AccessRequest, baseUrl?: string): Promise<void> {
+  if (request.invited_by) return notifyInviteDecided(request, baseUrl);
+  try {
+    const approved = request.status === "approved";
+    const ctx = await targetContext(request, baseUrl);
+    const label = ctx.noun === "conversation" ? ctx.docTitle : `${ctx.noun === "document" ? "" : `${ctx.noun} `}"${ctx.docTitle}"`;
     const by = request.resolved_by ?? "an admin";
     const noteText = request.resolution_note ? ` — "${request.resolution_note}"` : "";
     // The ask is no longer actionable for any admin who got it.
@@ -752,7 +1052,7 @@ async function notifyAccessDecided(request: AccessRequest, baseUrl?: string): Pr
       nestId: request.nest_id,
       subjectId: request.target_id,
       actor: by,
-      message: `${by} ${approved ? "approved" : "denied"} ${request.requested_by}'s request to ${levelWord(request.level)} ${ctx.noun} *${ctx.docTitle}*${excerpt(request.resolution_note)}`,
+      message: `${by} ${approved ? "approved" : "denied"} ${request.requested_by}'s request to ${levelWord(request.level)} ${ctx.noun === "conversation" ? ctx.docTitle : `${ctx.noun} *${ctx.docTitle}*`}${excerpt(request.resolution_note)}`,
     });
   } catch (err) {
     console.error("[notify] access decision fan-out failed", request.nest_id, request.id, err);

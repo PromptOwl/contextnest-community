@@ -1,6 +1,6 @@
 import { Hono } from "hono";
-import { surfaceEditsHiddenFor, isHidden, seesSurfaceDrafts } from "../surfaces/draft-visibility.js";
-import { approvedReadableBody, swapSurfaceEditBodies } from "./readable-body.js";
+import { isHidden, seesSurfaceDrafts, hiddenSurfaceEdits } from "../surfaces/draft-visibility.js";
+import { approvedReadableBody, runnableVersion, swapSurfaceEditBodies } from "./readable-body.js";
 import type { ContextNode } from "@promptowl/contextnest-engine";
 import type { AuthEnv } from "../auth/middleware.js";
 import { engineCache } from "./engine.js";
@@ -16,7 +16,8 @@ import { trackEvent } from "../telemetry/tracker.js";
 import {
   resolveCallerEmail,
   filterAccessible,
-  readsWholeNest,
+  wholeNestRead,
+  approvedOnlyIdsFor,
 } from "../governance/access-guard.js";
 import {
   resolveContext,
@@ -32,7 +33,7 @@ import {
 import { resolveExportBody, resolveReadableBody } from "./readable-body.js";
 import { isStewardshipEnabled } from "../nests/service.js";
 import { countThreadsByNode } from "../annotations/service.js";
-import { permissionLevel, isPublicReader } from "../shared/access.js";
+import { permissionLevel, isPublicReader, readsApprovedOnly } from "../shared/access.js";
 import { exportNestBundle } from "../nests/bundle-service.js";
 import { buildNestGraph } from "./graph-service.js";
 import {
@@ -185,9 +186,9 @@ queryRoutes.get("/changes", async (c) => {
 // Orchestrator surface: every runnable node (type agent/skill) with its
 // schedule and content, so an external scheduler can connect, discover
 // what to run and when, and pull the prompt/skill body in one call.
-// Reuses listNodesForCaller, so stewardship gating and the public-reader
-// approved-only rule apply — an orchestrator with a read key never sees
-// unapproved agent definitions.
+// Whoever pulls it runs it, so every caller — owner and editor keys
+// included — gets the APPROVED version only (runnableVersion): an
+// unapproved edit never takes effect, and an agent never approved is absent.
 queryRoutes.get("/runnables", async (c) => {
   const nestId = c.req.param("nestId")!;
   const userId = c.get("userId");
@@ -202,7 +203,9 @@ queryRoutes.get("/runnables", async (c) => {
   // Metacognition agents are executed by this server; an external
   // orchestrator that also ran them on their schedule would double them up.
   const serverRun = config.FEATURE_METACOGNITION ? await serverRunNodeIds(nestId) : new Set<string>();
-  const runnables = all.filter((n) => !serverRun.has(n.id)).map((n) => ({
+  const [governed, hidden] = await Promise.all([isStewardshipEnabled(nestId), hiddenSurfaceEdits(nestId)]);
+  const served = await Promise.all(all.filter((n) => !serverRun.has(n.id)).map((n) => runnableVersion(nestId, n, governed, hidden)));
+  const runnables = served.filter((n): n is NonNullable<typeof n> => n != null).map((n) => ({
     id: n.id,
     title: n.title,
     type: n.type,
@@ -437,7 +440,8 @@ queryRoutes.get("/search", async (c) => {
   // matched draft text doesn't reveal that it did (CU-wdqcq0538g).
   // The same for a pending Surfaces edit seen by a caller below write
   // (security round 2, M1d): its working copy is a chat-derived draft.
-  const surfaceEdits = await surfaceEditsHiddenFor(nestId, userId);
+  // So is a draft withheld from a view-only member (po-1568).
+  const surfaceEdits = await approvedOnlyIdsFor(nestId, userId);
   if ((await isPublicReader(nestId, userId)) || accessible.some((n) => isHidden(surfaceEdits, n.id))) {
     const approved = await Promise.all(
       accessible.map(async (n) => ({
@@ -615,20 +619,25 @@ queryRoutes.get("/comment-counts", async (c) => {
   const userId = c.get("userId");
   const userEmail = await resolveCallerEmail(userId);
   const counts = await countThreadsByNode(nestId);
-  if (await readsWholeNest(nestId, userId, userEmail)) return c.json({ counts });
-  const readable = new Set(
-    (
-      await filterAccessible(
-        nestId,
-        userId,
-        userEmail,
-        Object.keys(counts).map((id) => ({ id })),
-      )
-    ).map((n) => n.id),
-  );
+  // A member who reads every document still is not told of a DM or a private
+  // channel they are not in (PO-1636).
+  const whole = await wholeNestRead(nestId, userId, userEmail);
+  if (whole && whole.hiddenChat.size === 0) return c.json({ counts });
+  const readable = whole
+    ? null
+    : new Set(
+        (
+          await filterAccessible(
+            nestId,
+            userId,
+            userEmail,
+            Object.keys(counts).map((id) => ({ id })),
+          )
+        ).map((n) => n.id),
+      );
   return c.json({
     counts: Object.fromEntries(
-      Object.entries(counts).filter(([id]) => readable.has(id)),
+      Object.entries(counts).filter(([id]) => (readable ? readable.has(id) : !whole!.hiddenChat.has(id))),
     ),
   });
 });
@@ -661,23 +670,27 @@ queryRoutes.get("/export", async (c) => {
     // Drafts are for collaborators. A caller who reaches the nest only through
     // org/public visibility gets the approved bundle whatever they ask for
     // (CU-wdqcq0538j).
+    // A view-only member does not get them either (po-1568).
     const includeDrafts =
       (draftsParam === "1" || draftsParam === "true") &&
-      !(await isPublicReader(nestId, bundleUser));
+      !(await readsApprovedOnly(nestId, bundleUser));
     // Below write, pending Surfaces drafts (chat-derived) never leave in a
     // bundle: new ones are dropped by filterAccessible, and a pending edit
     // ships its approved body (security round 2, M1a).
     const seesDrafts = await seesSurfaceDrafts(nestId, bundleUser);
+    // A member who reads every document keeps the whole bundle and its
+    // history, less the DMs and private channels they are not in (PO-1636).
+    const whole = await wholeNestRead(nestId, bundleUser, bundleEmail);
     const narrow =
-      (await readsWholeNest(nestId, bundleUser, bundleEmail)) && seesDrafts
+      whole && seesDrafts
         ? undefined
         : async (docs: ContextNode[]) => {
             const ok = await filterAccessible(nestId, bundleUser, bundleEmail, docs);
             if (seesDrafts) return ok;
-            const edits = await surfaceEditsHiddenFor(nestId, bundleUser);
+            const edits = await approvedOnlyIdsFor(nestId, bundleUser);
             return Promise.all(ok.map(async (d) => (isHidden(edits, d.id) ? { ...d, body: await approvedReadableBody(nestId, d.id) } : d)));
           };
-    const zip = await exportNestBundle(nestId, includeDrafts, narrow);
+    const zip = await exportNestBundle(nestId, includeDrafts, narrow, whole?.hiddenChat);
     recordNodeAccess({
       nestId,
       wholeNest: !narrow,
@@ -692,6 +705,9 @@ queryRoutes.get("/export", async (c) => {
     return c.body(zip, 200, {
       "Content-Type": "application/zip",
       "Content-Disposition": `attachment; filename="${filename}"`,
+      // The checkpoint chain lists every document id, so it stays behind for a
+      // caller who may not read them all; the importer starts a new chain.
+      ...(narrow || whole?.hiddenChat.size ? { "X-Bundle-Checkpoints": "omitted" } : {}),
     });
   }
 

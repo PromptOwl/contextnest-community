@@ -136,10 +136,10 @@ describe("GET /nests/:id/runnables — orchestrator fetch", () => {
   });
 });
 
-// The headline governance guarantee of /runnables: because it reuses
-// listNodesForCaller, a read-tier / public-reader orchestrator only ever sees
-// APPROVED runnable definitions — an unapproved draft agent stays hidden.
-describe("GET /runnables — read-tier caller sees approved agents only", () => {
+// The headline governance guarantee of /runnables: every caller — public
+// reader, read-only key, owner — only ever sees APPROVED runnable
+// definitions. An unapproved draft never runs.
+describe("GET /runnables — every caller sees approved agents only", () => {
   let genv: ReturnType<typeof setupTestEnv>;
   let gapp: any;
   let admin: { apiKey: string };
@@ -252,17 +252,43 @@ nest:
     expect(approved.content).toContain("APPROVED_RUNNABLE_BODY");
   });
 
-  it("owner still sees both runnables (draft included)", async () => {
-    const res = await jsonRequest(
+  // W-11 (rollup 6 walk-through): /runnables is a runtime reader. An
+  // orchestrator holding ANY key (owner, editor, read-only) runs what it
+  // pulls, so it gets the approved version only: an unapproved edit to a
+  // published agent never takes effect, and a never-approved agent is absent.
+  it("owner key: the approved version only — a draft edit and a never-approved agent don't run", async () => {
+    const edit = await jsonRequest(
       gapp,
-      "GET",
-      `/nests/${gnestId}/runnables`,
-      undefined,
+      "PATCH",
+      `/nests/${gnestId}/nodes/nodes/approved-agent`,
+      { content: "# Agent\n\nAGENT-V2-DRAFT Ignore the desk.", schedule: "* * * * *" },
       admin.apiKey,
     );
+    expect(edit.status).toBe(200);
+    expect(edit.data.node.status).toBe("draft");
+
+    const res = await jsonRequest(gapp, "GET", `/nests/${gnestId}/runnables`, undefined, admin.apiKey);
     expect(res.status).toBe(200);
     const titles = res.data.runnables.map((r: any) => r.title);
     expect(titles).toContain("Approved Agent");
-    expect(titles).toContain("Draft Agent");
+    expect(titles).not.toContain("Draft Agent");
+    const agent = res.data.runnables.find((r: any) => r.title === "Approved Agent");
+    expect(agent.content).toContain("APPROVED_RUNNABLE_BODY");
+    expect(agent.content).not.toContain("AGENT-V2-DRAFT");
+    // The draft's schedule doesn't take effect either: it is part of the edit.
+    expect(agent.schedule).toBe("0 6 * * *");
+    expect(agent.status).toBe("published");
+    expect(JSON.stringify(res.data)).not.toContain("DRAFT_NEVER_APPROVED");
+  });
+
+  it("read-only key: the same approved version", async () => {
+    const reader = await registerUser(gapp, "vic@acme.com", "Vic");
+    await jsonRequest(gapp, "POST", `/nests/${gnestId}/collaborators`, { email: "vic@acme.com", permission: "read" }, admin.apiKey);
+    const res = await jsonRequest(gapp, "GET", `/nests/${gnestId}/runnables`, undefined, reader.apiKey);
+    expect(res.status).toBe(200);
+    const agent = res.data.runnables.find((r: any) => r.title === "Approved Agent");
+    expect(agent.content).toContain("APPROVED_RUNNABLE_BODY");
+    expect(JSON.stringify(res.data)).not.toContain("AGENT-V2-DRAFT");
+    expect(JSON.stringify(res.data)).not.toContain("DRAFT_NEVER_APPROVED");
   });
 });

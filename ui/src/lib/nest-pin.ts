@@ -17,6 +17,19 @@ interface RailNest {
   id: string;
   name?: string | null;
   pinned?: boolean;
+  /** Set on a private channel's own nest (PO-1555): the nest it belongs to. */
+  channel_of?: { nest_id: string } | null;
+}
+
+/** The nest a channel nest sits under in the rail, when that nest is listed. */
+function railParent(n: RailNest, ids: Set<string>): string | null {
+  const p = n.channel_of?.nest_id;
+  return p && p !== n.id && ids.has(p) ? p : null;
+}
+
+/** 1 for a channel's own nest drawn under its nest, else 0. */
+export function railNestDepth(n: RailNest, list: RailNest[]): 0 | 1 {
+  return railParent(n, new Set(list.map((x) => x.id))) ? 1 : 0;
 }
 
 /**
@@ -25,6 +38,10 @@ interface RailNest {
  * you are in is never below the fold), then by name. The name filter keeps
  * the nest on screen, as before. Returns a new array; the cached list is not
  * reordered.
+ *
+ * A private channel's own nest (PO-1555) is not a top-level row: it follows
+ * the nest its channel is in, by name (depth 1, see railNestDepth). Opening
+ * it keeps that nest first; a filter that matches it keeps that nest too.
  */
 export function railNestRows<T extends RailNest>(
   list: T[],
@@ -32,15 +49,26 @@ export function railNestRows<T extends RailNest>(
   filter: string,
 ): T[] {
   const q = filter.trim().toLowerCase();
-  return list
-    .filter((n) => !q || n.id === currentNestId || String(n.name ?? "").toLowerCase().includes(q))
+  const ids = new Set(list.map((n) => n.id));
+  const current = list.find((n) => n.id === currentNestId);
+  const lead = (current && railParent(current, ids)) || currentNestId;
+  const hit = (n: T) => n.id === currentNestId || n.id === lead || !q || String(n.name ?? "").toLowerCase().includes(q);
+  const byName = (a: T, b: T) => String(a.name ?? "").localeCompare(String(b.name ?? ""));
+  const children = new Map<string, T[]>();
+  for (const n of list) {
+    const p = railParent(n, ids);
+    if (p && hit(n)) children.set(p, [...(children.get(p) ?? []), n]);
+  }
+  const top = list
+    .filter((n) => !railParent(n, ids) && (hit(n) || children.has(n.id)))
     .sort((a, b) => {
       const pin = Number(!!b.pinned) - Number(!!a.pinned);
       if (pin !== 0) return pin;
-      if (a.id === currentNestId) return -1;
-      if (b.id === currentNestId) return 1;
-      return String(a.name ?? "").localeCompare(String(b.name ?? ""));
+      if (a.id === lead) return -1;
+      if (b.id === lead) return 1;
+      return byName(a, b);
     });
+  return top.flatMap((n) => [n, ...(children.get(n.id) ?? []).sort(byName)]);
 }
 
 /** The cached `GET /nests` payload with one nest's `pinned` set. */

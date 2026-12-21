@@ -9,8 +9,36 @@
  * (src/metacognition/config.ts): read [] = the whole nest; propose [] = no
  * edits (comments only); propose ["*"] = anywhere it reads.
  */
-import type { MetacognitionAgentConfig, MetacognitionSuggestion } from "./api";
-import { EMPTY_NOTIFY, toNotifyConfig, toNotifyDraft, type NotifyDraft } from "../components/MetacognitionNotifySection";
+import type { MetacognitionAgentConfig, MetacognitionNotifyConfig, MetacognitionSuggestion } from "./api";
+
+export interface NotifyDraft {
+  recipients: string[];
+  email: boolean;
+  connectors: boolean;
+  max_per_run: number;
+}
+
+export const EMPTY_NOTIFY: NotifyDraft = { recipients: [], email: true, connectors: false, max_per_run: 3 };
+
+export function toNotifyDraft(n: MetacognitionNotifyConfig | undefined): NotifyDraft {
+  if (!n || !n.recipients.length) return EMPTY_NOTIFY;
+  return {
+    recipients: n.recipients,
+    email: n.channels.includes("email"),
+    connectors: n.channels.includes("connectors"),
+    max_per_run: n.max_per_run,
+  };
+}
+
+/** Nobody chosen = notify off (channels are then irrelevant). */
+export function toNotifyConfig(d: NotifyDraft): MetacognitionNotifyConfig {
+  if (!d.recipients.length) return { recipients: [], channels: [], max_per_run: d.max_per_run };
+  return {
+    recipients: d.recipients,
+    channels: [...(d.email ? (["email"] as const) : []), ...(d.connectors ? (["connectors"] as const) : [])],
+    max_per_run: d.max_per_run,
+  };
+}
 
 export interface Caps {
   max_steps: number;
@@ -84,6 +112,11 @@ export interface McpRow {
   /** Comma-separated tool names, as typed. */
   tools: string;
   auth_env: string;
+  /** Who may use it from Hootie on Home besides the owner and admins. Unset = nobody else. */
+  hootie_use?: "write" | "read";
+  /** Comma-separated names of the allowed tools that only read: Hootie
+   *  runs these without asking; every other tool waits on a Confirm. */
+  reads?: string;
 }
 
 export interface FormState {
@@ -153,6 +186,8 @@ export function formFromConfig(node_id: string, enabled: boolean, c: Metacogniti
       url: m.url,
       tools: m.allowed_tools.join(", "),
       auth_env: m.auth_env ?? "",
+      ...(m.hootie_use ? { hootie_use: m.hootie_use } : {}),
+      ...(m.read_tools?.length ? { reads: m.read_tools.join(", ") } : {}),
     })),
     model: c.model ?? "",
     notify: toNotifyDraft(c.notify),
@@ -174,6 +209,8 @@ export function configFromForm(f: FormState): MetacognitionAgentConfig & { enabl
       url: r.url.trim(),
       allowed_tools: splitTools(r.tools),
       ...(r.auth_env.trim() ? { auth_env: r.auth_env.trim() } : {}),
+      ...(r.hootie_use ? { hootie_use: r.hootie_use } : {}),
+      ...(splitTools(r.reads ?? "").length ? { read_tools: splitTools(r.reads ?? "") } : {}),
     })),
     model: f.model.trim() || null,
     notify: toNotifyConfig(f.notify),
@@ -312,6 +349,6 @@ export function saveBlocked(f: FormState, state: { saving: boolean; suggesting: 
  *  suggestion — gets said out loud next to the choice; null otherwise. */
 export function wideScopeWarning(f: FormState): string | null {
   return f.readAll && f.proposeMode === "reads"
-    ? "That is every document in the nest. A reviewer still approves each change, but you can narrow it to some folders."
+    ? "That is every document in the nest. A reviewer still reviews each change, but you can narrow it to some folders."
     : null;
 }

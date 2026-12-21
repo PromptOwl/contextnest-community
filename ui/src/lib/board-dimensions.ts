@@ -12,6 +12,7 @@
  * and keeps the governance guardrail in one obvious place.
  */
 
+import { statusWord } from "./lifecycle-status";
 import {
   fieldColumnKeys,
   fieldColumnOrder,
@@ -108,16 +109,6 @@ export const STATUS_ORDER = [
   "external_edit_pending",
 ];
 
-/** Headings for STATUS_ORDER — the raw keys are snake_case. */
-const STATUS_LABELS: Record<string, string> = {
-  draft: "Draft",
-  pending_review: "Pending Review",
-  approved: "Approved",
-  published: "Published",
-  rejected: "Rejected",
-  // Same wording as LifecycleStatusBadge, so a card's pill and its column agree.
-  external_edit_pending: "External Edit",
-};
 
 export interface BoardConfig {
   dimension: DimensionKind;
@@ -198,6 +189,16 @@ export function folderOf(id: string): string {
   const rel = id.startsWith("nodes/") ? id.slice("nodes/".length) : id;
   const i = rel.lastIndexOf("/");
   return i === -1 ? "" : rel.slice(0, i);
+}
+
+/** Folders that hold a document, whatever the board's filters hide: every
+ *  loaded node's folder, plus the census folders with a total. A folder column
+ *  is offered for removal only when it is not one of these (po-1690). */
+export function occupiedFolders(
+  nodes: ReadonlyArray<{ id: string }>,
+  census: ReadonlyArray<{ path: string; total?: number }>,
+): Set<string> {
+  return new Set([...nodes.map((n) => folderOf(n.id)), ...census.filter((f) => f.total).map((f) => f.path)]);
 }
 
 /** A tag group in use: `stage:` with how many distinct values and cards carry it. */
@@ -522,7 +523,7 @@ function labelFor(key: string, config: BoardConfig): string {
   // A status the server grew but this map hasn't: spaces beat raw snake_case,
   // since the heading is rendered with CSS `capitalize`.
   if (config.dimension === "status")
-    return STATUS_LABELS[key] ?? key.replace(/_/g, " ");
+    return statusWord(key);
   // Same folder names as the Documents tree (PO-1188).
   if (config.dimension === "folder") return folderColumnLabel(key.split("/").map(prettyFolder).join("/"));
   return key;

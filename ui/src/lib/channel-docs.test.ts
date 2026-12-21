@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   channelNameOfDoc,
@@ -125,5 +126,32 @@ describe("channel nodes are kept out of the document surfaces (PO-1189)", () => 
     expect(g.nodes.map((n: { id: string }) => n.id)).toEqual(["nodes/decisions/ship", "nodes/launch-plan"]);
     expect(g.links).toEqual([{ source: "nodes/decisions/ship", target: "nodes/launch-plan" }]);
     expect(g.totalNodes).toBe(2);
+  });
+
+  it("W-2: an empty nest's graph has no #channel tag node once #general is taken out", () => {
+    const general = doc("nodes/channels/general", ["channel"]);
+    const graph = { nodes: [general, doc("nodes/a", ["channel", "gtm"])], links: [], tags: [{ name: "channel", count: 2 }, { name: "gtm", count: 1 }] };
+    expect(withoutChannelsInGraph(graph).tags).toEqual([{ name: "channel", count: 1 }, { name: "gtm", count: 1 }]);
+    expect(withoutChannelsInGraph({ nodes: [general], links: [], tags: [{ name: "channel", count: 1 }] }).tags).toEqual([]);
+  });
+
+  it("po-1881: Coverage lists no channel as an orphan and no #channel category", () => {
+    const general = doc("nodes/channels/general", ["channel"]);
+    const graph = {
+      nodes: [plan],
+      links: [],
+      tags: [{ name: "gtm", count: 1 }],
+      signals: { orphans: [general, plan], unstewardedTags: [{ name: "channel", count: 1 }, { name: "gtm", count: 1 }], bottlenecks: [] },
+    };
+    const g = withoutChannelsInGraph(graph);
+    expect(g.signals.orphans.map((n: { id: string }) => n.id)).toEqual(["nodes/launch-plan"]);
+    expect(g.signals.unstewardedTags).toEqual([{ name: "gtm", count: 1 }]);
+    expect(g.nodes).toEqual([plan]);
+  });
+
+  it("W-2: Workflows lists the nest's documents through the one document filter", () => {
+    const src = readFileSync(new URL("../components/WorkflowsView.tsx", import.meta.url), "utf8");
+    expect(src).toContain("asDocumentListing(nestId, r)");
+    expect(src.match(/listNodes\(/g)).toHaveLength(1);
   });
 });

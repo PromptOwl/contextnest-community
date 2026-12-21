@@ -16,6 +16,7 @@
  * — the caller gates.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { EmptyState } from "./EmptyState";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowUp,
@@ -42,14 +43,18 @@ import {
   initialsOf,
   mergeStreamPages,
   postAction,
+  postChip,
+  postDetail,
   postIdentity,
   toggleFacet,
   type StreamFacetKey,
   type StreamFilters,
   type StreamSource,
+  reconcileReviews,
   reviewedPatch,
   startNewPostsPoll,
 } from "../lib/doc-stream";
+import { PUBLISH, publishedLine, verdictLine } from "../lib/lifecycle-status";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { MentionTextarea, CommentBody } from "./MentionTextarea";
@@ -110,6 +115,26 @@ export function DocStream({ pinnedNestId, onOpen }: DocStreamProps) {
   useEffect(() => {
     void load(0);
   }, [load]);
+
+  // Live review state (#767 W-8): the first page again, under My Work's key,
+  // so the same /me/events signal that moves Home and My Work re-reads it.
+  // Only while a post shown is in review; it patches those posts in place.
+  const anyInReview = items.some((i) => i.status === "pending_review");
+  const EMPTY_STREAM_PAGE: api.StreamPage = { items: [], total: 0, counts: null, limit: PAGE_SIZE, offset: 0, has_more: false };
+  const liveReviews = useQuery({
+    queryKey: [...keys.myWorkAll(), "doc-stream", pinnedNestId ?? null, filters, source ?? null],
+    queryFn: () => api.getDocStream({ ...filters, source, limit: PAGE_SIZE, facets: false }, pinnedNestId),
+    enabled: anyInReview,
+    staleTime: Infinity,
+    // load(0) just read this page, so no fetch of its own. A first fetch still in
+    // flight would swallow a signal (React Query joins it, not refetches), and
+    // its answer from before the change would stand (CN-LIVE-005).
+    initialData: EMPTY_STREAM_PAGE,
+  });
+  useEffect(() => {
+    const fresh = liveReviews.data?.items;
+    if (fresh) setItems((prev) => reconcileReviews(prev, fresh));
+  }, [liveReviews.data]);
 
   // The new-posts pill: while the tab is visible, ask how many versions are
   // at or after the newest one shown. Never reloads the list by itself — a
@@ -309,9 +334,11 @@ export function DocStream({ pinnedNestId, onOpen }: DocStreamProps) {
       ) : error ? (
         <div className="py-12 text-center text-sm text-destructive">{error}</div>
       ) : items.length === 0 ? (
-        <div className="py-12 text-center text-sm text-muted-foreground">
-          {anyFilter ? "Nothing matches these filters." : "No document activity yet."}
-        </div>
+        <EmptyState
+          title={anyFilter ? "Nothing matches these filters." : "The stream shows what changes in your nests: new documents, edits and decisions."}
+          hint={anyFilter ? "Clear a filter to see more." : "Nothing has changed yet. It fills in as soon as someone writes or edits a document."}
+          testId="empty-home-stream"
+        />
       ) : (
         <ol className="divide-y border-y">
           {items.map((item) => (
@@ -442,11 +469,12 @@ export function StreamPost({
   const approve = async () => {
     setBusy("approve");
     try {
-      await api.approveNode(item.nestId, item.nodeId);
-      toast.success(`Approved "${item.title}"`);
+      // The post is one version; approving it must not publish a later one.
+      await api.approveNode(item.nestId, item.nodeId, undefined, item.version);
+      toast.success(`Published "${item.title}"`);
       onReviewed("approved");
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Couldn't approve.");
+      toast.error(e instanceof Error ? e.message : "Couldn't publish.");
     } finally {
       setBusy(null);
     }
@@ -501,9 +529,9 @@ export function StreamPost({
           >
             {compactTime(item.at)}
           </time>
-          {(item.status === "draft" || inReview) && (
+          {postChip(item) && (
             <span className="ml-1 shrink-0 self-center rounded border px-1 text-[10px] leading-4 text-muted-foreground">
-              {inReview ? "in review" : "draft"}
+              {postChip(item)}
             </span>
           )}
         </div>
@@ -517,13 +545,19 @@ export function StreamPost({
           >
             {item.title}
           </button>
+          {postDetail(item) && <span className="text-muted-foreground" data-testid="stream-post-detail"> {postDetail(item)}</span>}
           {item.changeNote && <span className="text-muted-foreground"> — {item.changeNote}</span>}
           {showNest && <span className="text-muted-foreground sm:hidden"> · {item.nestName}</span>}
         </div>
         {item.rejection && (
           <p className="text-[13px] leading-5 text-muted-foreground" data-testid="stream-post-rejection">
-            Rejected by {item.rejection.by}
+            {verdictLine(item.rejection.kind, item.rejection.by)}
             {item.rejection.note && <>: “{item.rejection.note}”</>}
+          </p>
+        )}
+        {item.kind === "approved" && item.publishedBy && (
+          <p className="text-[13px] leading-5 text-muted-foreground" data-testid="stream-post-published-by">
+            {publishedLine(item.publishedBy)}
           </p>
         )}
         {item.summary && (
@@ -545,8 +579,8 @@ export function StreamPost({
           )}
           {canReview && (
             <>
-              <ActionButton icon={Check} label="Approve" onClick={() => void approve()} disabled={busy !== null} data-testid="stream-approve">
-                {busy === "approve" ? <Loader2 className="h-3 w-3 animate-spin" /> : <span>Approve</span>}
+              <ActionButton icon={Check} label={PUBLISH} onClick={() => void approve()} disabled={busy !== null} data-testid="stream-approve">
+                {busy === "approve" ? <Loader2 className="h-3 w-3 animate-spin" /> : <span>{PUBLISH}</span>}
               </ActionButton>
               <ActionButton
                 icon={Undo2}

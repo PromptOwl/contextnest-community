@@ -68,13 +68,15 @@ describe("team CRUD + membership", () => {
     expect(team.data.team.members.find((m: any) => m.userId === editorU.userId).role).toBe("editor");
   });
 
-  it("flags member registration status and owner email", async () => {
-    // Registered user (has an account) vs an invited placeholder email.
+  it("names the owner, and tells a team owner nothing about who has an account (PO-1638)", async () => {
+    // A registered user and an invited placeholder look the same to a team
+    // owner who is not a server admin (test/teams-registered-enumeration.test.ts
+    // covers the admin's view).
     await jsonRequest(app, "POST", `/teams/${teamId}/members`, { email: "ghost@acme.com", role: "viewer" }, owner.apiKey);
     const team = (await jsonRequest(app, "GET", `/teams/${teamId}`, undefined, owner.apiKey)).data.team;
     expect(team.owner_email).toBe(owner.email);
-    expect(team.members.find((m: any) => m.userId === viewerU.userId).registered).toBe(true);
-    expect(team.members.find((m: any) => m.email === "ghost@acme.com").registered).toBe(false);
+    expect(team.members.find((m: any) => m.userId === viewerU.userId)).not.toHaveProperty("registered");
+    expect(team.members.find((m: any) => m.email === "ghost@acme.com")).not.toHaveProperty("registered");
     // cleanup so later member-count assertions stay stable
     const ghost = team.members.find((m: any) => m.email === "ghost@acme.com");
     await jsonRequest(app, "DELETE", `/teams/${teamId}/members/${ghost.userId}`, undefined, owner.apiKey);

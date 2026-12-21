@@ -33,6 +33,8 @@ export interface AccessRequest {
   resolution_note: string | null;
   /** The agent run that filed it, if one did (links to its trace). */
   run_id?: string | null;
+  /** PO-1625: the member who asked an owner to invite this person. */
+  invited_by?: string | null;
   /** Denied recently: when asking again is allowed (ISO), else null. */
   can_ask_again_at?: string | null;
   title?: string;
