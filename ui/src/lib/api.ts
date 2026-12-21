@@ -6930,11 +6930,12 @@ export const applyMyNestRecipe = (recipe: string) =>
   });
 export const getConnectionEvidence = (nestId: string, since: string) =>
   request<ConnectionEvidence>(`/onboarding/connection?nest_id=${encodeURIComponent(nestId)}&since=${encodeURIComponent(since)}`);
-/** A distill of one URL (a site, a GitHub repository or a Google Drive link) from nest Setup: POST /onboarding/distill. */
-export const startDistill = (nestId: string, url: string) =>
+/** A distill of one URL (a site, a GitHub repository or a Google Drive link): POST /onboarding/distill.
+ *  Started from nest Setup, or from the welcome screen's website step ("onboarding"). */
+export const startDistill = (nestId: string, url: string, from: "nest_setup" | "onboarding" = "nest_setup") =>
   distillTracked(
     request<DistillStart>("/onboarding/distill", { method: "POST", body: JSON.stringify({ nest_id: nestId, url }) }),
-    { source_kind: guessSourceKind(url), from: "nest_setup" },
+    { source_kind: guessSourceKind(url), from },
   );
 export const getDistillJob = (jobId: string) =>
   request<{ job: DistillJobView }>(`/onboarding/distill/${encodeURIComponent(jobId)}`).then((r) => {

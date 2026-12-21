@@ -601,7 +601,8 @@ export function WelcomeScreen({ state, logoUrl, userName, onOpenNest, onOpenDocu
         finish("website", "skipped", "recipe");
         return;
       }
-      const started = await api.startDistill(n.id, url);
+      // Its distill_completed / distill_failed come from the job poll below (distill-outcome.ts).
+      const started = await api.startDistill(n.id, url, "onboarding");
       if (started.mode === "server") {
         setJobId(started.job.id);
         setAgentPrompt(null);
