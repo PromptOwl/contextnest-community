@@ -212,6 +212,17 @@ describe("POST /nodes/bulk-update", () => {
     expect(status).toBe(403);
     expect((await get("alpha")).priority).toBe("low");
   });
+
+  it("EX-12 refuses an editor's read-only key (PO-697)", async () => {
+    const ro = await jsonRequest(app, "POST", "/auth/keys", { label: "ro-bulk", nest_id: nestId, capability: "read" }, ann.apiKey);
+    expect(ro.data.api_key, JSON.stringify(ro.data)).toBeTruthy();
+    const before = await get("alpha");
+    const { status, data } = await bulk({ apiKey: ro.data.api_key }, { ids: ["nodes/alpha"], patch: { priority: "high" } });
+    expect(status).toBe(403);
+    expect(data.capability).toBe("read");
+    const after = await get("alpha");
+    expect([after.priority, after.version]).toEqual([before.priority, before.version]);
+  });
 });
 
 describe("governance: nodes that need review are skipped, never drafted", () => {
