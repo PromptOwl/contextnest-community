@@ -127,20 +127,18 @@ export function bundledOntology(): string {
 /**
  * The ontology this nest distills with: the approved version of the nest's own
  * copy, else the bundled default. A draft is never read, so nobody can steer a
- * distill with text that no reviewer saw. An archived copy is out of use, so it
- * counts as not approved. `id` is where the copy is or would be.
+ * distill with text that no reviewer saw. A copy that is archived, or whose file
+ * cannot be read, is `unusable`: not approved, and nothing is written over it.
+ * `id` is where the copy is or would be.
  */
-export async function distillOntology(nestId: string): Promise<{ id: string; text: string; approved: boolean; archived: boolean }> {
+export async function distillOntology(nestId: string): Promise<{ id: string; text: string; approved: boolean; unusable: boolean }> {
   const prefix = await storagePrefix(nestId);
   const id = prefix ? `${prefix}/${ONTOLOGY_SLUG}` : ONTOLOGY_SLUG;
   const { storage } = await engineCache.get(nestId);
-  const archived = await storage.readDocument(id).then(isArchived, (err) => {
-    // Any other failure could hide an archived copy: the distill fails instead.
-    if (err instanceof DocumentNotFoundError) return false;
-    throw err;
-  });
-  const own = archived ? null : await approvedBodyOrNull(nestId, id);
-  return own?.trim() ? { id, text: own, approved: true, archived } : { id, text: bundledOntology(), approved: false, archived };
+  // A file that is there but does not read could be an archived copy.
+  const unusable = await storage.readDocument(id).then(isArchived, (err) => !(err instanceof DocumentNotFoundError));
+  const own = unusable ? null : await approvedBodyOrNull(nestId, id);
+  return own?.trim() ? { id, text: own, approved: true, unusable } : { id, text: bundledOntology(), approved: false, unusable };
 }
 
 /** Puts the bundled default into the nest the first time, for its people to edit. */
@@ -607,7 +605,7 @@ async function claimAndRun(
     throw new TooManyRequestsError(`You can run ${DISTILL_RATE.max} distills an hour. Try again in ${Math.ceil(wait / 60)} minutes.`, wait, "hourly_limit");
   }
   const ontology = await distillOntology(opts.nestId);
-  if (!ontology.approved && !ontology.archived) await seedOntology(opts.nestId, ontology.id, opts.userId, opts.userEmail);
+  if (!ontology.approved && !ontology.unusable) await seedOntology(opts.nestId, ontology.id, opts.userId, opts.userEmail);
   const id = randomUUID();
   try {
     await getDb().run(

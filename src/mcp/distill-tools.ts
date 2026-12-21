@@ -203,8 +203,10 @@ async function runSchedules(args: Record<string, unknown>, ctx: DistillToolConte
 
   if (action === "update") {
     if (args.url != null || args.source != null) throw new ValidationError("The source cannot be changed. Create a new schedule instead.");
-    // weekday and time_zone count only with at_time.
     if ([args.name, args.enabled, args.every_minutes, args.at_time].every((v) => v == null)) throw new ValidationError("Nothing to change. Give name, enabled, every_minutes or at_time.");
+    // Without at_time they do nothing, except null beside every_minutes, which clears both anyway.
+    const dropped = (v: unknown) => v !== undefined && !(v === null && args.every_minutes != null);
+    if (args.at_time == null && (dropped(args.weekday) || dropped(args.time_zone))) throw new ValidationError("weekday and time_zone need at_time.");
   }
   const { name, every_minutes, at_time, time_zone, weekday, enabled } = args;
   const fields = { name, every_minutes, at_time, time_zone, weekday, enabled };

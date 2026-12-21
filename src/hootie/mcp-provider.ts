@@ -35,6 +35,8 @@ import { parseDocument } from "@promptowl/contextnest-engine";
 import { engineCache } from "../nodes/engine.js";
 import { hasUnsealedDraft } from "../governance/version-service.js";
 import { assertSafeNodeId } from "../shared/node-id.js";
+import { contentPermission, resolveNestAccess } from "../shared/access.js";
+import { getNest } from "../nests/service.js";
 import { nestToolDefinitions } from "../mcp/routes.js";
 import {
   SERVER_TOOL_DEFINITIONS,
@@ -479,6 +481,14 @@ async function searchBlocks(out: Exclude<ToolResult, string>, args: Record<strin
 const refusedAsRead = (out: ToolOutput) =>
   out.content.includes(READ_ONLY_KEY_REFUSAL) || out.content.startsWith("This API key is read-only");
 
+/** The name of a nest that this person can open, else null. The turn's own list leaves out archived nests. */
+async function openNestName(nestId: string, principal: Principal): Promise<string | null> {
+  const listed = principal.nests.get(nestId);
+  if (listed) return listed.name;
+  const access = await resolveNestAccess(nestId, principal.userId);
+  return contentPermission(access) !== "none" || access.hasGrant ? ((await getNest(nestId))?.name ?? null) : null;
+}
+
 /**
  * A card's rows for the tool's own ids (`ownIds`): the name instead of the id,
  * and the nest when the card does not already say it. A thing in another nest
@@ -490,7 +500,7 @@ async function ownRows(entry: RegistryEntry, args: Record<string, unknown>, nest
     if (args[key] === undefined) continue;
     const it = await find(String(args[key]).trim(), principal.userId);
     if (!it || (nest && it.nestId !== nest.id)) out[key] = [{ key, label, value: "not one of yours, or no longer there" }];
-    else out[key] = [{ key, label, value: it.name }, ...(nest ? [] : [{ key: "nest", label: "Nest", value: principal.nests.get(it.nestId)?.name ?? "one that you can't open" }])];
+    else out[key] = [{ key, label, value: it.name }, ...(nest ? [] : [{ key: "nest", label: "Nest", value: (await openNestName(it.nestId, principal)) ?? "one that you can't open" }])];
   }
   return out;
 }
