@@ -24,15 +24,17 @@ import { randomUUID } from "crypto";
 import { getDb } from "../db/client.js";
 import { config } from "../config.js";
 import { writesAllowed } from "../auth/free-tier.js";
-import { resolveNestPermission } from "../shared/access.js";
+import { contentPermission, resolveNestAccess, type NestPermission } from "../shared/access.js";
 import { distillCredential } from "../shared/model-credential.js";
 import { storedEnvValues } from "../workflow/env-routes.js";
 import { isTimeOfDay, isTimeZone, nextDueMs } from "../workflow/schedule-time.js";
 import { AppError, CodedError, NotFoundError, ValidationError } from "../shared/errors.js";
 import { parseSource } from "./sources/index.js";
-import { folderSlug, listDistillJobs, startDistill, TooManyRequestsError, type DistillJob, type RunOutcome, type StartDistillResult } from "./service.js";
+import { assertMayDistillInto, folderSlug, listDistillJobs, startDistill, TooManyRequestsError, type DistillJob, type RunOutcome, type StartDistillResult } from "./service.js";
 
 export const MAX_SCHEDULES = 20;
+/** Every row of a person, the deleted ones too: a create and delete loop stops here. */
+export const MAX_SCHEDULE_ROWS = 40;
 /** One hour to seven days. A person can run 3 distills an hour. */
 export const MIN_EVERY = 60;
 export const MAX_EVERY = 7 * 24 * 60;
@@ -119,9 +121,7 @@ export function runFolder(name: string, ms: number, tz: string | null): string {
 
 /** The checks that a schedule needs before it is saved or switched on. */
 async function assertSchedulable(userId: string, nestId: string, source: unknown): Promise<void> {
-  const perm = await resolveNestPermission(nestId, userId).catch(() => null);
-  if (!perm || perm === "none") throw new AppError(404, "Nest not found.");
-  if (perm === "read") throw new AppError(403, "You need edit access to this nest to distill into it.");
+  await assertMayDistillInto(nestId, userId);
   const parsed = parseSource(source);
   if (parsed.source.agentOnly) {
     throw new CodedError(400, "Only your own agent can read this source, so a schedule cannot run it. Choose a source that the server reads.", "needs_server_read");
@@ -194,6 +194,11 @@ async function ownRow(id: string, userId: string): Promise<Row> {
   return r;
 }
 
+/** For a caller who works in one nest: a schedule into another nest is not there. */
+export async function assertScheduleInNest(id: string, userId: string, nestId: string): Promise<void> {
+  if ((await ownRow(id, userId)).nest_id !== nestId) throw new NotFoundError("Schedule not found.");
+}
+
 /** A schedule that writes into a nest, as the people of that nest see it. */
 export interface NestScheduleView extends Timing {
   id: string;
@@ -213,10 +218,11 @@ export interface NestScheduleView extends Timing {
 
 /**
  * The schedules that are not deleted and write into this nest, for a person
- * who can edit it (they review the drafts). Others get an empty list.
+ * who can edit it as a member (they review the drafts; `permission` is their
+ * contentPermission). Others get an empty list.
  */
-export async function nestSchedules(nestId: string, userId: string, permission: string | undefined): Promise<NestScheduleView[]> {
-  if (!["write", "admin", "owner"].includes(permission ?? "")) return [];
+export async function nestSchedules(nestId: string, userId: string, permission: NestPermission): Promise<NestScheduleView[]> {
+  if (permission === "none" || permission === "read") return [];
   const rows = (await getDb().all(
     `SELECT s.*, u.name AS owner_name FROM distill_schedules s LEFT JOIN users u ON u.id = s.user_id
       WHERE s.nest_id = ? AND s.deleted_at IS NULL ORDER BY s.created_at, s.id`,
@@ -249,10 +255,13 @@ function assertNotDeleted(r: Row): void {
   if (r.deleted_at) throw new CodedError(409, "This schedule is deleted. Restore it first.", "schedule_deleted");
 }
 
-/** Active and inactive rows count against MAX_SCHEDULES; deleted rows do not. */
-async function assertRoom(userId: string): Promise<void> {
-  const { n } = (await getDb().get("SELECT COUNT(*) AS n FROM distill_schedules WHERE user_id = ? AND deleted_at IS NULL", [userId])) as { n: number };
-  if (Number(n) >= MAX_SCHEDULES) throw new AppError(409, `You can have ${MAX_SCHEDULES} schedules. Delete one first.`);
+/** Room for one more schedule that is not deleted and, for a new row, for one more row in all. */
+async function assertRoom(userId: string, newRow: boolean): Promise<void> {
+  const n = (await getDb().get("SELECT COUNT(*) AS n, COUNT(deleted_at) AS deleted FROM distill_schedules WHERE user_id = ?", [userId])) as { n: number; deleted: number };
+  if (Number(n.n) - Number(n.deleted) >= MAX_SCHEDULES) throw new CodedError(409, `You can have ${MAX_SCHEDULES} schedules. Delete one first.`, "schedule_limit");
+  if (newRow && Number(n.n) >= MAX_SCHEDULE_ROWS) {
+    throw new CodedError(409, `You have ${MAX_SCHEDULE_ROWS} schedules, counting deleted ones. Delete some of the deleted ones for good first.`, "schedule_rows_limit");
+  }
 }
 
 /** Every schedule of the person, deleted ones included (each has a `status`). */
@@ -265,8 +274,9 @@ export async function createSchedule(userId: string, b: Record<string, unknown>)
   const name = parseName(b.name);
   const timing = parseTiming(b);
   if (typeof b.nest_id !== "string" || !b.nest_id) throw new ValidationError("nest_id is required.");
+  // Room first: at the cap, no read of the source goes out.
+  await assertRoom(userId, true);
   await assertSchedulable(userId, b.nest_id, b.source);
-  await assertRoom(userId);
   const db = getDb();
   const id = `dsch_${randomUUID()}`;
   const now = iso();
@@ -313,7 +323,7 @@ export async function deleteSchedule(id: string, userId: string): Promise<{ perm
 export async function restoreSchedule(id: string, userId: string): Promise<ScheduleView> {
   const r = await ownRow(id, userId);
   if (r.deleted_at) {
-    await assertRoom(userId);
+    await assertRoom(userId, false);
     await getDb().run("UPDATE distill_schedules SET deleted_at = NULL, enabled = 0, updated_at = ? WHERE id = ?", [iso(), id]);
   }
   return view(await ownRow(id, userId));
@@ -358,8 +368,8 @@ async function fire(r: Row, now: number): Promise<StartDistillResult> {
   const user = (await db.get("SELECT email FROM users WHERE id = ?", [r.user_id])) as { email: string } | undefined;
   if (!user) throw new AccessLostError(404, "The owner of this schedule no longer exists.");
   // Checked on each run, not only on save: an owner who lost edit access must not keep writing drafts.
-  const perm = await resolveNestPermission(r.nest_id, r.user_id).catch(() => null);
-  if (!perm || perm === "none" || perm === "read") throw new AccessLostError(403, "The owner of this schedule can no longer edit its nest.");
+  const perm = contentPermission(await resolveNestAccess(r.nest_id, r.user_id));
+  if (perm === "none" || perm === "read") throw new AccessLostError(403, "The owner of this schedule can no longer edit its nest.");
   const { seen_json } = (await db.get("SELECT seen_json FROM distill_schedules WHERE id = ?", [r.id])) as { seen_json: string };
   const out = await startDistill({
     nestId: r.nest_id,

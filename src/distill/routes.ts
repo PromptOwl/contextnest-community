@@ -21,13 +21,15 @@
  *
  *   GET    /nests/:nestId/distill-schedules      the schedules that write into this nest
  *
- * POST /onboarding/distill and the MCP tool context_distill call the same service.
+ * POST /onboarding/distill and the MCP tools context_distill, context_distill_jobs
+ * and context_distill_schedules (../mcp/distill-tools.ts) call the same services.
  */
 import { Hono, type Context } from "hono";
 import type { AuthEnv } from "../auth/middleware.js";
 import { personalGate } from "../auth/personal-gate.js";
 import { getDb } from "../db/client.js";
 import { credentialMayContribute } from "../governance/org-contribution.js";
+import { contentPermission, resolveNestAccess } from "../shared/access.js";
 import { CodedError, AppError } from "../shared/errors.js";
 import { getDistillJob, listDistillJobs, startDistill, TooManyRequestsError } from "./service.js";
 import { createSchedule, deleteSchedule, listScheduleRuns, listSchedules, nestSchedules, restoreSchedule, runScheduleNow, updateSchedule } from "./schedules.js";
@@ -152,6 +154,8 @@ distillScheduleRoutes.post("/:id/run", async (c) => {
 /** Mounted at /nests/:nestId/distill-schedules, after the nest access check. */
 export const nestDistillScheduleRoutes = new Hono<AuthEnv>();
 
-nestDistillScheduleRoutes.get("/", async (c) =>
-  c.json({ schedules: await nestSchedules(c.req.param("nestId")!, c.get("userId"), c.get("nestPermission")) }),
-);
+nestDistillScheduleRoutes.get("/", async (c) => {
+  const [nestId, userId] = [c.req.param("nestId")!, c.get("userId")];
+  const permission = contentPermission(await resolveNestAccess(nestId, userId), c.get("keyCapability"));
+  return c.json({ schedules: await nestSchedules(nestId, userId, permission) });
+});
