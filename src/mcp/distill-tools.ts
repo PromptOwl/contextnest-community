@@ -15,9 +15,10 @@
 import { isAgentPrincipalEmail } from "../agents/principals.js";
 import { writesAllowed } from "../auth/free-tier.js";
 import { readOnlyMessage } from "../auth/license-copy.js";
-import { assertScheduleInNest, createSchedule, deleteSchedule, listScheduleRuns, listSchedules, nestSchedules, restoreSchedule, runScheduleNow, updateSchedule, type ScheduleView } from "../distill/schedules.js";
+import { assertScheduleInNest, createSchedule, deleteSchedule, findSchedule, listScheduleRuns, listSchedules, nestSchedules, restoreSchedule, runScheduleNow, timingText, updateSchedule, type ScheduleView, type Timing } from "../distill/schedules.js";
 import { getDistillJob, listDistillJobs, startDistill, TooManyRequestsError, type DistillJob, type StartDistillResult } from "../distill/service.js";
 import { sourceInputFromUrl } from "../distill/sources/index.js";
+import { openNestName } from "../nests/service.js";
 import { contentPermission, resolveNestAccess } from "../shared/access.js";
 import { AppError, CodedError, NotFoundError, ValidationError } from "../shared/errors.js";
 import { isReadCall } from "./annotations.js";
@@ -55,7 +56,7 @@ export const DISTILL_TOOL_DEFINITIONS = [
   {
     name: "context_distill_schedules",
     description:
-      "Lists, makes, changes, deletes, restores or runs your distill schedules. A schedule distills a source into a nest again and again; each run writes only what is new, as drafts. `list` shows yours and, for a nest you can edit, the ones other people have there. `create` needs name, url or source, and a time: every_minutes, or at_time with time_zone (and weekday). `update` changes name, time or enabled (false pauses it), not the source. `delete` keeps the schedule so that `restore` can bring it back, paused; a second delete removes it for good. `run` starts it now.",
+      "Lists, makes, changes, deletes, restores or runs your distill schedules. A schedule distills a source into a nest again and again; each run writes only what is new, as drafts. `list` shows yours and, for a nest you can edit, the ones other people have there. `create` needs name, url or source, and a time: every_minutes, or at_time with time_zone (and weekday). `update` changes name, time or enabled (false pauses it), not the source; a new at_time keeps the saved weekday and time_zone when you leave them out. `delete` keeps the schedule so that `restore` can bring it back, paused; a second delete removes it for good. `run` starts it now.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -66,8 +67,8 @@ export const DISTILL_TOOL_DEFINITIONS = [
         source: SOURCE,
         every_minutes: { type: "number", description: "Run every 60 to 10080 minutes." },
         at_time: { type: "string", description: 'Or run at a time of day, "HH:MM" (24-hour), with time_zone.' },
-        time_zone: { type: "string", description: "IANA time zone for at_time, such as Europe/London." },
-        weekday: { type: "number", description: "With at_time: 0 (Sunday) to 6 (Saturday). Leave out for each day." },
+        time_zone: { type: "string", description: "IANA time zone for at_time, such as Europe/London. An update of a schedule that has one can leave it out." },
+        weekday: { type: ["number", "null"], description: "With at_time: 0 (Sunday) to 6 (Saturday), or null for each day. Left out, a new schedule runs each day and an update keeps the saved day." },
         enabled: { type: "boolean", description: "false makes or leaves it paused." },
       },
       required: ["action"],
@@ -167,21 +168,32 @@ export function distillToolError(err: unknown, baseUrl?: string): ToolResult {
   return toolError(err.message + connectHint(reason, baseUrl), code, reason ? { reason } : undefined);
 }
 
-/** One job in words, for context_distill_jobs and context_onboarding. */
+/** One job in words, for context_distill_jobs and context_onboarding. No steps at all: a scheduled run that found nothing new. */
 export const distillJobText = (job: DistillJob, baseUrl?: string): string =>
-  `Distill ${job.status}: ${job.phase}, ${job.done_steps}/${job.total_steps} steps, ${job.nodes.length} documents written as drafts for your review.${job.error ? ` ${job.error}` : ""}${connectHint(job.error_code, baseUrl)}`;
+  job.status === "done" && job.total_steps === 0
+    ? "Distill done. Nothing new since the last run, so there are no drafts."
+    : `Distill ${job.status}: ${job.phase}, ${job.done_steps}/${job.total_steps} steps, ${job.nodes.length} documents written as drafts for your review.${job.error ? ` ${job.error}` : ""}${connectHint(job.error_code, baseUrl)}`;
 
 function startedText(out: StartDistillResult, ctx: DistillToolContext): string {
   if (out.mode === "agent") return `${out.reason}\n\n${out.prompt}`;
-  const poll = ctx.surface === "server_mcp" ? `context_onboarding with job_id "${out.job.id}" (or context_distill_jobs)` : `context_distill_jobs with job_id "${out.job.id}"`;
+  const poll = ctx.surface === "server_mcp" && !ctx.nestScope ? `context_onboarding with job_id "${out.job.id}" (or context_distill_jobs)` : `context_distill_jobs with job_id "${out.job.id}"`;
   return `Distill started (job ${out.job.id}). Poll ${poll}. Documents land as drafts for review.`;
 }
 
-const jobLines = (jobs: DistillJob[]): string =>
-  jobs.length ? jobs.map((j) => `- ${j.created_at} ${j.url}: ${j.status}, ${j.nodes.length} drafts (job ${j.id})`).join("\n") : "No distill jobs.";
+/** ", into <nest>" by nest id, for lines that can be of any nest; "" on a nest's own address. */
+async function intoNests(rows: Array<{ nest_id: string }>, ctx: DistillToolContext): Promise<(nestId: string) => string> {
+  if (ctx.nestId) return () => "";
+  const names = new Map(await Promise.all([...new Set(rows.map((r) => r.nest_id))].map(async (id) => [id, await openNestName(id, ctx.userId)] as const)));
+  return (id) => `, into ${names.get(id) ?? "a nest that you can't open"}`;
+}
 
-const scheduleLine = (s: Pick<ScheduleView, "id" | "name" | "status" | "next_due_at"> & { locator: string | null }, owner?: string | null): string =>
-  `- ${s.name}${owner ? `, by ${owner}` : ""}: ${s.status}${s.locator ? `, reads ${s.locator}` : ""}${s.next_due_at ? `, next run ${s.next_due_at}` : ""} (id ${s.id})`;
+async function jobLines(jobs: DistillJob[], ctx: DistillToolContext): Promise<string> {
+  const into = await intoNests(jobs, ctx);
+  return jobs.map((j) => `- ${j.created_at} ${j.url}${into(j.nest_id)}: ${j.status}, ${j.nodes.length} drafts (job ${j.id})`).join("\n") || "No distill jobs.";
+}
+
+const scheduleLine = (s: Pick<ScheduleView, "id" | "name" | "status" | "next_due_at"> & Timing & { locator: string | null }, into: string, owner?: string | null): string =>
+  `- ${s.name}${owner ? `, by ${owner}` : ""}${into}: ${s.status}, ${timingText(s)}${s.locator ? `, reads ${s.locator}` : ""}${s.next_due_at ? `, next run ${s.next_due_at}` : ""} (id ${s.id})`;
 
 async function runSchedules(args: Record<string, unknown>, ctx: DistillToolContext): Promise<ToolResult> {
   const { userId } = ctx;
@@ -192,12 +204,13 @@ async function runSchedules(args: Record<string, unknown>, ctx: DistillToolConte
 
   if (action === "list") {
     const schedules = (await listSchedules(userId)).filter((s) => !nestId || s.nest_id === nestId);
-    const lines = schedules.map((s) => scheduleLine(s));
+    const into = await intoNests(nestId ? [{ nest_id: nestId }] : schedules, ctx);
+    const lines = schedules.map((s) => scheduleLine(s, into(s.nest_id)));
     if (!nestId) return { text: lines.join("\n") || "No distill schedules.", data: { schedules } };
     // Other people's schedules show to a person who can edit the nest, not to a key with no person behind it.
     const permission = contentPermission(await resolveNestAccess(nestId, userId), ctx.ownCredential ? ctx.capability : "read");
     const nest_schedules = await nestSchedules(nestId, userId, permission);
-    lines.push(...nest_schedules.filter((s) => !s.mine).map((s) => scheduleLine(s, s.owner_name)));
+    lines.push(...nest_schedules.filter((s) => !s.mine).map((s) => scheduleLine(s, into(nestId), s.owner_name)));
     return { text: lines.join("\n") || "No distill schedules.", data: { schedules, nest_schedules } };
   }
 
@@ -210,10 +223,12 @@ async function runSchedules(args: Record<string, unknown>, ctx: DistillToolConte
   }
   const { name, every_minutes, at_time, time_zone, weekday, enabled } = args;
   const fields = { name, every_minutes, at_time, time_zone, weekday, enabled };
+  if ((action === "create" || action === "update") && every_minutes != null && at_time != null) throw new ValidationError("Give every_minutes or at_time, not both.");
+  const reply = async (done: string, schedule: ScheduleView) => ({ text: `Schedule ${done}.\n${scheduleLine(schedule, (await intoNests([schedule], ctx))(schedule.nest_id))}`, data: { schedule } });
   if (action === "create") {
     if (!nestId || !(ctx.nestId || args.nest)) throw new ValidationError("nest is required to create a schedule on this endpoint.");
     const schedule = await createSchedule(userId, { ...fields, nest_id: nestId, source: sourceOf(args) });
-    return { text: `Schedule created.\n${scheduleLine(schedule)}`, data: { schedule } };
+    return reply("created", schedule);
   }
 
   const id = typeof args.id === "string" ? args.id.trim() : "";
@@ -227,8 +242,14 @@ async function runSchedules(args: Record<string, unknown>, ctx: DistillToolConte
     const out = await runScheduleNow(id, userId);
     return { text: startedText(out, ctx), data: out };
   }
-  const schedule = action === "update" ? await updateSchedule(id, userId, fields) : await restoreSchedule(id, userId);
-  return { text: `Schedule ${action === "update" ? "updated" : "restored"}.\n${scheduleLine(schedule)}`, data: { schedule } };
+  if (action === "restore") return reply("restored", await restoreSchedule(id, userId));
+  if (at_time != null) {
+    // Left out, the day and the time zone stay as saved. The REST route takes the whole timing.
+    const saved = await findSchedule(id, userId);
+    if (weekday === undefined) fields.weekday = saved?.weekday;
+    if (time_zone === undefined) fields.time_zone = saved?.time_zone;
+  }
+  return reply("updated", await updateSchedule(id, userId, fields));
 }
 
 async function runJobs(args: Record<string, unknown>, ctx: DistillToolContext): Promise<ToolResult> {
@@ -243,10 +264,10 @@ async function runJobs(args: Record<string, unknown>, ctx: DistillToolContext): 
     const id = String(args.schedule_id);
     if (nestId) await assertScheduleInNest(id, ctx.userId, nestId);
     const jobs = await listScheduleRuns(id, ctx.userId);
-    return { text: jobLines(jobs), data: { jobs } };
+    return { text: await jobLines(jobs, ctx), data: { jobs } };
   }
   const jobs = await listDistillJobs(ctx.userId, 10, undefined, nestId ?? undefined);
-  return { text: jobLines(jobs), data: { jobs } };
+  return { text: await jobLines(jobs, ctx), data: { jobs } };
 }
 
 async function runStart(args: Record<string, unknown>, ctx: DistillToolContext): Promise<ToolResult> {

@@ -216,6 +216,11 @@ export function presentAction(p: PresentInput & { removes?: boolean }): Presente
       fields.push(...p.own[key].map((row) => ({ ...row, editable: false })));
       continue;
     }
+    const words = ours && Object.hasOwn(TOOL_CLASSIFICATION, p.tool) ? TOOL_CLASSIFICATION[p.tool].argWords?.[key] : undefined;
+    if (words) {
+      fields.push({ key, label: words.label, value: words.value ? words.value(v) : valueOf(v, p, key), editable: false });
+      continue;
+    }
     if (typeof v === "boolean") {
       fields.push({ key, label: labelOf(key), value: v ? "Yes" : "No", editable: false });
       continue;

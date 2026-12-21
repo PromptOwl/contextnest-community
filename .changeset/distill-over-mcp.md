@@ -2,7 +2,7 @@
 "@promptowl/contextnest-community": minor
 ---
 
-Distill from your agent, all of it. `context_distill` now works on a nest's own MCP address too, and takes any `source` that the Distill page takes. Two new tools: `context_distill_jobs` (your runs and their progress) and `context_distill_schedules` (list, create, update, delete, restore, run). A key for one nest can distill into that nest over MCP. Hootie has the three tools, and asks before it starts or changes anything; in a channel it has only `context_distill`.
+Distill from your agent, all of it. `context_distill` now works on a nest's own MCP address too, and takes any `source` that the Distill page takes. Two new tools: `context_distill_jobs` (your runs and their progress) and `context_distill_schedules` (list, create, update, delete, restore, run). A key for one nest can distill into that nest over MCP. Hootie has the three tools, and asks before it starts or changes anything; in a channel it has only `context_distill`. Its card for a removal can now say how to undo it.
 
 Changes to know about:
 

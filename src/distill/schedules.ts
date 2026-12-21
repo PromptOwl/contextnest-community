@@ -28,6 +28,7 @@ import { contentPermission, resolveNestAccess, type NestPermission } from "../sh
 import { distillCredential } from "../shared/model-credential.js";
 import { storedEnvValues } from "../workflow/env-routes.js";
 import { isTimeOfDay, isTimeZone, nextDueMs } from "../workflow/schedule-time.js";
+import { WEEKDAYS } from "../shared/weekdays.js";
 import { AppError, CodedError, NotFoundError, ValidationError } from "../shared/errors.js";
 import { parseSource } from "./sources/index.js";
 import { assertMayDistillInto, folderSlug, listDistillJobs, startDistill, TooManyRequestsError, type DistillJob, type RunOutcome, type StartDistillResult } from "./service.js";
@@ -106,6 +107,10 @@ export function parseName(v: unknown): string {
   if (name.length > MAX_NAME) throw new ValidationError(`name is at most ${MAX_NAME} characters.`);
   return name;
 }
+
+/** "every 60 minutes", "every day at 09:00 (UTC)", "every Monday at 09:00 (Europe/London)". */
+export const timingText = (t: Timing): string =>
+  t.at_time ? `every ${t.weekday === null ? "day" : WEEKDAYS[t.weekday]} at ${t.at_time} (${t.time_zone})` : `every ${t.every_minutes} minutes`;
 
 /** The parts of a wall-clock time in a zone (UTC when there is none). */
 function wallClock(ms: number, tz: string | null): Record<string, string> {
@@ -188,16 +193,20 @@ function view(r: Row, now = Date.now()): ScheduleView {
   };
 }
 
+async function ownRowOrNull(id: string, userId: string): Promise<Row | null> {
+  return ((await getDb().get("SELECT * FROM distill_schedules WHERE id = ? AND user_id = ?", [id, userId])) as Row | undefined) ?? null;
+}
+
 async function ownRow(id: string, userId: string): Promise<Row> {
-  const r = (await getDb().get("SELECT * FROM distill_schedules WHERE id = ? AND user_id = ?", [id, userId])) as Row | undefined;
+  const r = await ownRowOrNull(id, userId);
   if (!r) throw new NotFoundError("Schedule not found.");
   return r;
 }
 
-/** What a card calls one of this person's schedules, and the nest it writes into. Null: they have no such schedule. */
-export async function scheduleName(id: string, userId: string): Promise<{ name: string; nestId: string } | null> {
-  const r = (await getDb().get("SELECT name, nest_id FROM distill_schedules WHERE id = ? AND user_id = ?", [id, userId])) as Pick<Row, "name" | "nest_id"> | undefined;
-  return r ? { name: r.name, nestId: r.nest_id } : null;
+/** One of this person's schedules, or null when they have no such schedule. */
+export async function findSchedule(id: string, userId: string): Promise<ScheduleView | null> {
+  const r = await ownRowOrNull(id, userId);
+  return r && view(r);
 }
 
 /** For a caller who works in one nest: a schedule into another nest is not there. */

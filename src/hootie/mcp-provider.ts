@@ -35,8 +35,7 @@ import { parseDocument } from "@promptowl/contextnest-engine";
 import { engineCache } from "../nodes/engine.js";
 import { hasUnsealedDraft } from "../governance/version-service.js";
 import { assertSafeNodeId } from "../shared/node-id.js";
-import { contentPermission, resolveNestAccess } from "../shared/access.js";
-import { getNest } from "../nests/service.js";
+import { openNestName } from "../nests/service.js";
 import { nestToolDefinitions } from "../mcp/routes.js";
 import {
   SERVER_TOOL_DEFINITIONS,
@@ -481,26 +480,24 @@ async function searchBlocks(out: Exclude<ToolResult, string>, args: Record<strin
 const refusedAsRead = (out: ToolOutput) =>
   out.content.includes(READ_ONLY_KEY_REFUSAL) || out.content.startsWith("This API key is read-only");
 
-/** The name of a nest that this person can open, else null. The turn's own list leaves out archived nests. */
-async function openNestName(nestId: string, principal: Principal): Promise<string | null> {
-  const listed = principal.nests.get(nestId);
-  if (listed) return listed.name;
-  const access = await resolveNestAccess(nestId, principal.userId);
-  return contentPermission(access) !== "none" || access.hasGrant ? ((await getNest(nestId))?.name ?? null) : null;
-}
+/** The things that a call names by the tool's own ids (`ownIds`), looked up as this person. */
+const ownThings = (tool: string, args: Record<string, unknown>, userId: string) =>
+  Promise.all(
+    Object.entries(TOOL_CLASSIFICATION[tool]?.ownIds ?? {})
+      .filter(([key]) => args[key] != null && args[key] !== "")
+      .map(async ([key, { label, find }]) => ({ key, label, it: await find(String(args[key]).trim(), userId, args) })),
+  );
 
-/**
- * A card's rows for the tool's own ids (`ownIds`): the name instead of the id,
- * and the nest when the card does not already say it. A thing in another nest
- * than the call's is one the call will not find, so it is not named.
- */
-async function ownRows(entry: RegistryEntry, args: Record<string, unknown>, nest: ReadableNest | null, { principal }: RegistryContext) {
+/** How the removal of these things can be undone: only when each one can be. */
+const undoOf = (own: Awaited<ReturnType<typeof ownThings>>): string | undefined => (own.every((o) => o.it?.undo) ? own[0]?.it?.undo : undefined);
+
+/** A card's rows for them: the name instead of the id, and the nest when the card does not already say it. */
+async function ownRows(own: Awaited<ReturnType<typeof ownThings>>, nest: ReadableNest | null, { principal }: RegistryContext) {
   const out: NonNullable<PresentInput["own"]> = {};
-  for (const [key, { label, find }] of Object.entries(TOOL_CLASSIFICATION[entry.name]?.ownIds ?? {})) {
-    if (args[key] === undefined) continue;
-    const it = await find(String(args[key]).trim(), principal.userId);
-    if (!it || (nest && it.nestId !== nest.id)) out[key] = [{ key, label, value: "not one of yours, or no longer there" }];
-    else out[key] = [{ key, label, value: it.name }, ...(nest ? [] : [{ key: "nest", label: "Nest", value: (await openNestName(it.nestId, principal)) ?? "one that you can't open" }])];
+  for (const { key, label, it } of own) {
+    if (!it) continue;
+    const where = nest ? null : (principal.nests.get(it.nestId)?.name ?? (await openNestName(it.nestId, principal.userId)) ?? "one that you can't open");
+    out[key] = [{ key, label, value: it.name }, ...(where ? [{ key: "nest", label: "Nest", value: where }] : [])];
   }
   return out;
 }
@@ -517,6 +514,11 @@ async function proposeEntry(
   ctx: RegistryContext,
 ): Promise<ToolOutput> {
   if (!ctx.proposals) return propose(ctx, { tool: entry.name, args, nest, title: "", fields: [] });
+  // Not the person's, or in another nest than the call's: the call would not find it, so there is nothing to confirm.
+  const own = await ownThings(entry.name, args, ctx.principal.userId);
+  const missing = own.find(({ it }) => !it || (nest && it.nestId !== nest.id));
+  if (missing) return { content: `${missing.label} not found.`, isError: true };
+  const undo = undoOf(own);
   const titleOf = (id: string) =>
     (nest ? (ctx.seen.get(nestNodeKey(nest.id, id))?.title ?? null) : null) ?? ctx.names?.get(id) ?? ctx.principal.nests.get(id)?.name ?? null;
   const typeOf = (ref: string) => {
@@ -549,7 +551,7 @@ async function proposeEntry(
     titleOf,
     typeOf,
     personOf: await nameOfPerson(ctx),
-    own: await ownRows(entry, args, nest, ctx),
+    own: await ownRows(own, nest, ctx),
     removes: effect === "remove",
   });
   // What a call that can overwrite or remove is aimed at, as it stands now:
@@ -564,7 +566,8 @@ async function proposeEntry(
     effect,
     ...(shown.caution ? { caution: shown.caution } : {}),
     ...(diff ? { diff } : {}),
-    ...(Object.keys(heads).length ? { ref: { heads } } : {}),
+    ...(undo ? { undo } : {}),
+    ref: { ...(Object.keys(heads).length ? { heads } : {}), ...(undo ? { undo } : {}) },
   });
 }
 
@@ -609,6 +612,8 @@ registerExecutor("mcp", async (args, at) => {
     const now = await headsOf(nest.id, check);
     if (check.some((id) => now[id] !== heads[id])) return { text: CHANGED_SINCE, isError: true };
   }
+  // A removal that the card said can be undone never becomes one that can't.
+  if (at.ref.undo && undoOf(await ownThings(at.tool, args, at.who.userId)) !== at.ref.undo) return { text: CHANGED_SINCE, isError: true };
   for (const id of namedNodes(args)) at.touched.add(mine(id));
   const out = await callAs(at.tool, args, nest, { principal: at.who, turn: { turnId: at.batch }, client: HOOTIE_CLIENT }, "write");
   // A refusal comes back as plain text too: never reported as done (W3).

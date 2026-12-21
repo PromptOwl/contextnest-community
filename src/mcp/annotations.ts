@@ -18,6 +18,8 @@
  * A new tool needs a row here: test/mcp-annotations.test.ts fails without one,
  * and on a stale row. `why` is for reviewers; it never reaches clients.
  */
+import { WEEKDAYS } from "../shared/weekdays.js";
+
 export interface ToolClassification {
   readOnlyHint: boolean;
   destructiveHint: boolean;
@@ -34,6 +36,8 @@ export interface ToolClassification {
   /** Arguments that hold this tool's own ids, not a document's, though the name
    *  is one that other tools use for a document (`id`), and how a card names them. */
   ownIds?: Readonly<Record<string, OwnId>>;
+  /** Arguments that a card says in words of their own: the label, and the value when it is not the argument's. */
+  argWords?: Readonly<Record<string, { label: string; value?: (v: unknown) => string }>>;
   /** A card's title for each writing action of an action-dispatching tool. */
   actionTitles?: Readonly<Record<string, string>>;
   /** The results are the caller's alone, beyond what the nest shows its people:
@@ -47,9 +51,10 @@ export interface ToolClassification {
 export interface OwnId {
   /** What the thing is called: "Schedule". */
   label: string;
-  /** The thing's name and nest, looked up as this person. Null for an id that
-   *  is not theirs, the same as for one that nobody has. */
-  find: (id: string, userId: string) => Promise<{ name: string; nestId: string } | null>;
+  /** The thing's name and nest, looked up as this person, and how this call's
+   *  removal of it can be undone, when it can. Null for an id that is not
+   *  theirs, the same as for one that nobody has. */
+  find: (id: string, userId: string, args: Record<string, unknown>) => Promise<{ name: string; nestId: string; undo?: string } | null>;
 }
 
 const read = (title: string, why: string): ToolClassification => ({ readOnlyHint: true, destructiveHint: false, openWorldHint: false, title, why });
@@ -95,8 +100,21 @@ export const TOOL_CLASSIFICATION: Record<string, ToolClassification> = {
     checksArgs: true,
     personal: true,
     actionTitles: { create: "Create distill schedule", update: "Change distill schedule", delete: "Delete distill schedule", restore: "Restore distill schedule", run: "Run distill schedule now" },
-    // Loaded on use: this table is data that anything may import.
-    ownIds: { id: { label: "Schedule", find: async (id, userId) => (await import("../distill/schedules.js")).scheduleName(id, userId) } },
+    argWords: {
+      weekday: { label: "Day", value: (v) => (v === null ? "Every day" : (WEEKDAYS[v as number] ?? String(v))) },
+      enabled: { label: "Paused", value: (v) => (v === false ? "Yes" : "No") },
+    },
+    ownIds: {
+      id: {
+        label: "Schedule",
+        find: async (id, userId, args) => {
+          // Loaded on use: this table is data that anything may import.
+          const s = await (await import("../distill/schedules.js")).findSchedule(id, userId);
+          const kept = s && !s.deleted_at && actionIs("delete")(args);
+          return s && { name: s.name, nestId: s.nest_id, ...(kept ? { undo: "The schedule moves to Deleted. You can restore it, paused." } : {}) };
+        },
+      },
+    },
   },
   nest_create: add("Create nest", "Creates a new nest, empty or from a recipe; a taken name gets a suffix, never an overwrite."),
   context_app_pins: read("List pinned apps", "Lists the apps pinned to the caller's Home, or a nest's app tiles the caller can read; changes nothing."),

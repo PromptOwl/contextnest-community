@@ -66,7 +66,7 @@ export function McpEndpointPanel({ nestName }: SourcePanelProps) {
         </li>
       </ol>
       <p className="text-xs text-muted-foreground">
-        A private GitHub repository or a Google Drive link needs a connection first: connect it once on the GitHub or Google Drive tab. Your agent can ask for the progress of a run with <code>context_onboarding</code> and the job id.
+        A private GitHub repository or a Google Drive link needs a connection first: connect it once on the GitHub or Google Drive tab. Your agent can ask for the progress of a run with <code>context_distill_jobs</code> and the job id.
       </p>
     </div>
   );

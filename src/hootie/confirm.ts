@@ -141,6 +141,8 @@ export interface Proposal {
   /** A page as it would open (the app tools). */
   preview?: ConfirmAction["preview"];
   caution?: string;
+  /** How this removal can be undone, when it can. */
+  undo?: string;
   /** Overrides the policy's effect (an outside tool's own annotations). */
   effect?: ConfirmAction["effect"];
   /** The executor (registerExecutor) and what it needs besides the args. Default "mcp". */
@@ -173,6 +175,7 @@ export function propose(
       effect: p.effect ?? effectOf(p.tool, p.args),
       fields: p.fields,
       ...(p.caution ? { caution: p.caution } : {}),
+      ...(p.undo ? { undo: p.undo } : {}),
       ...(p.recipients ? { recipients: p.recipients } : {}),
       ...(p.diff ? { diff: p.diff } : {}),
       ...(p.preview ? { preview: p.preview } : {}),

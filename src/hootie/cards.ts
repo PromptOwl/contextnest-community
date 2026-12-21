@@ -68,6 +68,9 @@ export interface ConfirmAction {
   /** An access change: the line that says who it changes ("This changes
    *  who can see Fernhill: …"), shown on the card and at the second step. */
   caution?: string;
+  /** A removal that can be undone: how, said at the second step in place of
+   *  the warning that it can't be. */
+  undo?: string;
   /** Who a message reaches, as the server resolved them. */
   recipients?: string[];
   diff?: { before: string; after: string };

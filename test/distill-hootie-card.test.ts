@@ -1,5 +1,5 @@
 /**
- * PO-1955, review rounds 1 and 2: Hootie's card for a schedule of the person's
+ * PO-1955, review rounds 1 and 2 and walk 1: Hootie's card for a schedule of the person's
  * own in a nest that they can no longer open, that is archived, or that is not
  * the nest the call names; and the tools that find_tools lists in a turn.
  */
@@ -50,12 +50,16 @@ async function post(path: string, body: unknown): Promise<string> {
   return text;
 }
 
-/** ed asks Home Hootie to act on a schedule: the rows of the card, and all that ed and the model got. */
-async function card(args: Record<string, unknown>) {
+/** ed asks Home Hootie for these calls to context_distill_schedules: the cards, and all that ed got. */
+async function ask(...calls: Array<Record<string, unknown>>) {
   given = [];
-  rounds = [{ calls: [{ name: "call_tool", input: { tool: "context_distill_schedules", arguments: args } }] }, { text: "Done." }];
+  rounds = [{ calls: calls.map((args) => ({ name: "call_tool", input: { tool: "context_distill_schedules", arguments: args } })) }, { text: "Done." }];
   const text = await post("/hootie/chat", { message: "please do this with my distills" });
-  const cards = [...text.matchAll(/^data: ?(.*)$/gm)].map((m) => JSON.parse(m[1]!)).filter((d) => d?.kind === "confirm");
+  return { text, cards: [...text.matchAll(/^data: ?(.*)$/gm)].map((m) => JSON.parse(m[1]!)).filter((d) => d?.kind === "confirm") };
+}
+/** One call: the rows of its card, and all that ed and the model got. */
+async function card(args: Record<string, unknown>) {
+  const { text, cards } = await ask(args);
   expect(cards, text).toHaveLength(1);
   const [action] = cards[0].actions;
   return { action, rows: Object.fromEntries(action.fields.map((f: { label: string; value: string }) => [f.label, f.value])), everything: text + JSON.stringify(given) };
@@ -73,11 +77,59 @@ describe("Hootie's card for a schedule whose nest the person lost", () => {
     expect(r.everything).not.toContain(n1);
   });
 
-  it("a call that names another nest shows neither the schedule's name nor its nest", async () => {
+  it.each(["update", "delete", "restore", "run"])("W4 %s: no card for an id that the call would not find, only \"Schedule not found.\"", async (action) => {
+    const args = { action, ...(action === "update" ? { enabled: false } : {}) };
+    const mine = await schedule(who.ed, n1, { name: NAME });
+    const theirs = await schedule(who.o, n1, { name: "Quiet plan" });
+    // Another person's, nobody's, and ed's own in another nest than the call names.
+    for (const call of [{ id: theirs }, { id: "dsch_nobody" }, { id: mine, nest: n2 }]) {
+      const r = await ask({ ...args, ...call });
+      expect(r.cards).toEqual([]);
+      const result = given[1].at(-1).content[0];
+      expect(result.is_error).toBe(true);
+      expect(String(result.content)).toContain("Schedule not found.");
+      for (const leak of [NAME, "Quiet plan"]) expect(r.text + JSON.stringify(given)).not.toContain(leak);
+    }
+  });
+});
+
+describe("W3: the delete card tells the truth about undo", () => {
+  const UNDO = "The schedule moves to Deleted. You can restore it, paused.";
+  const confirm = async (c: any) => JSON.parse(await post("/hootie/confirm", { batch: c.batch, approve: c.actions.map((a: any) => ({ id: a.id })), strong: true })).results;
+
+  it("the first delete can be undone, and still asks twice; the second one can't", async () => {
+    const first = await ask({ action: "delete", id: await schedule(who.ed, n1, { name: NAME }) });
+    expect(first.cards[0]).toMatchObject({ strong: true, actions: [{ effect: "remove", undo: UNDO }] });
+    const second = await ask({ action: "delete", id: await schedule(who.ed, n1, { name: NAME, deleted: true }) });
+    expect(second.cards[0]).toMatchObject({ strong: true, actions: [{ effect: "remove" }] });
+    expect(second.cards[0].actions[0]).not.toHaveProperty("undo");
+  });
+
+  it("only a delete says it", async () => {
+    for (const args of [{ action: "update", enabled: false }, { action: "run" }]) {
+      expect((await card({ ...args, id: await schedule(who.ed, n1) })).action).not.toHaveProperty("undo");
+    }
+  });
+
+  it("a card that promised undo never deletes for good", async () => {
     const id = await schedule(who.ed, n1, { name: NAME });
-    const r = await card({ action: "delete", id, nest: n2 });
-    expect(r.rows).toEqual({ Schedule: "not one of yours, or no longer there" });
-    expect(r.action.nest_name).toBe(await nestName(n2));
+    const { cards } = await ask({ action: "delete", id }, { action: "delete", id });
+    expect((await confirm(cards[0])).map((r: any) => r.ok)).toEqual([true, false]);
+    expect((await all("SELECT deleted_at FROM distill_schedules WHERE id = ?", [id]))[0]!.deleted_at).not.toBeNull();
+  });
+});
+
+describe("W5: the card says the day and the pause in words", () => {
+  it.each<[Record<string, unknown>, Record<string, string>]>([
+    [{ at_time: "09:00", time_zone: "UTC", weekday: 5 }, { Day: "Friday" }],
+    [{ at_time: "09:00", time_zone: "UTC", weekday: null }, { Day: "Every day" }],
+    [{ enabled: false }, { Paused: "Yes" }],
+    [{ enabled: true }, { Paused: "No" }],
+  ])("update %j", async (args, want) => {
+    const { rows } = await card({ action: "update", id: await schedule(who.ed, n1), ...args });
+    expect(rows).toMatchObject(want);
+    expect(Object.keys(rows)).not.toEqual(expect.arrayContaining(["Weekday"]));
+    expect(Object.keys(rows)).not.toEqual(expect.arrayContaining(["Enabled"]));
   });
 });
 
