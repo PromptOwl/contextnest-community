@@ -29,7 +29,7 @@
  */
 import { Hono } from "hono";
 import { DOCUMENTS_ONLY_SQL, NOT_ARCHIVED_SQL } from "../governance/stream-service.js";
-import { mcpNoStream } from "./routes.js";
+import { mcpNoStream, toolOffer } from "./routes.js";
 import { credentialMayContribute } from "../governance/org-contribution.js";
 import type { Context } from "hono";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -58,7 +58,6 @@ import {
 } from "../nests/service.js";
 import { ValidationError, ForbiddenError, NotFoundError } from "../shared/errors.js";
 import { applyRecipe, assertRecipe, parseRecipeRef, recipeAppliedText } from "../nests/recipe-service.js";
-import { isSuspended, getSuspensionReason, getOfflineLock } from "../auth/license.js";
 import {
   handleToolCall,
   normalizeSearchLimit,
@@ -66,10 +65,10 @@ import {
   TOOL_DEFINITIONS,
   headlessToolError,
   MCP_READ_TOOLS,
-  toolShape,
   type ToolResult,
 } from "./tools.js";
-import { toolAnnotations, toolTitle } from "./annotations.js";
+import { isReadAction } from "./annotations.js";
+import { DISTILL_TOOL_DEFINITIONS, handleDistillTool, isDistillTool, withheldTools, type DistillToolContext } from "./distill-tools.js";
 import { STREAM_TOOL, streamToolEnabled, streamToolResult } from "./stream-tool.js";
 import { NEST_PIN_TOOL, NEST_PIN_TOOL_DEFINITION, nestPinToolResult } from "./nest-pin-tool.js";
 import {
@@ -84,8 +83,8 @@ import { SERVICE_VERSION } from "../shared/version.js";
 import { DERIVED_ANNOTATIONS_SUFFIX } from "../nodes/service.js";
 import { suffixOf } from "../db/sql.js";
 import type { Nest } from "../shared/types.js";
-import { NEUTRAL_READ_ONLY, canSeeLicenseDetail, offlineLockMessage } from "../auth/license-copy.js";
-import { FREE_TIER_EXCEEDED_MESSAGE, licensedReadsAllowed, writesAllowed } from "../auth/free-tier.js";
+import { readOnlyMessage } from "../auth/license-copy.js";
+import { licensedReadsAllowed, writesAllowed } from "../auth/free-tier.js";
 import { AGENT_ORG_TOOL_DEFINITIONS, isAgentOrgTool, runAgentOrgTool } from "./agent-tools.js";
 import { HEADLESS_READER_SERVER_TOOLS, isHeadlessIdentity } from "../auth/headless.js";
 import { isSystemUser } from "../auth/systems.js";
@@ -101,13 +100,13 @@ import { nestWebUrl } from "../shared/web-links.js";
 // suspend/license middleware (unlike the per-nest access guard), so the
 // kill-switch + license gates that every per-nest write honors must be
 // enforced here or these two writes would bypass both. Reads stay open when
-// suspended/unlicensed, matching the REST policy.
-const SERVER_WRITE_TOOLS = new Set([
+// suspended/unlicensed, matching the REST policy. The distill tools are not
+// here: their gate goes by action (distill-tools.ts).
+export const SERVER_WRITE_TOOLS = new Set([
   "nest_create",
   NEST_PIN_TOOL,
   APP_PIN_TOOL,
   "context_onboarding_update",
-  "context_distill",
   "context_create",
   "context_upload",
   "context_update",
@@ -127,21 +126,6 @@ const SERVER_WRITE_TOOLS = new Set([
 // Keep in step with isGovernance in src/app.ts: a server-level tool that
 // serves one of those governance views belongs here.
 export const SERVER_LICENSED_READ_TOOLS = new Set<string>([STREAM_TOOL, "context_versions"]);
-
-/** Why a gated call is refused, worded for who asked: only an admin hears
- *  the reason (suspension, offline lock, license), like REST's readOnlyDenial. */
-async function readOnlyMessage(userId: string, blocked = "writes are blocked"): Promise<string> {
-  if (!(await canSeeLicenseDetail(userId))) return NEUTRAL_READ_ONLY;
-  if (isSuspended()) {
-    const reason = getSuspensionReason();
-    return `This server is suspended by PromptOwl; ${blocked}${
-      reason ? ` — ${reason}` : ""
-    }. Contact support@promptowl.ai.`;
-  }
-  const offlineSince = getOfflineLock();
-  if (offlineSince) return offlineLockMessage(offlineSince);
-  return FREE_TIER_EXCEEDED_MESSAGE;
-}
 
 // Read tools that support fan-out when `nest` is omitted — search/list/query/overview
 // across ALL accessible nests. Tools that need an exact target (get, resolve, comments)
@@ -392,18 +376,21 @@ const SERVER_NEST_TOOLS = [
   STREAM_TOOL,
 ];
 
-export function withNestArg(tool: { name: string; description: string; inputSchema: unknown }) {
+export function withNestArg(tool: { name: string; description: string; inputSchema: unknown }, opts: { optional?: boolean } = {}) {
   const fanout = FANOUT_READ_TOOLS.has(tool.name) || tool.name === STREAM_TOOL;
   const schema = tool.inputSchema as { properties?: object; required?: string[] };
+  const nest = fanout
+    ? "omit `nest` to run it across ALL accessible nests (each hit names its nest)."
+    : opts.optional
+      ? "`nest` (id, name or slug) keeps it to one nest."
+      : "`nest` (id, name or slug) is required.";
   return {
     name: tool.name,
-    description: fanout
-      ? `${tool.description} On this server-level endpoint, omit \`nest\` to run it across ALL accessible nests (each hit names its nest).`
-      : `${tool.description} On this server-level endpoint, \`nest\` (id, name or slug) is required.`,
+    description: `${tool.description} On this server-level endpoint, ${nest}`,
     inputSchema: {
       ...schema,
       properties: { ...(fanout ? NEST_ARG_OPTIONAL : NEST_ARG), ...schema.properties },
-      required: [...(fanout ? [] : ["nest"]), ...(schema.required ?? [])],
+      required: [...(fanout || opts.optional ? [] : ["nest"]), ...(schema.required ?? [])],
     },
   };
 }
@@ -444,6 +431,8 @@ export const SERVER_TOOL_DEFINITIONS = [
   }),
   // First-run onboarding (PO-1185): the person's own state, server-level only.
   ...ONBOARDING_TOOL_DEFINITIONS,
+  // Distill (PO-1955): a start names its nest; jobs and schedules are the caller's own, in every nest.
+  ...DISTILL_TOOL_DEFINITIONS.map((t) => withNestArg(t, { optional: t.name !== "context_distill" })),
   // Server appearance (PO-1430): the navigation rail color, server-level only.
   ...APPEARANCE_TOOL_DEFINITIONS,
   // Hootie's instruction layers (PO-1656): the caller's own and the organization's.
@@ -469,6 +458,7 @@ export const SERVER_TOOL_DEFINITIONS = [
 const READ_ONLY_SERVER_TOOLS = new Set([
   "nest_index",
   ...ONBOARDING_READ_TOOL_NAMES,
+  "context_distill_jobs",
   ...APPEARANCE_READ_TOOL_NAMES,
   ...TEMPLATE_READ_TOOL_NAMES,
   "context_agent_ledger_org",
@@ -488,9 +478,10 @@ const READ_ONLY_SERVER_TOOLS = new Set([
   APP_PINS_TOOL,
 ]);
 
-/** Exported so a test can assert every defined tool is classified. */
-export function serverToolNeedsWrite(name: string): boolean {
-  return !READ_ONLY_SERVER_TOOLS.has(name);
+/** Does the tool, or with `args` this call of it, need `nests:write`?
+ *  Exported so a test can assert every defined tool is classified. */
+export function serverToolNeedsWrite(name: string, args?: Record<string, unknown>): boolean {
+  return !READ_ONLY_SERVER_TOOLS.has(name) && !isReadAction(name, args);
 }
 
 /**
@@ -501,10 +492,10 @@ export function serverToolNeedsWrite(name: string): boolean {
  * grant read everything while its consent screen mentioned only writing.
  * Both directions are checked here so neither can be forgotten again.
  */
-export function scopeAllows(granted: string[], toolName: string): boolean {
+export function scopeAllows(granted: string[], toolName: string, args?: Record<string, unknown>): boolean {
   const canWrite = granted.includes("nests:write");
   const canRead = canWrite || granted.includes("nests:read");
-  return serverToolNeedsWrite(toolName) ? canWrite : canRead;
+  return serverToolNeedsWrite(toolName, args) ? canWrite : canRead;
 }
 
 export async function handleServerToolCall(
@@ -521,12 +512,31 @@ export async function handleServerToolCall(
   capability: "read" | "write" = "write",
   /** A person's own full credential (CU-wdqcq05rz6) — see McpToolContext. */
   contributorCredential = false,
+  /** What the /mcp address knows of the call. Without it the caller is Hootie:
+   *  the person's own session, or a turn that a key started. */
+  via: Pick<DistillToolContext, "surface" | "ownCredential" | "capability"> = { surface: "hootie", ownCredential: contributorCredential, capability },
 ): Promise<ToolResult> {
+  /** A nest the caller reads, by id, name or slug. */
+  const readableNest = async (ref: string) => {
+    const nest = await resolveNestRef(ref, userId);
+    return nest && (await canRead(nest.id, userId)) ? nest : null;
+  };
+  /** One row on the activity trace, for the tools that don't go through handleToolCall's logger. */
+  const traced = async (run: Promise<ToolResult>): Promise<ToolResult> => {
+    const started = Date.now();
+    const out = await run;
+    void logTraceEvent({ kind: "mcp", tool: toolName, nestId: null, userId, userEmail, status: typeof out !== "string" && out.isError ? 400 : 200, durationMs: Date.now() - started, client });
+    return out;
+  };
   // Headless access keys (CU-wdqcq0314u): nest_create and every other
   // server-only tool are refused here; per-nest tools are re-checked in
   // handleToolCall.
   if (headless && !HEADLESS_READER_SERVER_TOOLS.has(toolName)) {
     return headlessToolError(toolName);
+  }
+  // Distill (PO-1955): its handler checks the credential, the license and the nest, by action.
+  if (isDistillTool(toolName)) {
+    return traced(handleDistillTool(toolName, args ?? {}, { userId, userEmail, baseUrl, nestScope, resolveNest: readableNest, ...via }));
   }
   // CAPABILITY GATE (read-only keys) for the server tools handled inline here
   // (nest_index is read; nest_create is a write). The nest-parameterized tools
@@ -581,26 +591,11 @@ export async function handleServerToolCall(
 
   // Hootie's instruction layers (PO-1656): the same rules as /hootie/instructions.
   if (toolName === HOOTIE_INSTRUCTIONS_TOOL) {
-    const started = Date.now();
-    const out = await handleHootieInstructionsTool(args ?? {}, { userId, userEmail, nestScope });
-    void logTraceEvent({ kind: "mcp", tool: toolName, nestId: null, userId, userEmail, status: typeof out !== "string" && out.isError ? 400 : 200, durationMs: Date.now() - started, client });
-    return out;
+    return traced(handleHootieInstructionsTool(args ?? {}, { userId, userEmail, nestScope }));
   }
 
   if (TEMPLATE_TOOL_NAMES.has(toolName)) {
-    const started = Date.now();
-    const out = await handleTemplateTool(toolName, args ?? {}, { userId, nestScope, contributorCredential: contributorCredential === true });
-    void logTraceEvent({
-      kind: "mcp",
-      tool: toolName,
-      nestId: null,
-      userId,
-      userEmail,
-      status: typeof out === "object" && out.isError ? 400 : 200,
-      durationMs: Date.now() - started,
-      client,
-    });
-    return out;
+    return traced(handleTemplateTool(toolName, args ?? {}, { userId, nestScope, contributorCredential: contributorCredential === true }));
   }
 
   if (ONBOARDING_TOOL_NAMES.has(toolName)) {
@@ -611,10 +606,7 @@ export async function handleServerToolCall(
       nestScope,
       contributorCredential,
       apiKeyId,
-      resolveNest: async (ref) => {
-        const nest = await resolveNestRef(ref, userId);
-        return nest && (await canRead(nest.id, userId)) ? nest : null;
-      },
+      resolveNest: readableNest,
     });
   }
 
@@ -652,10 +644,7 @@ export async function handleServerToolCall(
     return nestPinToolResult(args ?? {}, {
       userId,
       nestScope,
-      resolveNest: async (ref) => {
-        const nest = await resolveNestRef(ref, userId);
-        return nest && (await canRead(nest.id, userId)) ? nest : null;
-      },
+      resolveNest: readableNest,
     });
   }
 
@@ -835,6 +824,8 @@ function createServerMcp(
   capability: "read" | "write" = "write",
   /** Returned in the `initialize` result (connect-instructions.ts). */
   instructions?: string,
+  /** Tools this identity is not offered. */
+  withheld: ReadonlySet<string> = new Set(),
 ): McpServer {
   const server = new McpServer(
     { name: "contextnest-server", title: "ContextNest", version: SERVICE_VERSION },
@@ -850,14 +841,13 @@ function createServerMcp(
     if (capability === "read" && !MCP_READ_TOOLS.has(tool.name)) continue;
     if (tool.name === STREAM_TOOL && !streamToolEnabled()) continue;
     if (isAgentOrgTool(tool.name) && !config.FEATURE_WORKFLOW_PLANE) continue;
-    const shape = toolShape(tool.name, tool.inputSchema);
-    const meta = { title: toolTitle(tool.name), description: tool.description, inputSchema: shape, annotations: toolAnnotations(tool.name) };
-    server.registerTool(tool.name, meta, async (args: Record<string, any>) => {
+    if (withheld.has(tool.name)) continue;
+    server.registerTool(tool.name, toolOffer(tool, capability), async (args: Record<string, any>) => {
       // Scope check. Present only for OAuth callers; undefined means a key or
       // a ticket, which this must not restrict.
       const granted = c.get("oauthScope");
-      if (granted && !scopeAllows(granted, tool.name)) {
-        const needed = serverToolNeedsWrite(tool.name)
+      if (granted && !scopeAllows(granted, tool.name, args)) {
+        const needed = serverToolNeedsWrite(tool.name, args)
           ? "nests:write"
           : "nests:read";
         return toCallToolResult(
@@ -880,6 +870,11 @@ function createServerMcp(
         headless,
         capability,
         credentialMayContribute(c),
+        {
+          surface: "server_mcp",
+          ownCredential: credentialMayContribute(c, { allowNestScope: true }),
+          capability: granted && !granted.includes("nests:write") ? "read" : capability,
+        },
       );
       return toCallToolResult(out);
     });
@@ -923,6 +918,7 @@ serverMcpRoutes.post("/", async (c) => {
     headless,
     capability,
     instructions,
+    await withheldTools(c.req.raw, userEmail),
   );
 
   const transport = new WebStandardStreamableHTTPServerTransport({
@@ -1104,7 +1100,8 @@ Streamable HTTP, stateless. Two endpoints:
   - Yours: \`nest_pin\` (pin or unpin a nest for yourself; \`nest_index\` shows \`pinned\`)
   - Apps (pins switch on): \`context_app_pins\` (your Home apps, or a nest's app tiles), \`context_app_pin\` (pin a view that is an app to your Home or a nest's front)
   - Feed: \`context_stream\` (every document version across your nests, people and agents)
-  - First run: \`context_onboarding\`, \`context_onboarding_update\`, \`context_distill\` (fill a nest from a public site or repo), \`context_recipes\` (what a new nest can start from; pass an id to \`nest_create\`)
+  - First run: \`context_onboarding\`, \`context_onboarding_update\`, \`context_recipes\` (what a new nest can start from; pass an id to \`nest_create\`)
+  - Distill: \`context_distill\` (fill a nest from a site, a repo or Google Drive, as drafts; \`nest\` required), \`context_distill_jobs\` (your jobs and their progress), \`context_distill_schedules\` (your repeating distills: list, create, update, delete, restore, run)
   - Control room (workflow plane on): \`context_agent_ledger_org\`, \`context_agent_rollups_org\`
 - \`${B}/nests/<nest-id>/mcp\` — per-nest, the full toolset. Same names as the
   server-level tools without the \`nest\` argument, plus:
@@ -1115,6 +1112,7 @@ Streamable HTTP, stateless. Two endpoints:
   - comments: \`context_comment\` (a document, or \`channel\` to post in a channel), \`context_resolve_comment\`, \`context_promote_thread\` (turn a thread into a decision or task node)
   - people: \`context_stewards\`, \`context_assign_steward\`, \`context_share_nest\`, \`context_grant\`, \`context_nest_teams\` (list, share, unshare teams)
   - sharing: \`context_public_link_create\` (name \`access_mode\`), \`context_public_links\`, \`context_public_link_update\`, \`context_public_link_revoke\`
+  - distill: \`context_distill\`, \`context_distill_jobs\`, \`context_distill_schedules\` (as on \`${B}/mcp\`, into this nest)
   - your queue: \`context_my_work\` (reviews, tasks, mentions, saved; \`for_agent\` for threads that tag you), \`context_stream\`
   - memory: \`context_remember\` (a message or thread becomes a node, reviewed like any draft), \`context_correct\`, \`context_decisions\`
   - team chat (when \`TEAM_CHAT_ENABLED\` is on): \`context_channels\`, \`context_channel_read\` (\`since\` for only what is new), \`context_message\`, \`context_message_read\`, \`context_channel_search\`, \`context_channel_knowledge\`, \`context_channel_watch\`, \`context_conversations\`, \`context_conversation_read\`, \`context_channel_members\`, \`context_chat_preferences\`, \`context_presence\`

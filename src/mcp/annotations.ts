@@ -28,6 +28,12 @@ export interface ToolClassification {
   /** The actions of an action-dispatching tool that change nothing ("list").
    *  The tool as a whole still writes; only these actions are reads. */
   readActions?: readonly string[];
+  /** The handler checks its own arguments and answers a wrong or missing one in
+   *  its own words. tools/list still shows the schema; the SDK lets all through. */
+  checksArgs?: true;
+  /** Arguments that hold this tool's own ids, not a document's, though the name
+   *  is one that other tools use for a document (`id`). */
+  ownIds?: readonly string[];
   /** Does this call change who, or what outside system, can see or reach
    *  something? `true`: every call does. */
   access?: true | ((args: Record<string, unknown>) => boolean);
@@ -68,7 +74,10 @@ export const TOOL_CLASSIFICATION: Record<string, ToolClassification> = {
   context_template_save: add("Save as template", "Writes a nest's snapshot into a template library as new drafts submitted for review; publishes nothing and overwrites no approved text (a re-save drafts a new version)."),
   context_recipes: read("List recipes", "Reads the catalog of recipes a new nest can start from; changes nothing."),
   context_onboarding_update: add("Update onboarding", "Flips the caller's own welcome-screen flag, or adds the caller's nest; never removes anything."),
-  context_distill: addOutside("Distill a source", "Fetches a public URL from the open internet and adds draft documents (and the ontology document) to a nest; never overwrites or publishes model output."),
+  // Distill (PO-1955).
+  context_distill: { ...addOutside("Distill a source", "Fetches a URL or returns a prompt for the agent (kind mcp); adds drafts (and, on a first server run, the ontology document); never overwrites."), checksArgs: true },
+  context_distill_jobs: { ...read("View distill jobs", "Reads the caller's own distill jobs; changes nothing."), checksArgs: true },
+  context_distill_schedules: { ...reads(overwriteOutside("Distill schedules", "Lists the schedules; the other actions make, change, delete or run one, and a run fetches its source from outside."), "list"), checksArgs: true, ownIds: ["id"] },
   nest_create: add("Create nest", "Creates a new nest, empty or from a recipe; a taken name gets a suffix, never an overwrite."),
   context_app_pins: read("List pinned apps", "Lists the apps pinned to the caller's Home, or a nest's app tiles the caller can read; changes nothing."),
   context_app_pin: add("Pin app", "Pins or unpins a view that is an app as a tile on the caller's Home or, for curators, a nest's front; never changes the view."),
@@ -267,14 +276,19 @@ const UNCLASSIFIED = { readOnlyHint: false, destructiveHint: true, openWorldHint
  * actions. A tool with no row is never a read.
  */
 export function isReadCall(name: string, args: Record<string, unknown> = {}): boolean {
-  const row = Object.hasOwn(TOOL_CLASSIFICATION, name) ? TOOL_CLASSIFICATION[name] : undefined;
-  if (!row) return false;
-  return row.readOnlyHint || (typeof args.action === "string" && (row.readActions ?? []).includes(args.action.toLowerCase()));
+  return (Object.hasOwn(TOOL_CLASSIFICATION, name) && TOOL_CLASSIFICATION[name].readOnlyHint) || isReadAction(name, args);
 }
 
-/** Does the tool reach outside the nest (another service, the network)? A
- *  tool with no row is taken to. */
-export function reachesOutside(name: string): boolean {
+/** Is this one of the read actions that a writing tool's row declares? */
+export function isReadAction(name: string, args: Record<string, unknown> = {}): boolean {
+  const actions = Object.hasOwn(TOOL_CLASSIFICATION, name) ? TOOL_CLASSIFICATION[name].readActions : undefined;
+  return typeof args.action === "string" && !!actions?.includes(args.action.toLowerCase());
+}
+
+/** Does the call reach outside the nest (another service, the network)? A
+ *  tool with no row is taken to; a declared read action stays inside. */
+export function reachesOutside(name: string, args?: Record<string, unknown>): boolean {
+  if (isReadAction(name, args)) return false;
   return !Object.hasOwn(TOOL_CLASSIFICATION, name) || TOOL_CLASSIFICATION[name].openWorldHint !== false;
 }
 

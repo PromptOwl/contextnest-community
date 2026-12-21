@@ -1,7 +1,8 @@
 import { config } from "../config.js";
 import { getDb } from "../db/client.js";
 import { isServerAdminUserId } from "../shared/access.js";
-import { getLicenseOwnerEmail } from "./license.js";
+import { FREE_TIER_EXCEEDED_MESSAGE } from "./free-tier.js";
+import { getLicenseOwnerEmail, getOfflineLock, getSuspensionReason, isSuspended } from "./license.js";
 
 /**
  * What a licensing problem says, and to whom.
@@ -41,4 +42,19 @@ export async function canSeeLicenseDetail(
   } catch {
     return false;
   }
+}
+
+/** Why a gated call is refused, worded for who asked: only an admin hears
+ *  the reason (suspension, offline lock, license), like REST's readOnlyDenial. */
+export async function readOnlyMessage(userId: string, blocked = "writes are blocked"): Promise<string> {
+  if (!(await canSeeLicenseDetail(userId))) return NEUTRAL_READ_ONLY;
+  if (isSuspended()) {
+    const reason = getSuspensionReason();
+    return `This server is suspended by PromptOwl; ${blocked}${
+      reason ? ` — ${reason}` : ""
+    }. Contact support@promptowl.ai.`;
+  }
+  const offlineSince = getOfflineLock();
+  if (offlineSince) return offlineLockMessage(offlineSince);
+  return FREE_TIER_EXCEEDED_MESSAGE;
 }

@@ -84,8 +84,9 @@ export interface RegistryEntry {
 const VIEWS = { ...READ_KEY_TOOL_VIEWS, ...CHAT_READ_KEY_TOOL_VIEWS, ...HIRE_READ_KEY_TOOL_VIEWS };
 
 /** Reads by the same two allowlists the MCP endpoints keep (fail-safe: a new
- *  tool nobody classified is a write). */
-const isRead = (name: string) => MCP_READ_TOOLS.has(name) || !serverToolNeedsWrite(name);
+ *  tool nobody classified is a write). A tool whose row declares its read
+ *  actions is a write: `runsNow` lets those actions through. */
+const isRead = (name: string) => !TOOL_CLASSIFICATION[name]?.readActions && (MCP_READ_TOOLS.has(name) || !serverToolNeedsWrite(name));
 
 function nestMode(schema: Record<string, unknown>): RegistryEntry["nest"] {
   const props = (schema.properties ?? {}) as Record<string, unknown>;
@@ -326,7 +327,10 @@ export function admitCall(
   if (entry.effect === "write" && typeof args.selector === "string" && args.selector.trim()) {
     return { refused: "Not proposed: a change names its documents by id (ids), from what you were shown this turn, not by a selector." };
   }
+  const ownIds = TOOL_CLASSIFICATION[entry.name]?.ownIds ?? [];
   for (const key of NODE_ARGS) {
+    // The tool says this is an id of its own (a schedule): no title to look up.
+    if (ownIds.includes(key) && !isNodeId(args[key])) continue;
     // A folder is a path, not a document the server hands over.
     if (key === "target" && args.target_type === "folder") continue;
     const v = args[key];
@@ -373,6 +377,8 @@ export async function callAs(
       client,
       capability,
       contributorCredential: ctx.principal.contributor !== false,
+      ownCredential: ctx.principal.contributor !== false,
+      surface: "hootie",
     });
   }
   if (isMyWorkTool(name) && !nest) {
@@ -603,7 +609,7 @@ async function readOrPropose(entry: RegistryEntry, args: Record<string, unknown>
 /** Runs without a card: a read by the server's allowlists, or a write-scoped
  *  op whose call the table calls a read and that stays inside the nest. */
 export const runsNow = (entry: RegistryEntry, args: Record<string, unknown> = {}) =>
-  !entry.asks && (entry.effect === "read" || (isReadCall(entry.name, args) && !reachesOutside(entry.name)));
+  !entry.asks && (entry.effect === "read" || (isReadCall(entry.name, args) && !reachesOutside(entry.name, args)));
 
 /** The status line: server copy and names this person can read, nothing else. */
 function statusOf(entry: RegistryEntry, nest: ReadableNest | null, args: Record<string, unknown> = {}): string {

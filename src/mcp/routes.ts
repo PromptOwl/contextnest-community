@@ -11,6 +11,7 @@ import {
   MCP_READ_TOOLS,
   MCP_ADMIN_TOOLS,
   toolShape,
+  toolError,
   handleToolCall,
   toCallToolResult,
 } from "./tools.js";
@@ -43,6 +44,7 @@ import { MESSAGE_TOOL_DEFINITIONS } from "./message-tools.js";
 import { MEMORY_CHANNEL_TOOLS, MEMORY_TOOL_DEFINITIONS } from "./memory-tools.js";
 import { NEST_AGENT_TOOL_DEFINITIONS } from "./nest-agent-tools.js";
 import { HIRE_TOOL_DEFINITIONS, HIRE_READ_KEY_TOOL_VIEWS } from "./hire-tools.js";
+import { DISTILL_READ_KEY_TOOL_VIEWS, DISTILL_TOOL_DEFINITIONS, withheldTools } from "./distill-tools.js";
 import { isInitializeRequest, nestConnectInstructions, peekJsonRpc } from "./connect-instructions.js";
 
 export const mcpRoutes = new Hono<AuthEnv>();
@@ -111,11 +113,28 @@ export function nestToolDefinitions() {
     ...NEST_STREAM_TOOL_DEFINITIONS,
     // The nest's Setup page, read in one call (PO-1635).
     NEST_SETUP_TOOL_DEFINITION,
+    // Distill into this nest (PO-1955): start, jobs, schedules.
+    ...DISTILL_TOOL_DEFINITIONS,
     // Memory snowball (team chat C6, PO-1199): remember / correct / the
     // decision ledger always (document threads too); the channel knowledge
     // view and the watcher follow the channels switch.
     ...MEMORY_TOOL_DEFINITIONS.filter((t) => config.EXPERIMENTAL_AGENT_STREAM || !MEMORY_CHANNEL_TOOLS.has(t.name)),
   ];
+}
+
+/**
+ * A tool as tools/list shows it to this key. A tool that also writes is
+ * offered to a read-only key as what that key can do with it: a narrower
+ * schema and read-only hints (AC-AX-06). Both MCP addresses use it.
+ */
+export function toolOffer(tool: { name: string; description: string; inputSchema: unknown }, capability: "read" | "write") {
+  const views: Record<string, (typeof READ_KEY_TOOL_VIEWS)[string]> = { ...READ_KEY_TOOL_VIEWS, ...CHAT_READ_KEY_TOOL_VIEWS, ...HIRE_READ_KEY_TOOL_VIEWS, ...DISTILL_READ_KEY_TOOL_VIEWS };
+  const view = capability === "read" ? views[tool.name] : undefined;
+  if (!view) return { title: toolTitle(tool.name), description: tool.description, inputSchema: toolShape(tool.name, tool.inputSchema), annotations: toolAnnotations(tool.name) };
+  // On /mcp the tool also takes a nest.
+  const nest = (tool.inputSchema as { properties?: { nest?: unknown } }).properties?.nest;
+  const schema = nest ? { ...view.schema, properties: { nest, ...view.schema.properties } } : view.schema;
+  return { title: view.annotations.title, description: view.description, inputSchema: toolShape(tool.name, schema), annotations: view.annotations };
 }
 
 /**
@@ -145,7 +164,7 @@ async function readOnlyKeyRefusal(
   return Response.json({
     jsonrpc: "2.0",
     id: msg.id ?? null,
-    result: { content: [{ type: "text", text }], isError: true },
+    result: toCallToolResult(toolError(text, "UNAUTHORIZED_ACTION")),
   });
 }
 
@@ -165,6 +184,8 @@ function createMcpServerForNest(
   /** Returned in the `initialize` result — CONTEXT.md plus the nest's
    *  always-include documents (connect-instructions.ts). */
   instructions?: string,
+  /** Tools this identity is not offered. */
+  withheld: ReadonlySet<string> = new Set(),
 ): McpServer {
   const server = new McpServer(
     { name: `contextnest-${nestId}`, title: "ContextNest", version: SERVICE_VERSION },
@@ -187,19 +208,9 @@ function createMcpServerForNest(
     if (tool.name === STREAM_TOOL && !streamToolEnabled()) continue;
     // Admin tools are only advertised to the people who may use them.
     if (MCP_ADMIN_TOOLS.has(tool.name) && !isNestAdmin) continue;
-    // A tool that also writes is offered to a read-only key as what that key
-    // can do with it: a narrower schema and read-only hints (AC-AX-06).
-    const view =
-      capability === "read"
-        ? (READ_KEY_TOOL_VIEWS[tool.name] ?? CHAT_READ_KEY_TOOL_VIEWS[tool.name] ?? HIRE_READ_KEY_TOOL_VIEWS[tool.name])
-        : undefined;
+    if (withheld.has(tool.name)) continue;
     // `client` is validated against the engine's own schema in handleToolCall.
-    const shape = toolShape(tool.name, view?.schema ?? tool.inputSchema);
-
-    const meta = view
-      ? { title: view.annotations.title, description: view.description, inputSchema: shape, annotations: view.annotations }
-      : { title: toolTitle(tool.name), description: tool.description, inputSchema: shape, annotations: toolAnnotations(tool.name) };
-    server.registerTool(tool.name, meta, async (args: Record<string, any>) => {
+    server.registerTool(tool.name, toolOffer(tool, capability), async (args: Record<string, any>) => {
       const engine = await engineCache.get(nestId);
       // Caller attribution (§9.4.2), resolved HERE rather than when the server
       // was built: the `initialize` handshake completes inside the transport,
@@ -225,6 +236,8 @@ function createMcpServerForNest(
         client,
         capability,
         contributorCredential: credentialMayContribute(c),
+        ownCredential: credentialMayContribute(c, { allowNestScope: true }),
+        surface: "nest_mcp",
         // An unscoped credential may read its cross-nest queue here, as it
         // could from GET /me/work (context_my_work).
         crossNest: !c.get("nestScope"),
@@ -283,6 +296,7 @@ mcpRoutes.post("/", async (c) => {
       (c.get("keyCapability") ?? "write") === "write" &&
       (c.get("nestPermission") === "owner" || c.get("nestPermission") === "admin"),
     instructions,
+    await withheldTools(c.req.raw, caller.email),
   );
 
   const transport = new WebStandardStreamableHTTPServerTransport({

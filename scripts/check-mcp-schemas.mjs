@@ -148,7 +148,11 @@ const MCP_DIR = join(REPO_ROOT, 'src', 'mcp');
 //   twin of GET /nests/:id/hire/me: who a hired agent's key is (handle, name, nest, owner). It reads this edition's
 //   C10 hire marker, agent webhooks and the agent principal identity, which the engine does not model, so no engine
 //   op exists. Same maintainer decision 2026-10-24 (Community-only MCP tools ship inline).
-const BASELINE = 137;
+//   137->139 context_distill_jobs, context_distill_schedules (PO-1955, src/mcp/distill-tools.ts) —
+//          distill jobs and their schedules are Community-only tables; the
+//          engine's /api has no distill op. context_distill moved here from
+//          onboarding-tools.ts: same count.
+const BASELINE = 139;
 
 const INLINE_SCHEMA = /inputSchema:\s*\{/g;
 

@@ -158,6 +158,8 @@ import { AGENT_ADMIN_TOOL_NAMES, AGENT_READ_TOOL_NAMES, isAgentTool, runAgentToo
 import { isMetacognitionTool, runMetacognitionTool } from "./metacognition-tools.js";
 import { SURFACES_ADMIN_TOOL_NAMES, SURFACES_READ_TOOL_NAMES, isSurfacesTool, runSurfacesTool } from "./surfaces-tools.js";
 import { PUBLIC_LINK_TOOL_DEFINITIONS, PUBLIC_LINK_TOOL_NAMES, isPublicLinkTool, runPublicLinkTool } from "./public-link-tools.js";
+import { TOOL_CLASSIFICATION } from "./annotations.js";
+import { handleDistillTool, isDistillTool } from "./distill-tools.js";
 import { MODEL_ROUTE_TOOL_DEFINITIONS, MODEL_ROUTE_TOOL_NAMES, isModelRouteTool, runModelRouteTool } from "./model-route-tools.js";
 import { isChannelTool, runChannelTool } from "./channel-tools.js";
 import { CHAT_READ_TOOL_NAMES, isChatTool, runChatTool } from "./chat-tools.js";
@@ -495,6 +497,11 @@ export interface McpToolContext {
    * any other caller of handleToolCall gets no contributor reach.
    */
   contributorCredential?: boolean;
+  /** The same, a person's own key for this one nest included: what the distill
+   *  tools ask, whose work stays in the nest. Unset is false. */
+  ownCredential?: boolean;
+  /** Where the call came in; it changes only the words of an answer. */
+  surface?: "nest_mcp" | "hootie";
   /**
    * The credential is not fenced to one nest (no API-key nest scope): the
    * cross-nest reads GET /me/* serve may be answered from this endpoint too
@@ -586,6 +593,10 @@ export const MCP_READ_TOOLS = new Set<string>([
   "nest_index",
   // first-run onboarding reads (PO-1185)
   "context_onboarding",
+  // Distill (PO-1955): the jobs read, and the schedules' list; the handler
+  // refuses its other actions to a read-only key (DISTILL_READ_KEY_TOOL_VIEWS).
+  "context_distill_jobs",
+  "context_distill_schedules",
   // the recipe catalog (PO-1411)
   "context_recipes",
   // workflow-plane read tools (only advertised when the feature flag is on)
@@ -610,7 +621,14 @@ export function toolShape(toolName: string, inputSchema: unknown): Record<string
   const props = (inputSchema as any)?.properties || {};
   const required: string[] = (inputSchema as any)?.required || [];
   const shape: Record<string, z.ZodTypeAny> = {};
+  const checksArgs = Object.hasOwn(TOOL_CLASSIFICATION, toolName) && TOOL_CLASSIFICATION[toolName].checksArgs;
   for (const [key, def] of Object.entries(props) as Array<[string, any]>) {
+    if (checksArgs) {
+      // Advertised as declared, required fields too, and never refused here:
+      // the handler answers a wrong or missing value in its own words.
+      shape[key] = (required.includes(key) ? z.any().catch(undefined) : z.any().optional()).meta(def);
+      continue;
+    }
     let field: z.ZodTypeAny;
     // A string enum validates and advertises its values; a list of
     // non-strings (or an empty one) falls back to a plain string.
@@ -5658,6 +5676,10 @@ async function runTool(
         const doc = await resolveTargetNode(ctx, args);
         if (typeof doc === "string") return toolError(doc, "DOCUMENT_NOT_FOUND");
         return runConvertTool(doc, args, ctx);
+      }
+      // Distill (PO-1955): always registered (mcp/routes.ts).
+      if (isDistillTool(toolName)) {
+        return handleDistillTool(toolName, args, ctx);
       }
       if (isModelRouteTool(toolName)) {
         return runModelRouteTool(toolName, args, ctx);
