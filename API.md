@@ -1523,6 +1523,21 @@ Brings an archived document back in the status it left, same version and content
 
 Returns `{ ok, status }`. While a document is archived, its title is free, so a live document in the same folder can take it. When a live document has the same title, the response also has `title_clash: { title }`. It does not name the other document, because the caller may not be allowed to read it. The restore still happens. Rename one of the two with `PATCH /nests/:nestId/nodes/:nodeId { title }`. A rename to a title that another live document in the same folder uses, with case ignored, answers `409`.
 
+### GET `/nests/:nestId/nodes/:nodeId/embed`
+
+One linked document or task, as the document page opens it in place. Returns `{ embed: { id, title, type, status, version, published_version, body, draft, tags, assignee?, assignee_name?, due?, completed_at?, can_edit, newer_draft? } }`. `body` is the version the caller gets from `context_get`, or the caller's own working draft (`draft: "own"`). `newer_draft: true` is sent only to a caller who may edit: someone else's draft is on top of the version served, so a save based on that version gets `409`. `404` when the caller can't read the node, the same as an id that does not exist.
+
+### POST `/nests/:nestId/nodes/:nodeId/convert`
+
+Makes tasks or a document from part of a document, and replaces that part with links. The new nodes go in the document's folder. If a step fails, the document does not change and the nodes already made are removed.
+
+- `{ "to": "task", "lines": ["- [ ] Book the venue"], "nth": [1] }` makes one task from each checklist line. Bullets, empty lines and lines that are already links are skipped.
+- `{ "to": "document", "heading": "Runbook", "nth": [1] }` moves the heading's section into a new document.
+- `nth` says which occurrence is meant (1 is the first) when the text is in the document more than once. Without it, repeated text gets `400`. Text in a code block does not count.
+- `{ "undo": [ … ] }`, with `made` from the response, puts the text back and removes the new nodes. A node that someone changed since is kept and listed in `kept`.
+
+Response: `{ made: [{ id, title, version, source, link }], version, content, status }`. Undo returns `{ kept: [{ id, title, by }], version, content }`. `403` without edit access, `404` when the caller can't read the document, `409` when the document changed during the call, or when an API key calls it on a nest that holds agent writes for review. The MCP twin is `context_convert`. Undo is REST only.
+
 ### POST `/nests/:nestId/nodes/:nodeId/discard`
 
 Throw away the unreviewed work on a document. No body.
@@ -3451,6 +3466,8 @@ The server guarantees **delivery**, not obedience: an outside client (Claude Cod
 - `context_task_log` — `{ id | title, note, status?: working|done|blocked, claim? }` — registers what the agent did on a task, attributed to the caller plus the API key and `client.agent` (see `POST …/task-log`). It shows in the task's activity timeline in the UI, e.g. *Claude Code (key ctx CLI (laptop)) on behalf of Misha · working · drafted the hero section*. Also on the server-level `/mcp` endpoint (with `nest`).
 - `context_pull_log` — `{ pull_id?, limit?, before?, agent? }` — the context pull log (`GET /nests/:nestId/pulls`): recorded retrievals, newest first, each with the documents it handed over in order (version, size, hop and via). With `pull_id`, that one pull's trace. Same who-sees-whom rule as the REST route; not available to headless access keys. Also on the server-level `/mcp` endpoint (with `nest`).
 Every write here needs edit access; a read-only collaborator's key gets `UNAUTHORIZED_ACTION`, and a headless access key is refused like any other write.
+
+**Linked items.** `context_get` with `include_links: true` also returns `links` (each linked node the caller may read, one level deep, with its text) and `hidden_count`. A link the caller can't open reads "1 item you can't open" in the returned text, so do not write that text back with `context_update`. `context_convert` (`{ id | title, to, lines | heading, nth? }`) is `POST …/nodes/:nodeId/convert`.
 
 **Archive.** `context_archive` and `context_unarchive` mirror the REST routes: stewards only, and `context_get` answers not found for an archived node. Prefer archive to `context_delete` when a document may be wanted again.
 

@@ -2465,6 +2465,53 @@ export async function updateNode(
   });
 }
 
+/** One node a conversion made (src/nodes/convert.ts), as Undo hands it back. */
+export interface ConvertMade { id: string; title: string; version: number; source: string; link: string }
+
+/** Make tasks / a document from part of a document (PO-1854). */
+export async function convertNode(
+  nestId: string,
+  nodeId: string,
+  req: { to: "task"; lines: string[]; nth: number[] } | { to: "document"; heading: string; nth: number[] },
+) {
+  return request<{ made: ConvertMade[]; version: number; content: string; status?: string }>(
+    `/nests/${nestId}/nodes/${nodeId}/convert`,
+    { method: "POST", body: JSON.stringify(req) },
+  );
+}
+
+/** Undo a conversion: the lines go back; a node someone changed is kept. */
+export async function undoConvert(nestId: string, nodeId: string, made: ConvertMade[]) {
+  return request<{ kept: Array<{ id: string; title: string; by: string }>; version: number; content: string }>(
+    `/nests/${nestId}/nodes/${nodeId}/convert`,
+    { method: "POST", body: JSON.stringify({ undo: made }) },
+  );
+}
+
+/** A linked node as the document page opens it in place (PO-1855, src/nodes/wiki-embeds.ts). */
+export interface LinkedNode {
+  id: string;
+  title: string;
+  type: string;
+  status: string;
+  version: number;
+  published_version: number | null;
+  body: string;
+  draft: "own" | null;
+  tags: string[];
+  assignee?: string;
+  assignee_name?: string;
+  due?: string;
+  completed_at?: string;
+  can_edit: boolean;
+  /** Someone else's draft is on top: a save from here would be refused. */
+  newer_draft?: true;
+}
+
+export async function getEmbed(nestId: string, nodeId: string) {
+  return request<{ embed: LinkedNode }>(`/nests/${nestId}/nodes/${nodeId}/embed`);
+}
+
 export async function deleteNode(nestId: string, nodeId: string) {
   return request(`/nests/${nestId}/nodes/${nodeId}`, { method: "DELETE" });
 }

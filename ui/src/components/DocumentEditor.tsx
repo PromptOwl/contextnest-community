@@ -180,6 +180,8 @@ import { RequestAccessDialog } from "./RequestAccessDialog";
 import { TitleClashDialog } from "./TitleClashDialog";
 import type { AccessOffer } from "../lib/access-requests";
 import { Fragment } from "react";
+import { EmbedScopeContext, type EmbedScope } from "./WikiEmbed";
+import { useConvertSelection } from "./useConvertSelection";
 
 /** HTML if it starts with a tag; else markdown. */
 function looksLikeHtml(s: string): boolean {
@@ -1836,6 +1838,51 @@ export function DocumentEditor({
     return { ok: true, savedId, ...(isNew ? { createdStatus } : {}) };
   };
 
+  // ── Planning in a document (PO-1854/1855) ─────────────────────────────
+  // The server changed the text (Make tasks, Undo): show it, as saved.
+  const applyServerBody = (next: string, version: number) => {
+    setContent(next);
+    setBaseVersion(version);
+    baseVersionRef.current = version;
+    initialSnapshotRef.current = { ...initialSnapshotRef.current, content: next };
+    setTouched(false);
+    clearDraft(nestId, nodeId);
+    editorRef.current?.replaceContent(next);
+  };
+  const convertSelection = useConvertSelection({
+    nestId,
+    nodeId,
+    save: async () => !isDirty || (await persistCurrent()).ok,
+    apply: applyServerBody,
+    lock: (locked) => editorRef.current?.setLocked(locked),
+  });
+  // Ticking a plain checklist line in a document with no other edits saves it
+  // (there is no Save to press for a tick); with other edits it waits for Save.
+  const isDirtyRef = useRef(isDirty);
+  isDirtyRef.current = isDirty;
+  // A plain checkbox ticked on a clean page saves itself once the tick lands.
+  const tickPending = useRef(0);
+  useEffect(() => {
+    if (!isDirty || Date.now() - tickPending.current > 1000) return;
+    tickPending.current = 0;
+    persistCurrent().catch((err: any) => toast.error(err?.message || "Couldn't save the tick"));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- one save per tick
+  }, [isDirty]);
+  const handleWikiLinkClickRef = useRef<(t: string, id: string | null, d?: string | null) => unknown>(() => {});
+  const embedScope = useMemo<EmbedScope | null>(
+    () =>
+      isNew
+        ? null
+        : {
+            nestId,
+            depth: 0,
+            ancestors: [nodeId],
+            openLink: (target) => void handleWikiLinkClickRef.current(target, null, undefined),
+            canEditTasks: !isViewOnly && !isReviewerOnly,
+          },
+    [isNew, nestId, nodeId, isViewOnly, isReviewerOnly],
+  );
+
   // Pending nav stashed behind unsaved-changes confirm; runs after Save/Discard.
   const [leaveIntent, setLeaveIntent] = useState<{
     label: string;
@@ -2242,6 +2289,7 @@ export function DocumentEditor({
   // node list and let decideWikiLinkAction decide navigate/create/blocked —
   // a broken link then always falls through to create (or a permission
   // message) instead of a dead end (CU-wdqcq02g17).
+  handleWikiLinkClickRef.current = (t, id, d) => handleWikiLinkClick(t, id, d);
   const handleWikiLinkClick = async (
     linkTitle: string,
     _id: string | null,
@@ -4479,19 +4527,22 @@ export function DocumentEditor({
                           ) : (
                             // The title bar is right above: a first heading that
                             // repeats it is not shown again. The body keeps it.
-                            <DocumentViewer
-                              content={stripLeadingTitle(content, title)}
-                              onWikiLinkClick={(title, displayText) =>
-                                handleWikiLinkClick(title, null, displayText)
-                              }
-                              previewFor={previewFor}
-                            />
+                            <EmbedScopeContext.Provider value={embedScope}>
+                              <DocumentViewer
+                                content={stripLeadingTitle(content, title)}
+                                onWikiLinkClick={(title, displayText) =>
+                                  handleWikiLinkClick(title, null, displayText)
+                                }
+                                previewFor={previewFor}
+                              />
+                            </EmbedScopeContext.Provider>
                           )}
                         </div>
                       ) : (
                         // Clicking a painted quote while editing selects its
                         // thread (the click still places the caret).
                         <div ref={editorSurfaceRef} data-place-surface onClick={onDocClick}>
+                          <EmbedScopeContext.Provider value={embedScope}>
                           <MarkdownEditor
                             ref={editorRef}
                             content={content}
@@ -4511,6 +4562,10 @@ export function DocumentEditor({
                               return url;
                             }}
                             onWikiLinkClick={handleWikiLinkClick}
+                            onConvert={!isNew && !fieldsDisabled && !isSourceOnly && effectiveType !== "table" ? convertSelection : undefined}
+                            onCheckboxTick={() => {
+                              if (!isDirtyRef.current) tickPending.current = Date.now();
+                            }}
                             placeholder="Start writing, or select text to format it…"
                             // Nobody gets the caret on open: a new document focuses
                             // Title (see the effect below), an existing one reads as
@@ -4539,6 +4594,7 @@ export function DocumentEditor({
                               </>
                             }
                           />
+                          </EmbedScopeContext.Provider>
                         </div>
                       )}
                     </div>

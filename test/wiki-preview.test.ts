@@ -22,6 +22,24 @@ describe("resolveWikiTarget", () => {
   });
 });
 
+describe("resolveWikiTarget: which node wins (PR 806 review B1)", () => {
+  const twins = [
+    { id: "nodes/plan-a/book-the-venue", title: "Book the venue" },
+    { id: "nodes/plan-b/book-the-venue", title: "Book the venue" },
+  ];
+  it("an exact id wins over an earlier node with the same title and slug", () => {
+    expect(resolveWikiTarget(twins, "nodes/plan-b/book-the-venue")?.id).toBe("nodes/plan-b/book-the-venue");
+  });
+  it("a title match wins over an earlier slug match", () => {
+    const list = [{ id: "nodes/x/roadmap", title: "Old" }, { id: "nodes/y", title: "Roadmap" }];
+    expect(resolveWikiTarget(list, "Roadmap")?.id).toBe("nodes/y");
+  });
+  it("a path that no longer exists follows the slug when one node has it (moved), and never guesses between two", () => {
+    expect(resolveWikiTarget(nodes, "nodes/old-folder/api-guide")?.id).toBe("nodes/api-guide");
+    expect(resolveWikiTarget(twins, "nodes/plan-c/book-the-venue")).toBeNull();
+  });
+});
+
 describe("previewSnippet", () => {
   it("strips markdown to plain text", () => {
     expect(
