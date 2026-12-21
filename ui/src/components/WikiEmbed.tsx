@@ -18,6 +18,8 @@ import * as api from "../lib/api";
 import { keys, reads } from "../lib/queries";
 import { resolveWikiTarget } from "../lib/wiki-preview";
 import { setTaskDone } from "../lib/task-done";
+import { copyTextWithToast } from "../lib/clipboard";
+import { embedSaver } from "../lib/embed-save";
 import { currentStage, stageLabel, stageNamespace, stageStyle } from "../lib/task-details";
 import { formatDue, localToday } from "../lib/board-tasks";
 import { nodeTypeSpec } from "./nest/NodeTypeIcon";
@@ -150,12 +152,18 @@ export { tickTask };
 
 const stopReact = (e: { stopPropagation: () => void }) => e.stopPropagation();
 
+/** Types whose body isn't rich text (or can't be edited at all): the editor
+ *  would rewrite it, so they are changed on their own page. */
+const OWN_PAGE_ONLY = new Set(["table", "tool", "artifact", "view", "pdf"]);
+
 type Phase = "loading" | "ready" | "error" | "deleted";
 
 /** The status line under the body. */
 function statusText(n: api.LinkedNode, saved: string | null): string {
   const kind = n.type === "task" ? "task" : "document";
   if (!n.can_edit) return `Read only · you can view this ${kind}`;
+  if (OWN_PAGE_ONLY.has(n.type)) return "Read only here · press Open to edit it";
+  if (n.newer_draft) return `Published · version ${n.published_version ?? n.version} · a newer draft is waiting, press Open to see it`;
   if (saved) return saved;
   if (n.draft === "own") return n.status === "pending_review" ? "Your draft · In review" : "Your draft";
   return `Published · version ${n.published_version ?? n.version}`;
@@ -170,12 +178,39 @@ export function WikiEmbed({ id, onClose }: { id: string; onClose: () => void }) 
   const [phase, setPhase] = useState<Phase>("loading");
   const [saved, setSaved] = useState<string | null>(null);
   const [text, setText] = useState("");
-  const dirty = useRef(false);
   const version = useRef(0);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loaded = useRef(false);
-  /** The body as the server last had it. */
-  const lastSaved = useRef("");
+  const mounted = useRef(true);
+  const nodeRef = useRef(node);
+  nodeRef.current = node;
+  const kind = () => (nodeRef.current?.type === "task" ? "task" : "document");
+  const [saver] = useState(() =>
+    embedSaver({
+      save: async (content) => {
+        const r: any = await api.updateNode(scope.nestId, id, { content }, version.current);
+        version.current = Number(r?.version ?? r?.node?.version ?? version.current + 1);
+      },
+      onSaved: () => {
+        setSaved(`Saved to the ${kind()}`);
+        void qc.invalidateQueries({ queryKey: keys.nodes(scope.nestId) });
+      },
+      onError: (err, unsaved) => {
+        if (!mounted.current) {
+          // Closed with text the server refused: hand it back.
+          toast.error(`Your text in "${nodeRef.current?.title ?? "the item"}" wasn't saved: ${err?.message || "the server didn't answer"}`, {
+            duration: Infinity,
+            action: { label: "Copy text", onClick: () => void copyTextWithToast(unsaved) },
+          });
+          return;
+        }
+        setSaved(
+          err?.status === 409
+            ? `This ${kind()} changed since you opened it. Your text isn't saved: copy it, then reopen this to see the latest.`
+            : err?.message || "Couldn't save",
+        );
+      },
+    }),
+  );
 
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -183,9 +218,10 @@ export function WikiEmbed({ id, onClose }: { id: string; onClose: () => void }) 
   const load = useCallback(async () => {
     try {
       const { embed } = await api.getEmbed(scope.nestId, id);
+      if (saver.pending()) return; // typed meanwhile: that text stays
       loaded.current = true;
       version.current = embed.version;
-      lastSaved.current = embed.body;
+      saver.loaded(embed.body);
       setNode(embed);
       setText(embed.body);
       setPhase("ready");
@@ -196,7 +232,7 @@ export function WikiEmbed({ id, onClose }: { id: string; onClose: () => void }) 
         setTimeout(() => onCloseRef.current(), 1500);
       } else setPhase("error");
     }
-  }, [scope.nestId, id]);
+  }, [scope.nestId, id, saver]);
 
   useEffect(() => {
     void load();
@@ -205,7 +241,7 @@ export function WikiEmbed({ id, onClose }: { id: string; onClose: () => void }) 
   // Back to the window: show what changed meanwhile, unless typing here.
   useEffect(() => {
     const again = () => {
-      if (document.visibilityState === "hidden" || dirty.current || !loaded.current) return;
+      if (document.visibilityState === "hidden" || saver.pending() || !loaded.current) return;
       void load();
     };
     window.addEventListener("focus", again);
@@ -214,38 +250,16 @@ export function WikiEmbed({ id, onClose }: { id: string; onClose: () => void }) 
       window.removeEventListener("focus", again);
       document.removeEventListener("visibilitychange", again);
     };
-  }, [load]);
+  }, [load, saver]);
 
-  const save = useCallback(
-    async (content: string) => {
-      if (!node) return;
-      try {
-        const r: any = await api.updateNode(scope.nestId, id, { content }, version.current);
-        version.current = Number(r?.version ?? r?.node?.version ?? version.current + 1);
-        dirty.current = false;
-        lastSaved.current = content;
-        setSaved(node.type === "task" ? "Saved to the task" : "Saved to the document");
-        void qc.invalidateQueries({ queryKey: keys.nodes(scope.nestId) });
-      } catch (err: any) {
-        setSaved(
-          err?.status === 409
-            ? `This ${node.type === "task" ? "task" : "document"} changed since you opened it. Your text is kept here; reopen it to see the latest.`
-            : err?.message || "Couldn't save",
-        );
-      }
-    },
-    [node, scope.nestId, id, qc],
-  );
-
-  // Closed (or gone) inside the save delay: the typed text is saved now, not lost.
-  const flush = useRef<() => void>(() => {});
-  flush.current = () => {
-    if (!timer.current) return;
-    clearTimeout(timer.current);
-    timer.current = null;
-    void save(text);
-  };
-  useEffect(() => () => flush.current(), []);
+  // Closed (or gone) with unsaved text: it is saved now, not lost.
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      void saver.flush();
+    };
+  }, [saver]);
 
   const inner: EmbedScope = { ...scope, depth: scope.depth + 1, ancestors: [...scope.ancestors, id] };
   const spec = nodeTypeSpec(node?.type);
@@ -305,20 +319,13 @@ export function WikiEmbed({ id, onClose }: { id: string; onClose: () => void }) 
       {phase === "ready" && node && (
         <EmbedScopeContext.Provider value={inner}>
           <div data-testid="wiki-embed-body" className="px-1">
-            {node.can_edit ? (
+            {node.can_edit && !node.newer_draft && !OWN_PAGE_ONLY.has(node.type) ? (
               <MarkdownEditor
                 content={text}
                 onChange={(next) => {
-                  // The editor re-serialises on load; only a real change is an edit.
-                  if (next.trim() === lastSaved.current.trim()) return;
                   setText(next);
-                  dirty.current = true;
-                  setSaved(null);
-                  if (timer.current) clearTimeout(timer.current);
-                  timer.current = setTimeout(() => {
-                    timer.current = null;
-                    void save(next);
-                  }, 800);
+                  // The editor re-serialises on load; only a real change is an edit.
+                  if (saver.typed(next)) setSaved(null);
                 }}
                 nestId={scope.nestId}
                 currentNodeId={id}

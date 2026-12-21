@@ -2466,7 +2466,7 @@ export interface ConvertMade { id: string; title: string; version: number; sourc
 export async function convertNode(
   nestId: string,
   nodeId: string,
-  req: { to: "task"; lines: string[] } | { to: "document"; heading: string },
+  req: { to: "task"; lines: string[]; nth: number[] } | { to: "document"; heading: string; nth: number[] },
 ) {
   return request<{ made: ConvertMade[]; version: number; content: string; status?: string }>(
     `/nests/${nestId}/nodes/${nodeId}/convert`,
@@ -2498,6 +2498,8 @@ export interface LinkedNode {
   due?: string;
   completed_at?: string;
   can_edit: boolean;
+  /** Someone else's draft is on top: a save from here would be refused. */
+  newer_draft?: true;
 }
 
 export async function getEmbed(nestId: string, nodeId: string) {

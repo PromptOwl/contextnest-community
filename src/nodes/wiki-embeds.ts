@@ -51,6 +51,9 @@ export interface LinkedNode {
   due?: string;
   completed_at?: string;
   can_edit: boolean;
+  /** Someone else's draft is on top of the version served, so a save from here
+   *  would be refused. Told only to people who may edit the node. */
+  newer_draft?: true;
 }
 
 /** One linked node as `caller` may see it, or null when they may not. */
@@ -89,6 +92,7 @@ export async function linkedNode(nestId: string, id: string, caller: EmbedCaller
     ...(f.due ? { due: f.due } : {}),
     ...(f.completed_at ? { completed_at: f.completed_at } : {}),
     can_edit: canEdit,
+    ...(canEdit && version < current ? { newer_draft: true as const } : {}),
   };
 }
 

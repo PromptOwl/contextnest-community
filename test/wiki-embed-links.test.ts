@@ -363,4 +363,24 @@ describe("PO-1855 review findings", () => {
     expect.soft(String(e2.data?.embed?.body ?? ""), "front-matter-like body").toContain("Real body");
     expect.soft(e2.data?.embed?.body, "embed body is the stored body").toBe(await stored(fm));
   });
+
+  it("PR 806 review B5: include_links masks a link in prose too, not only a task line", async () => {
+    const f = await fernhill("Fernhill prose link", { hiddenLink: `Ask about [[nodes/finance/no-such-item|${HIDDEN_TITLE}]] first` });
+    const r = await mcp(await vicReadKey(f.nestId), f.nestId, "context_get", { id: f.planId, include_links: true });
+    expect(r.isError, r.text).toBe(false);
+    expect(r.text).toContain("Ask about 1 item you can't open first");
+    expect(everything(r)).not.toContain(HIDDEN_TITLE);
+  });
+
+  it("PR 806 review B4: with Dana's draft on top, Priya's embed says a newer draft is waiting; a reader's doesn't", async () => {
+    const f = await fernhill("Fernhill newer draft", { review: true });
+    const embedOf = async (u: User) =>
+      (await jsonRequest(app, "GET", `/nests/${f.nestId}/nodes/${enc(f.runbook)}/embed`, undefined, u.apiKey)).data.embed;
+    expect((await embedOf(priya)).newer_draft).toBeUndefined();
+    const edit = await jsonRequest(app, "PATCH", `/nests/${f.nestId}/nodes/${enc(f.runbook)}`, { content: "Doors at eight." }, dana.apiKey);
+    expect(edit.status, JSON.stringify(edit.data)).toBe(200);
+    expect((await embedOf(priya)).newer_draft).toBe(true);
+    expect((await embedOf(vic)).newer_draft).toBeUndefined();
+    expect((await embedOf(dana)).draft).toBe("own");
+  });
 });

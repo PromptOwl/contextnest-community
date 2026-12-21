@@ -539,3 +539,78 @@ describe("PO-1854 review findings", () => {
     expect.soft((await nodeOf(dana, nestId, made[0].id)).status, "the document stays").toBe(200);
   });
 });
+
+describe("PR 806 review: the right line, the right title, a whole Undo", () => {
+  /** Fernhill with the plan's body replaced. */
+  const planWith = async (name: string, body: string) => {
+    const f = await fernhill(name);
+    const r = await jsonRequest(app, "PATCH", `/nests/${f.nestId}/nodes/${enc(f.planId)}`, { content: body }, priya.apiKey);
+    expect(r.status, JSON.stringify(r.data)).toBe(200);
+    return f;
+  };
+  const convert = (nestId: string, planId: string, req: Record<string, unknown>) =>
+    jsonRequest(app, "POST", `/nests/${nestId}/nodes/${enc(planId)}/convert`, req, priya.apiKey);
+
+  it("B2: nth picks the second of two identical lines, a copy in a code block is not one, and without nth it is refused", async () => {
+    const body = ["## A", "- [ ] Write tests", "", "```", "- [ ] Write tests", "```", "", "## B", "- [ ] Write tests", ""].join("\n");
+    const { nestId, planId } = await planWith("Fernhill repeated lines", body);
+
+    const vague = await mcp(priya.apiKey, nestId, "context_convert", { id: planId, to: "task", lines: ["- [ ] Write tests"] });
+    expect(vague.isError, vague.text).toBe(true);
+    expect(vague.text).toContain("more than once");
+    expect(await taskIds(nestId)).toHaveLength(0);
+
+    const r = await convert(nestId, planId, { to: "task", lines: ["- [ ] Write tests"], nth: [2] });
+    expect(r.status, JSON.stringify(r.data)).toBe(200);
+    const lines = (r.data.content as string).split("\n");
+    expect(lines[1]).toBe("- [ ] Write tests");
+    expect(lines[4]).toBe("- [ ] Write tests");
+    expect(lines[8]).toBe(`- [ ] [[${r.data.made[0].id}|Write tests]]`);
+  });
+
+  it("B2: nth picks the second of two identical headings, and without nth it is refused", async () => {
+    const { nestId, planId } = await planWith("Fernhill repeated headings", "## Notes\n\nFirst.\n\n## Notes\n\nSecond.\n");
+    expect((await convert(nestId, planId, { to: "document", heading: "Notes" })).status).toBe(400);
+
+    const r = await convert(nestId, planId, { to: "document", heading: "Notes", nth: [2] });
+    expect(r.status, JSON.stringify(r.data)).toBe(200);
+    expect(r.data.content).toContain("First.");
+    expect(r.data.content).not.toContain("Second.");
+    expect(await bodyOf(priya, nestId, r.data.made[0].id)).toContain("Second.");
+  });
+
+  it("titles keep their underscores, a coloured line converts, and a title with brackets still links", async () => {
+    const body = [
+      "- [ ] Rename user\\_id",
+      '- [ ] <span style="color: red">Call</span> **Juniper**',
+      "- [ ] Call Bob \\[P1\\]",
+      "",
+    ].join("\n");
+    const { nestId, planId } = await planWith("Fernhill titles", body);
+    // As the page sends them: the text as read.
+    const r = await convert(nestId, planId, {
+      to: "task",
+      lines: ["- [ ] Rename user_id", "- [ ] Call Juniper", "- [ ] Call Bob [P1]"],
+      nth: [1, 1, 1],
+    });
+    expect(r.status, JSON.stringify(r.data)).toBe(200);
+    expect(r.data.made.map((m: any) => m.title)).toEqual(["Rename user_id", "Call Juniper", "Call Bob [P1]"]);
+    expect(linkedIds(r.data.content)).toEqual(r.data.made.map((m: any) => m.id));
+  });
+
+  it("B6: Undo still finds its line after the page was edited and saved, and keeps what was typed", async () => {
+    const { nestId, planId } = await fernhill("Fernhill undo after typing");
+    const conv = await convert(nestId, planId, { to: "task", lines: [line(TASKS[0])], nth: [1] });
+    expect(conv.status, JSON.stringify(conv.data)).toBe(200);
+    // The editor's save rewrites the bullet; Priya added a sentence.
+    const typed = `${String(conv.data.content).replace(`- [ ] [[${conv.data.made[0].id}`, `* [ ] [[${conv.data.made[0].id}`)}\nTyped after.\n`;
+    const edit = await jsonRequest(app, "PATCH", `/nests/${nestId}/nodes/${enc(planId)}`, { content: typed }, priya.apiKey);
+    expect(edit.status, JSON.stringify(edit.data)).toBe(200);
+
+    const undo = await convert(nestId, planId, { undo: conv.data.made });
+    expect(undo.status, JSON.stringify(undo.data)).toBe(200);
+    expect(undo.data.content).toContain(line(TASKS[0]));
+    expect(undo.data.content).toContain("Typed after.");
+    expect(await taskIds(nestId)).toHaveLength(0);
+  });
+});

@@ -275,10 +275,14 @@ export interface MarkdownEditorHandle {
   /** Replace the text with what the server now holds (after Make tasks / Undo):
    *  not an edit, so no change event and no undo step. */
   replaceContent: (markdown: string) => void;
+  /** While locked, only replaceContent changes the text (Undo is on its way). */
+  setLocked: (locked: boolean) => void;
 }
 
 /** "Make N tasks" / "Make document": what the page sends to the server (PO-1854). */
-export type ConvertRequest = { to: "task"; lines: string[] } | { to: "document"; heading: string };
+export type ConvertRequest =
+  | { to: "task"; lines: string[]; nth: number[] }
+  | { to: "document"; heading: string; nth: number[] };
 
 interface MarkdownEditorProps {
   content: string;
@@ -703,19 +707,8 @@ export const MarkdownEditor = forwardRef<
               // Match target as id, title, or slug.
               try {
                 const { nodes } = await qc.fetchQuery(reads.nodes(nestId));
-                const list = nodes as Array<{ id: string; title: string }>;
-                const lower = target.toLowerCase();
-                const bareSlug = slugFromNodeId(target).toLowerCase();
-                
-                const exact = list.find(
-                  (n) =>
-                    n.id.toLowerCase() === lower ||
-                    n.title.toLowerCase() === lower ||
-                    slugFromNodeId(n.id).toLowerCase() === bareSlug,
-                );
-                return exact
-                  ? { exists: true, id: exact.id }
-                  : { exists: false };
+                const hit = resolveWikiTarget(nodes as Array<{ id: string; title: string }>, target);
+                return hit ? { exists: true, id: hit.id } : { exists: false };
               } catch {
                 return { exists: false };
               }
@@ -1120,6 +1113,9 @@ export const MarkdownEditor = forwardRef<
           })
           .setContent(escapeUnknownInlineHtml(markdown), { emitUpdate: false })
           .run();
+      },
+      setLocked: (locked) => {
+        convertLockRef.current = locked;
       },
     }),
     [editor],
@@ -1564,7 +1560,7 @@ export const MarkdownEditor = forwardRef<
       onDropCapture={() => setFileDragOver(false)}
     >
       {embedHosts.map(({ id, el }) =>
-        createPortal(<WikiEmbed id={id} onClose={() => embedHost.toggle(id)} />, el, id),
+        createPortal(<WikiEmbed id={id} onClose={() => embedHost.isOpen(id) && embedHost.toggle(id)} />, el, id),
       )}
       {media.dropOverlay && fileDragOver && (
         <div
@@ -1717,7 +1713,7 @@ export const MarkdownEditor = forwardRef<
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={() => {
                         const n = offer!.lines.length;
-                        void runConvert({ to: "task", lines: offer!.lines }, `Making ${n} ${n === 1 ? "task" : "tasks"}…`);
+                        void runConvert({ to: "task", lines: offer!.lines, nth: offer!.nth }, `Making ${n} ${n === 1 ? "task" : "tasks"}…`);
                       }}
                     >
                       {`Make ${offer!.lines.length} ${offer!.lines.length === 1 ? "task" : "tasks"}`}
@@ -1730,7 +1726,7 @@ export const MarkdownEditor = forwardRef<
                       variant="ghost"
                       className="h-7 px-2 text-xs"
                       onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => void runConvert({ to: "document", heading: offer!.heading! }, "Making document…")}
+                      onClick={() => void runConvert({ to: "document", heading: offer!.heading!, nth: offer!.nth }, "Making document…")}
                     >
                       Make document
                     </Button>

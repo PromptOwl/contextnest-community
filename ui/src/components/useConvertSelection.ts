@@ -19,6 +19,8 @@ interface Options {
   save: () => Promise<boolean>;
   /** Show the document as the server now holds it. */
   apply: (content: string, version: number) => void;
+  /** Hold the page's text still while Undo is on its way. */
+  lock: (locked: boolean) => void;
 }
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
@@ -47,16 +49,24 @@ export function useConvertSelection(opts: Options) {
   }, [qc]);
 
   const undo = useCallback(
-    async (made: api.ConvertMade[]) => {
+    async (made: api.ConvertMade[], shown?: Promise<void>) => {
       disarm.current?.();
-      const { nestId, nodeId, apply } = optsRef.current;
+      // Pressed before the page showed the conversion: let it land (and render) first.
+      await shown;
+      await new Promise((r) => setTimeout(r));
+      const { nestId, nodeId, save, apply, lock } = optsRef.current;
+      lock(true);
       try {
+        // What was typed since goes to the server first: Undo shows its copy.
+        if (!(await save())) throw new Error("Couldn't undo: this page has changes that can't be saved yet.");
         const r = await api.undoConvert(nestId, nodeId, made);
         await refresh();
         apply(r.content, r.version);
         if (r.kept.length) toast(keptText(r.kept));
       } catch (err: any) {
         toast.error(err?.message || "Couldn't undo");
+      } finally {
+        lock(false);
       }
     },
     [refresh],
@@ -64,7 +74,7 @@ export function useConvertSelection(opts: Options) {
 
   /** Ctrl+Z, as the next key pressed, undoes the conversion instead of an edit. */
   const arm = useCallback(
-    (made: api.ConvertMade[]) => {
+    (made: api.ConvertMade[], shown: Promise<void>) => {
       disarm.current?.();
       const onKey = (e: KeyboardEvent) => {
         if (["Control", "Meta", "Shift", "Alt"].includes(e.key)) return;
@@ -72,7 +82,7 @@ export function useConvertSelection(opts: Options) {
         if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "z") {
           e.preventDefault();
           e.stopPropagation();
-          void undo(made);
+          void undo(made, shown);
         }
       };
       window.addEventListener("keydown", onKey, true);
@@ -90,8 +100,10 @@ export function useConvertSelection(opts: Options) {
       try {
         if (!(await save())) throw new Error("not saved");
         const r = await api.convertNode(nestId, nodeId, req);
-        await refresh();
-        apply(r.content, r.version);
+        const shown = refresh().then(() => apply(r.content, r.version));
+        // Armed before the lists reload: a quick Ctrl+Z must not be lost.
+        arm(r.made, shown);
+        await shown;
         toast.success(req.to === "document" ? "Made 1 document" : `Made ${plural(r.made.length, "task")}`, {
           // On a review-on nest the page's new lines are the person's draft.
           ...(r.status === "draft" || r.status === "pending_review"
@@ -99,7 +111,6 @@ export function useConvertSelection(opts: Options) {
             : {}),
           action: { label: "Undo", onClick: () => void undo(r.made) },
         });
-        arm(r.made);
       } catch (err: any) {
         // A refusal says why (a line gone, no right to edit); a failure says what didn't happen.
         const refused = err?.status >= 400 && err?.status < 500 && err?.message;

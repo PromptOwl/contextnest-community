@@ -171,7 +171,7 @@ import { NEST_SETUP_TOOL, runNestSetupTool } from "./nest-setup-tool.js";
 import { CONVERT_TOOL, CONVERT_TOOL_DEFINITION, runConvertTool } from "./convert-tool.js";
 import { linkedNodes, linkedNodesProse } from "../nodes/wiki-embeds.js";
 import { batchedBodyGate, linkedReader, resolveLlmBody, servedBodyFor } from "../nodes/served-body.js";
-import { maskUnopenableTaskLines } from "../site/markdown.js";
+import { maskUnopenableLinks } from "../site/markdown.js";
 import { isMessageTool, runMessageTool } from "./message-tools.js";
 import { messageHitsForDocumentSearch } from "../channels/message-search.js";
 import { isMemoryTool, runMemoryTool } from "./memory-tools.js";
@@ -863,7 +863,7 @@ export const TOOL_DEFINITIONS = [
         include_links: {
           type: "boolean",
           description:
-            "Also return each node this document [[links]] to that you may read (title, type, status, assignee, due, text; one level deep), and hidden_count for the links you can't open, which are never named.",
+            "Also return each node this document [[links]] to that you may read (title, type, status, assignee, due, text; one level deep), and hidden_count for the links you can't open, which are never named: the text shows them as \"1 item you can't open\", so don't write that text back with context_update.",
         },
       },
     },
@@ -3461,9 +3461,8 @@ async function runTool(
           : "";
       // Open the links in place (PO-1855): the same answer as the page's embeds.
       const linked = args.include_links === true ? await linkedNodes(nestId, body, ctx, linkedReader(ctx)) : null;
-      // A task line linking what the caller can't open says so, never the
-      // link (the same rule as the public page, EX-19).
-      if (linked?.hidden.size) body = maskUnopenableTaskLines(body, (t) => !linked.hidden.has(t));
+      // A link to what the caller can't open says so, never its label.
+      if (linked?.hidden.size) body = maskUnopenableLinks(body, (t) => !linked.hidden.has(t));
       return {
         text: `${meta}\n\n---\n\n${body || "(no content)"}${summaries && `\n\n---\n\n${summaries}`}${linked ? `\n\n---\n\n${linkedNodesProse(linked)}` : ""}`,
         // `body` is the gated one, not node.body — under stewardship that is

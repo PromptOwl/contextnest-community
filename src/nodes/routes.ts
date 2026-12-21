@@ -590,7 +590,8 @@ nodeRoutes.get("/:nodeId{.+}/embed", async (c) => {
 });
 
 // POST /nests/:nestId/nodes/:nodeId/convert — Make N tasks / Make document
-// (PO-1854): { to: "task", lines } or { to: "document", heading }. Undo is the
+// (PO-1854): { to: "task", lines } or { to: "document", heading }, with
+// nth when the text repeats. Undo is the
 // same route with { undo: <made, as the convert returned it> }. The MCP twin
 // is context_convert; both call nodes/convert.ts.
 nodeRoutes.post("/:nodeId{.+}/convert", async (c) => {
@@ -610,7 +611,7 @@ nodeRoutes.post("/:nodeId{.+}/convert", async (c) => {
     return c.json(await undoConvert(nestId, nodeId, body.undo, caller));
   }
   if (body.to !== "task" && body.to !== "document") throw new ValidationError('to must be "task" or "document"');
-  return c.json(await convertSelection(nestId, nodeId, { to: body.to, lines: body.lines, heading: body.heading }, caller));
+  return c.json(await convertSelection(nestId, nodeId, { to: body.to, lines: body.lines, heading: body.heading, nth: body.nth }, caller));
 });
 
 // Watchers — "tag a person to this node". Watchers of an agent hear when its

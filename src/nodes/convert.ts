@@ -15,6 +15,7 @@
  * except one somebody changed since: that one stays linked, and the caller is
  * told who changed it.
  */
+import MarkdownIt from "markdown-it";
 import type { ContextNode } from "@promptowl/contextnest-engine";
 import { engineCache } from "./engine.js";
 import { createNode, deleteNodeIfUnchanged, deleteRefusal, derivedNodeId, updateNode } from "./service.js";
@@ -23,8 +24,8 @@ import * as stewardship from "../governance/stewardship-service.js";
 import { canReadNode } from "../governance/access-guard.js";
 import { displayNames } from "../channels/message-meta.js";
 import { assertSafeNodeId } from "../shared/node-id.js";
-import { LINK_ONLY } from "../shared/linked-lines.js";
-import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
+import { LINK_ONLY, linkNodeId } from "../shared/linked-lines.js";
+import { AppError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
 import { isPushAllowlisted } from "../nests/push-confirmation-service.js";
 import { nestRequiresPushConfirmation } from "../nests/service.js";
@@ -37,6 +38,9 @@ export interface ConvertRequest {
   lines?: string[];
   /** The heading text of the section to turn into a document. */
   heading?: string;
+  /** Which occurrence (1 = the first) of each line, or of the heading, is meant
+   *  when its text repeats in the document. */
+  nth?: number[];
   to: ConvertTo;
 }
 
@@ -69,15 +73,42 @@ const CHECKLIST = /^(\s*[-*+]\s+\[[ xX]\]\s+)(.*?)\s*$/;
 const HEADING = /^(#{1,6})\s+(.*?)\s*#*\s*$/;
 const FENCE = /^\s*(```|~~~)/;
 
-/** A line's text as a person reads it: links by their label, no emphasis marks. */
+const md = new MarkdownIt({ html: true });
+const squash = (s: string) => s.replace(/\s+/g, " ").trim();
+
+/** A line's text as a person reads it: links by their label, no markdown or HTML marks. */
 function plain(s: string): string {
-  return s
-    .replace(/\[\[([^\]|\n]+)(?:\|([^\]\n]*))?\]\]/g, (_m, t: string, a?: string) => a ?? t)
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/[*_~`\\]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
+  const labelled = s.replace(/\[\[([^\]|\n]+)(?:\|([^\]\n]*))?\]\]/g, (_m, t: string, a?: string) => a ?? t);
+  const tokens = md.parseInline(labelled, {})[0]?.children ?? [];
+  return squash(tokens.map((t) => (t.type === "html_inline" ? "" : t.content)).join(""));
 }
+
+/** Is `want` this source text? The page sends it as read, an agent as written. */
+const same = (source: string, want: string) => plain(source) === squash(want) || plain(source) === plain(want);
+
+/** A title inside `[[id|…]]`, where a bracket or a bar would end the link. */
+const linkLabel = (title: string) => title.replace(/\[/g, "(").replace(/\]/g, ")").replace(/\|/g, "/");
+
+/** The lines outside fenced code, blank where a line is code. */
+function outsideCode(lines: string[]): string[] {
+  let fenced = false;
+  return lines.map((l) => {
+    const fence = FENCE.test(l);
+    if (fence) fenced = !fenced;
+    return fence || fenced ? "" : l;
+  });
+}
+
+/** The line that is only a link to `id` (whatever its label or list mark now), or -1. */
+const linkLine = (lines: string[], id: string) =>
+  lines.findIndex((l) => {
+    const m = LINK_ONLY.exec(CHECKLIST.exec(l)?.[2] ?? l);
+    return !!m && linkNodeId(m[1]) === id;
+  });
+
+/** Refused: the text repeats and the request doesn't say which one. */
+const ambiguous = (text: string, docTitle: string) =>
+  new ValidationError(`"${text}" is in ${docTitle} more than once. Say which with nth (1 is the first).`);
 
 /** A checklist line that can become a task: not a bullet, not empty, not already a link. */
 export function taskLine(line: string): { prefix: string; text: string } | null {
@@ -126,51 +157,45 @@ interface Planned {
   content: string;
 }
 
-function planTasks(lines: string[], wanted: string[], docTitle: string): Planned[] {
+function planTasks(lines: string[], wanted: string[], nth: number[], docTitle: string): Planned[] {
   const used = new Set<number>();
   const out: Planned[] = [];
-  for (const w of wanted) {
+  const have = outsideCode(lines).map(taskLine);
+  for (const [k, w] of wanted.entries()) {
     const want = taskLine(w);
     if (!want) continue; // a bullet, an empty line or a line already linked
-    const i = lines.findIndex((l, idx) => {
-      if (used.has(idx)) return false;
-      const have = taskLine(l);
-      return !!have && plain(have.text) === plain(want.text);
-    });
-    if (i < 0) throw new ValidationError(`"${plain(want.text)}" isn't in ${docTitle} any more. Reload it and try again.`);
+    const matches = have.flatMap((h, i) => (h && same(h.text, want.text) ? [i] : []));
+    // Without nth, repeated text is only clear when every copy was picked.
+    if (!nth[k] && matches.length > wanted.filter((x) => same(taskLine(x)?.text ?? "", want.text)).length) {
+      throw ambiguous(plain(want.text), docTitle);
+    }
+    const i = nth[k] ? matches[nth[k] - 1] : matches.find((m) => !used.has(m));
+    if (i === undefined || used.has(i)) throw new ValidationError(`"${plain(want.text)}" isn't in ${docTitle} any more. Reload it and try again.`);
     used.add(i);
-    const have = taskLine(lines[i])!;
-    out.push({ from: i, to: i, prefix: have.prefix, title: plain(have.text), content: "\n" });
+    const { prefix, text } = have[i]!;
+    out.push({ from: i, to: i, prefix, title: plain(text), content: "\n" });
   }
   if (out.length === 0) throw new ValidationError("Nothing selected can become a task: pick checklist lines that are not tasks yet.");
   return out;
 }
 
-function planDocument(lines: string[], heading: string, docTitle: string): Planned[] {
-  let fenced = false;
-  let start = -1;
-  let level = 0;
-  let end = lines.length;
-  for (let i = 0; i < lines.length; i++) {
-    if (FENCE.test(lines[i])) fenced = !fenced;
-    if (fenced) continue;
-    const m = HEADING.exec(lines[i]);
-    if (!m) continue;
-    if (start < 0 && plain(m[2]) === plain(heading)) {
-      start = i;
-      level = m[1].length;
-    } else if (start >= 0 && m[1].length <= level) {
-      end = i;
-      break;
-    }
-  }
-  if (start < 0) throw new ValidationError(`There is no heading "${plain(heading)}" in ${docTitle}.`);
+function planDocument(lines: string[], heading: string, nth: number | undefined, docTitle: string): Planned[] {
+  const headings = outsideCode(lines).flatMap((l, i) => {
+    const m = HEADING.exec(l);
+    return m ? [{ i, level: m[1].length, text: m[2] }] : [];
+  });
+  const matches = headings.filter((h) => same(h.text, heading));
+  if (!nth && matches.length > 1) throw ambiguous(plain(heading), docTitle);
+  const at = matches[(nth || 1) - 1];
+  if (!at) throw new ValidationError(`There is no heading "${plain(heading)}" in ${docTitle}.`);
+  const start = at.i;
+  const end = headings.find((h) => h.i > start && h.level <= at.level)?.i ?? lines.length;
   let last = end - 1;
   while (last > start && !lines[last].trim()) last--;
   let first = start + 1;
   while (first <= last && !lines[first].trim()) first++;
   const body = lines.slice(first, last + 1).join("\n");
-  return [{ from: start, to: last, prefix: "", title: plain(HEADING.exec(lines[start])![2]), content: body || "\n" }];
+  return [{ from: start, to: last, prefix: "", title: plain(at.text), content: body || "\n" }];
 }
 
 /**
@@ -201,10 +226,11 @@ export async function convertSelection(
   const doc = await editableSource(nestId, docId, caller);
   const title = doc.frontmatter.title;
   const lines = (doc.body || "").split("\n");
+  const nth = Array.isArray(req.nth) ? req.nth.map(Number) : [];
   const planned = (
     req.to === "document"
-      ? planDocument(lines, String(req.heading ?? ""), title)
-      : planTasks(lines, Array.isArray(req.lines) ? req.lines.map(String) : [], title)
+      ? planDocument(lines, String(req.heading ?? ""), nth[0], title)
+      : planTasks(lines, Array.isArray(req.lines) ? req.lines.map(String) : [], nth, title)
   ).map((p) => {
     const type = req.to === "task" ? "task" : undefined;
     const html = caller.agent ? htmlWriteGuard({ type, content: p.content }) : null;
@@ -231,7 +257,7 @@ export async function convertSelection(
         title: p.title,
         version,
         source: lines.slice(p.from, p.to + 1).join("\n"),
-        link: `${p.prefix}[[${node.id}|${p.title}]]`,
+        link: `${p.prefix}[[${node.id}|${linkLabel(p.title)}]]`,
       });
     }
     // Back to front, so earlier ranges keep their line numbers.
@@ -246,7 +272,11 @@ export async function convertSelection(
     // "draft" on a review-on nest: the page's new lines wait for review.
     return { made, version, content, status: String(node.frontmatter.status ?? "published") };
   } catch (err) {
-    for (const m of made) await deleteNodeIfUnchanged(nestId, m.id, caller.userEmail, m.version).catch(() => {});
+    for (const m of made) {
+      await deleteNodeIfUnchanged(nestId, m.id, caller.userEmail, m.version).catch((e) =>
+        console.error("convert: could not remove a node it made", nestId, m.id, e),
+      );
+    }
     throw err;
   }
 }
@@ -267,19 +297,17 @@ export async function undoConvert(
   const restore: ConvertMade[] = [];
   const lines = (doc.body || "").split("\n");
   // Only what this document still links is undone: Undo can't name an
-  // arbitrary node to remove, or text to write that a conversion didn't take.
+  // arbitrary node to remove. Matched by id: saving the page rewrites the
+  // line's own text (its bullet, its indent).
   const linked = (m: ConvertMade) =>
-    typeof m?.id === "string" &&
-    typeof m.link === "string" &&
-    typeof m.source === "string" &&
-    m.link.includes(`[[${m.id}|`) &&
-    lines.some((l) => l.trim() === m.link.trim());
+    typeof m?.id === "string" && typeof m.source === "string" && linkLine(lines, m.id) >= 0;
+  const keep = async (m: ConvertMade) =>
+    kept.push({ id: m.id, title: m.title, by: (await versions.getVersionAttribution(nestId, m.id))?.editedBy ?? "" });
   for (const m of made.filter(linked)) {
     assertSafeNodeId(m.id);
     const now = await versions.getCurrentVersion(nestId, m.id);
     if (now !== 0 && now !== m.version) {
-      const by = (await versions.getVersionAttribution(nestId, m.id))?.editedBy ?? "";
-      kept.push({ id: m.id, title: m.title, by });
+      await keep(m);
       continue;
     }
     // Every node is checked before anything is written: one that can't be
@@ -294,7 +322,7 @@ export async function undoConvert(
     restore.push(m);
   }
   for (const m of restore) {
-    const i = lines.findIndex((l) => l.trim() === m.link.trim());
+    const i = linkLine(lines, m.id);
     if (i >= 0) lines.splice(i, 1, m.source);
   }
   const content = lines.join("\n");
@@ -305,7 +333,13 @@ export async function undoConvert(
   // Only once the document is back: a 409 above leaves every node in place.
   for (const m of restore) {
     if ((await versions.getCurrentVersion(nestId, m.id)) === 0) continue; // already gone
-    await deleteNodeIfUnchanged(nestId, m.id, caller.userEmail, Number(m.version), { client: caller.client });
+    try {
+      await deleteNodeIfUnchanged(nestId, m.id, caller.userEmail, Number(m.version), { client: caller.client });
+    } catch (err) {
+      // Changed or locked since the check above: it stays, and the rest still go.
+      if (!(err instanceof AppError)) throw err;
+      await keep(m);
+    }
   }
   const names = await displayNames(kept.map((k) => k.by));
   return {

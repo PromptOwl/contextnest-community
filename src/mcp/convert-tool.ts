@@ -24,6 +24,10 @@ export const ConvertInput = z.object({
     .optional()
     .describe("to: task. The selected lines as they stand in the document, e.g. \"- [ ] Book the venue\". Bullet lines, empty lines and lines already linked are skipped."),
   heading: z.string().optional().describe("to: document. The heading whose section becomes the new document."),
+  nth: z
+    .array(z.number().int().min(1))
+    .optional()
+    .describe("Only when the text repeats in the document: which occurrence is meant (1 is the first), one per line in lines, or one for the heading."),
   to: z.enum(["task", "document"]).describe("task: each checklist line becomes a task. document: the heading and its section become a document."),
 });
 
@@ -50,7 +54,7 @@ export async function runConvertTool(
     const r = await convertSelection(
       ctx.nestId,
       doc.id,
-      { to: args.to === "document" ? "document" : "task", lines: args.lines, heading: args.heading },
+      { to: args.to === "document" ? "document" : "task", lines: args.lines, heading: args.heading, nth: args.nth },
       {
         userId: ctx.userId,
         userEmail: ctx.userEmail,

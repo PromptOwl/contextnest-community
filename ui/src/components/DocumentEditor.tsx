@@ -1854,6 +1854,7 @@ export function DocumentEditor({
     nodeId,
     save: async () => !isDirty || (await persistCurrent()).ok,
     apply: applyServerBody,
+    lock: (locked) => editorRef.current?.setLocked(locked),
   });
   // Ticking a plain checklist line in a document with no other edits saves it
   // (there is no Save to press for a tick); with other edits it waits for Save.

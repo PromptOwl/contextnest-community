@@ -138,19 +138,32 @@ export interface SelectionOffer {
   lines: string[];
   /** The heading the selection starts at, when it can become a document. */
   heading: string | null;
+  /** Which occurrence of its text each line (or the heading) is, from 1: the
+   *  same words can stand twice in a document. */
+  nth: number[];
 }
 
 /** What the current selection can become. */
 export function selectionOffer(state: EditorState): SelectionOffer {
   const { from, to, empty, $from } = state.selection;
-  if (empty) return { lines: [], heading: null };
+  if (empty) return { lines: [], heading: null, nth: [] };
   const lines: string[] = [];
-  state.doc.nodesBetween(from, to, (node) => {
+  const nth: number[] = [];
+  const seen = new Map<string, number>();
+  const heading = $from.parent.type.name === "heading" && $from.parent.textContent.trim() ? $from.parent.textContent.trim() : null;
+  let headingNth = 0;
+  state.doc.descendants((node, pos) => {
+    if (node.type.name === "heading" && pos < $from.pos && node.textContent.trim() === heading) headingNth++;
     if (node.type.name !== "taskItem") return true;
-    const text = node.firstChild?.textContent ?? "";
-    if (text.trim() && !LINK_ONLY.test(text)) lines.push(`- [${node.attrs.checked ? "x" : " "}] ${text.trim()}`);
+    const text = (node.firstChild?.textContent ?? "").trim();
+    if (!text || LINK_ONLY.test(text)) return true;
+    const n = (seen.get(text) ?? 0) + 1;
+    seen.set(text, n);
+    if (pos < to && pos + node.nodeSize > from) {
+      lines.push(`- [${node.attrs.checked ? "x" : " "}] ${text}`);
+      nth.push(n);
+    }
     return true;
   });
-  const heading = $from.parent.type.name === "heading" && $from.parent.textContent.trim() ? $from.parent.textContent.trim() : null;
-  return { lines, heading };
+  return { lines, heading, nth: lines.length ? nth : heading ? [headingNth] : [] };
 }
