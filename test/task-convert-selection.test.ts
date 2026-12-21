@@ -189,8 +189,8 @@ async function readOnlyKey(nestId: string): Promise<string> {
 }
 
 /** A write key scoped to Fernhill, the kind an agent connects with. */
-async function writeKey(nestId: string): Promise<string> {
-  const k = await jsonRequest(app, "POST", "/auth/keys", { label: "planning agent", nest_id: nestId }, priya.apiKey);
+async function writeKey(nestId: string, label = "planning agent"): Promise<string> {
+  const k = await jsonRequest(app, "POST", "/auth/keys", { label, nest_id: nestId }, priya.apiKey);
   expect(k.status, JSON.stringify(k.data)).toBe(201);
   return k.data.api_key;
 }
@@ -566,6 +566,31 @@ describe("PR 806 review: the right line, the right title, a whole Undo", () => {
     expect(lines[1]).toBe("- [ ] Write tests");
     expect(lines[4]).toBe("- [ ] Write tests");
     expect(lines[8]).toBe(`- [ ] [[${r.data.made[0].id}|Write tests]]`);
+  });
+
+  it("bot review 1: with the push-confirmation gate on, a key's Undo is refused and changes nothing", async () => {
+    const { nestId, planId } = await fernhill("Fernhill gated undo");
+    const key = await writeKey(nestId, "gated undo agent");
+    const conv = await convert(nestId, planId, { to: "task", lines: [line(TASKS[0])], nth: [1] });
+    expect(conv.status, JSON.stringify(conv.data)).toBe(200);
+    const gate = await jsonRequest(app, "PATCH", `/nests/${nestId}/settings`, { require_push_confirmation: true }, root.apiKey);
+    expect(gate.status, JSON.stringify(gate.data)).toBeLessThan(300);
+
+    const undo = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${enc(planId)}/convert`, { undo: conv.data.made }, key);
+    expect(undo.status, JSON.stringify(undo.data)).toBe(409);
+    expect(String(undo.data?.error ?? "")).toMatch(/holds agent writes for review/i);
+    expect(await bodyOf(priya, nestId, planId)).toBe(conv.data.content);
+    expect(await taskIds(nestId)).toHaveLength(1);
+  });
+
+  it("bot review 3: a malformed nth is a 400 that says so, and nothing is made", async () => {
+    const { nestId, planId } = await fernhill("Fernhill bad nth");
+    for (const nth of [[0], ["x"], [1.5], [null], 1]) {
+      const r = await convert(nestId, planId, { to: "task", lines: [line(TASKS[0])], nth });
+      expect(r.status, JSON.stringify(nth)).toBe(400);
+      expect(String(r.data?.error ?? "")).toContain("nth must be");
+    }
+    expect(await taskIds(nestId)).toHaveLength(0);
   });
 
   it("B2: nth picks the second of two identical headings, and without nth it is refused", async () => {

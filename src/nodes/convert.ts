@@ -199,6 +199,32 @@ function planDocument(lines: string[], heading: string, nth: number | undefined,
 }
 
 /**
+ * The agent-write gate: a conversion (and its Undo) is several writes, which a
+ * held push can't replay, so on a gated nest an agent is refused before
+ * anything is written. A person runs it from the page.
+ */
+async function refuseGatedAgent(nestId: string, caller: Caller): Promise<void> {
+  if (
+    caller.agent &&
+    (await nestRequiresPushConfirmation(nestId)) &&
+    !(await isPushAllowlisted(nestId, caller.userId, caller.agent.keyId))
+  ) {
+    throw new ConflictError(
+      "This nest holds agent writes for review, and a conversion can't wait for one. Nothing was changed: a person can run Make tasks, Make document or Undo on the document page.",
+    );
+  }
+}
+
+/** `nth` as sent: whole numbers from 1, or nothing. */
+function occurrences(nth: unknown): number[] {
+  if (nth === undefined) return [];
+  if (!Array.isArray(nth) || !nth.every((n) => Number.isInteger(n) && n >= 1)) {
+    throw new ValidationError("nth must be a list of whole numbers, where 1 is the first.");
+  }
+  return nth;
+}
+
+/**
  * Make the tasks (or the document) and rewrite the source in one write.
  * Returns what was made, for the reply and for Undo.
  */
@@ -208,25 +234,14 @@ export async function convertSelection(
   req: ConvertRequest,
   caller: Caller,
 ): Promise<{ made: ConvertMade[]; version: number; content: string; status: string }> {
-  // The agent-write gate: a conversion is creates plus an edit of the source,
-  // which a held push can't replay, so on a gated nest an agent is refused
-  // before anything is written. A person runs it from the page.
-  if (
-    caller.agent &&
-    (await nestRequiresPushConfirmation(nestId)) &&
-    !(await isPushAllowlisted(nestId, caller.userId, caller.agent.keyId))
-  ) {
-    throw new ConflictError(
-      "This nest holds agent writes for review, and a conversion can't wait for one. Nothing was made: a person can run Make tasks (or Make document) on the document page.",
-    );
-  }
+  await refuseGatedAgent(nestId, caller);
+  const nth = occurrences(req.nth);
   // The head before the body is read: an edit landing after the read makes
   // the write below a 409, never an overwrite.
   const head = await versions.getCurrentVersion(nestId, docId);
   const doc = await editableSource(nestId, docId, caller);
   const title = doc.frontmatter.title;
   const lines = (doc.body || "").split("\n");
-  const nth = Array.isArray(req.nth) ? req.nth.map(Number) : [];
   const planned = (
     req.to === "document"
       ? planDocument(lines, String(req.heading ?? ""), nth[0], title)
@@ -291,6 +306,7 @@ export async function undoConvert(
   made: ConvertMade[],
   caller: Caller,
 ): Promise<{ kept: Array<{ id: string; title: string; by: string }>; version: number; content: string }> {
+  await refuseGatedAgent(nestId, caller);
   const head = await versions.getCurrentVersion(nestId, docId);
   const doc = await editableSource(nestId, docId, caller);
   const kept: Array<{ id: string; title: string; by: string }> = [];
