@@ -7,7 +7,7 @@ const track = vi.fn();
 vi.mock("./analytics", async (orig) => ({ ...(await orig<typeof import("./analytics")>()), track: (...a: unknown[]) => track(...a) }));
 
 import { distillOutcomeEvent, markDistillStarted, reportDistillOutcomes, resetDistillOutcomesForTests } from "./distill-outcome";
-import { getDistillJob, listDistillJobs, startDistill } from "./api";
+import { getDistillJob, listDistillJobs, runDistillSchedule, startDistill } from "./api";
 
 const job = (over: Record<string, unknown> = {}) => ({
   id: "j1",
@@ -32,6 +32,9 @@ const respond = (...bodies: unknown[]) => {
   for (const b of bodies) fetch.mockImplementationOnce(async () => new Response(JSON.stringify(b), { status: 200 }));
   vi.stubGlobal("fetch", fetch);
 };
+
+/** The result events sent, without the start. */
+const results = () => track.mock.calls.filter(([name]) => name !== "distill_started");
 
 describe("distillOutcomeEvent", () => {
   it("names a finished or failed run, with where it was started", () => {
@@ -66,7 +69,7 @@ describe("reporting a run's result", () => {
     expect(track).toHaveBeenCalledTimes(1);
   });
 
-  it("reports an onboarding run that a progress poll sees finish", async () => {
+  it("reports a nest Setup run that a progress poll sees finish", async () => {
     respond(
       { mode: "server", job: job({ status: "running", source_kind: "github" }) },
       { job: job({ status: "running", source_kind: "github" }) },
@@ -76,7 +79,24 @@ describe("reporting a run's result", () => {
     await getDistillJob("j1");
     expect(track).not.toHaveBeenCalledWith("distill_completed", expect.anything());
     await getDistillJob("j1");
-    expect(track).toHaveBeenCalledWith("distill_completed", { source_kind: "github", from: "onboarding", documents: 2 });
+    expect(track).toHaveBeenCalledWith("distill_completed", { source_kind: "github", from: "nest_setup", documents: 2 });
+  });
+
+  it("PO-1898 EX-8 a nest Setup run that fails sends one result, from nest_setup", async () => {
+    const failed = job({ status: "failed", nodes: [], error_code: "fetch_failed" });
+    respond({ mode: "server", job: job({ status: "running" }) }, { job: failed }, { jobs: [failed] });
+    await startDistill("n1", "https://example.com");
+    await getDistillJob("j1");
+    await listDistillJobs();
+    expect(results()).toEqual([["distill_failed", { source_kind: "site", from: "nest_setup", documents: 0, error_code: "fetch_failed" }]]);
+  });
+
+  it("PO-1898 EX-9 a Run now on a schedule sends one result, from schedule", async () => {
+    respond({ mode: "server", job: job({ status: "running" }) }, { job: job() }, { jobs: [job()] });
+    await runDistillSchedule("dsch_1", "site");
+    await getDistillJob("j1");
+    await listDistillJobs();
+    expect(results()).toEqual([["distill_completed", { source_kind: "site", from: "schedule", documents: 1 }]]);
   });
 
   it("reports a run that finished after its screen closed, when the recent list loads", async () => {

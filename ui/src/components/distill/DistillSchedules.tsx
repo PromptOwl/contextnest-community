@@ -86,7 +86,7 @@ export function DistillSchedules({
   const actions = {
     run: (s: api.DistillScheduleView) =>
       act(s.id, async () => {
-        const out = await api.runDistillSchedule(s.id);
+        const out = await api.runDistillSchedule(s.id, s.source.kind);
         if (out.mode === "server") onRun(out.job.id);
       }),
     toggle: (s: api.DistillScheduleView) => act(s.id, () => api.updateDistillSchedule(s.id, { enabled: s.status !== "active" })),

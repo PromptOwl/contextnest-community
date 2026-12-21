@@ -3,7 +3,7 @@
  * for a run started in this browser tab, once per run.
  *
  * A start that the server runs is noted here (with where it was started:
- * `distill_form` or `onboarding`), and every read of a job (the progress poll,
+ * `distill_form`, `onboarding`, `nest_setup` or `schedule`), and every read of a job (the progress poll,
  * the recent-runs list) reports a noted run once it has finished. So the event
  * does not depend on which screen started the run or whether that screen is
  * still open: the welcome screen, the Distill page and a return to the page

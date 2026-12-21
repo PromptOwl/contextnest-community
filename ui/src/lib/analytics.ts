@@ -61,6 +61,8 @@ export function routeShape(value: string, origin: string): string {
 function scrubProps(props: Props, origin: string) {
   for (const [key, v] of Object.entries(props)) {
     if (TITLE_KEYS.has(key)) delete props[key];
+    // posthog-js reads utm_* from the URL itself, also as $initial_utm_* and $session_entry_utm_*.
+    else if (typeof v === "string" && /utm_[a-z]+$/.test(key) && !TAG_VALUE.test(v)) delete props[key];
     else if (typeof v === "string" && (v.startsWith(origin) || (key.endsWith("pathname") && v.startsWith("/"))))
       props[key] = routeShape(v, origin);
     // Nested objects too: $set, and web-vitals entries carry their own $current_url.
@@ -68,10 +70,11 @@ function scrubProps(props: Props, origin: string) {
   }
 }
 
-/** PostHog `before_send`: drop titles and cut every same-origin URL in the
- *  event, at any depth, to its route. */
+/** PostHog `before_send`: drop titles and free-text UTMs, and cut every
+ *  same-origin URL in the event to its route, at any depth ($set and
+ *  $set_once sit beside `properties`). */
 export function scrubEvent<T extends { properties?: Props } | null>(event: T, origin: string): T {
-  if (event?.properties) scrubProps(event.properties, origin);
+  if (event) scrubProps(event as Props, origin);
   return event;
 }
 
@@ -152,27 +155,30 @@ function checkedAttribution(raw: unknown): Attribution {
   return out;
 }
 
-/** The arrival parameters of this browser tab. The app rewrites its address
- *  bar as people move around, and a sign-in reloads the page, so the first
- *  values seen are kept in sessionStorage for the rest of the tab. */
+/** The arrival parameters of this browser tab, kept in sessionStorage because
+ *  the address bar changes and a sign-in reloads the page. `ph_did` is taken
+ *  out of the address bar once stored, so a copied link never carries it. */
 export function landingAttribution(): Attribution {
   if (typeof window === "undefined") return { utm: {} };
   const fresh = parseAttribution(window.location.search);
   try {
-    if (!isEmpty(fresh)) {
-      sessionStorage.setItem(ATTRIBUTION_STORE, JSON.stringify(fresh));
-      return fresh;
+    const kept = checkedAttribution(JSON.parse(sessionStorage.getItem(ATTRIBUTION_STORE) ?? "null"));
+    if (isEmpty(fresh)) return kept;
+    fresh.siteDistinctId ??= kept.siteDistinctId;
+    sessionStorage.setItem(ATTRIBUTION_STORE, JSON.stringify(fresh));
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("ph_did")) {
+      url.searchParams.delete("ph_did");
+      window.history.replaceState(window.history.state, "", url);
     }
-    const kept = sessionStorage.getItem(ATTRIBUTION_STORE);
-    if (kept) return checkedAttribution(JSON.parse(kept));
   } catch {
     // Storage blocked (private mode): use what the address bar has.
   }
   return fresh;
 }
 
-/** Event properties for the arrival: UTM tags, ref, and whether the visit was
- *  joined to a contextnest.ai session. */
+/** Event properties for the arrival: UTM tags, ref, and whether the link
+ *  carried a contextnest.ai visitor id. */
 export function attributionProps(a: Attribution): Props {
   return { ...a.utm, ...(a.ref ? { ref: a.ref } : {}), from_site: !!a.siteDistinctId };
 }
@@ -186,16 +192,17 @@ export function initAnalytics(key: string | null | undefined, host?: string) {
   if (ready) return;
   origin = typeof window !== "undefined" ? window.location.origin : "";
   const arrival = landingAttribution();
+  let siteId = arrival.siteDistinctId;
   ready = import("posthog-js")
     .then(({ default: posthog }) => {
       posthog.init(key, {
         // A visitor who came from contextnest.ai (and accepted analytics there)
-        // keeps that anonymous id, so the later identify() joins the site visit
-        // to the account in one PostHog person. Ignored when this browser
-        // already has an id of its own. Accepted risk: a link carrying someone
-        // else's id would join this browser's events to theirs, but the ids are
-        // random UUIDs that only the site's own links carry.
-        ...(arrival.siteDistinctId ? { bootstrap: { distinctID: arrival.siteDistinctId } } : {}),
+        // keeps that id, so identify() joins the site visit to the account.
+        // posthog-js asks for an id only when this browser has none stored
+        // (`bootstrap` would replace a stored one), and again on reset().
+        get_device_id: (uuid) => siteId ?? uuid,
+        // The flags request carries the raw URL and skips before_send; the app uses no flags.
+        advanced_disable_flags: true,
         api_host: host || "https://us.i.posthog.com",
         // Self-hosted installs have no accounts on the PostHog side — only
         // identify someone when the app deliberately calls identify().
@@ -220,6 +227,7 @@ export function initAnalytics(key: string | null | undefined, host?: string) {
         mask_all_element_attributes: true,
         before_send: (event) => scrubEvent(event, origin),
       });
+      siteId = undefined; // Used once: a sign-out must get a fresh id.
       // PromptOwl's project is shared with its marketing sites: tag ours. Same
       // property as the contextnest.ai attribution work (PO-1898). Internal
       // test traffic (`ph_test=1`) is marked so the funnel can leave it out.

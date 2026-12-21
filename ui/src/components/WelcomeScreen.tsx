@@ -205,6 +205,7 @@ function DistillCard({ state, onOpenNest, onManageKeys }: { state: OnboardingSta
       <CardContent className="space-y-3">
         {nest ? (
           <DistillForm
+            from="onboarding"
             nestId={nest.id}
             nestName={nest.name}
             target={async () => nest}

@@ -6857,22 +6857,23 @@ export const createMyNest = (name?: string, recipe?: string) =>
   });
 export const getConnectionEvidence = (nestId: string, since: string) =>
   request<ConnectionEvidence>(`/onboarding/connection?nest_id=${encodeURIComponent(nestId)}&since=${encodeURIComponent(since)}`);
-/** A distill of one URL (a site, a GitHub repository or a Google Drive link) into a nest: POST /onboarding/distill. */
+/** A distill of one URL (a site, a GitHub repository or a Google Drive link) from nest Setup: POST /onboarding/distill. */
 export const startDistill = (nestId: string, url: string) =>
   distillTracked(
     request<DistillStart>("/onboarding/distill", { method: "POST", body: JSON.stringify({ nest_id: nestId, url }) }),
-    { source_kind: guessSourceKind(url), from: "onboarding" },
+    { source_kind: guessSourceKind(url), from: "nest_setup" },
   );
 export const getDistillJob = (jobId: string) =>
   request<{ job: DistillJobView }>(`/onboarding/distill/${encodeURIComponent(jobId)}`).then((r) => {
     reportDistillOutcomes([r.job]);
     return r;
   });
-/** The Distill page: a typed source, and the last runs of the caller. */
-export const startDistillSource = (nestId: string, source: { kind: string } & Record<string, unknown>) =>
+/** The distill form (Distill page and welcome screen): a typed source, and the last runs of the caller. */
+export type DistillFormOrigin = "distill_form" | "onboarding";
+export const startDistillSource = (nestId: string, source: { kind: string } & Record<string, unknown>, from: DistillFormOrigin = "distill_form") =>
   distillTracked(
     request<DistillStart>("/distill/jobs", { method: "POST", body: JSON.stringify({ nest_id: nestId, source }) }),
-    { source_kind: source.kind, from: "distill_form" },
+    { source_kind: source.kind, from },
   );
 export const listDistillJobs = () =>
   request<{ jobs: DistillJobView[] }>("/distill/jobs").then((r) => {
@@ -6936,7 +6937,11 @@ export const listNestDistillSchedules = (nestId: string) =>
 /** The last 20 runs of one of your schedules, newest first. */
 export const listDistillScheduleRuns = (id: string) => request<{ jobs: DistillJobView[] }>(`/distill/schedules/${encodeURIComponent(id)}/runs`);
 export const restoreDistillSchedule = (id: string) => request<{ schedule: DistillScheduleView }>(`/distill/schedules/${encodeURIComponent(id)}/restore`, { method: "POST", body: "{}" });
-export const runDistillSchedule = (id: string) => request<DistillStart>(`/distill/schedules/${encodeURIComponent(id)}/run`, { method: "POST", body: "{}" });
+export const runDistillSchedule = (id: string, sourceKind: string) =>
+  distillTracked(
+    request<DistillStart>(`/distill/schedules/${encodeURIComponent(id)}/run`, { method: "POST", body: "{}" }),
+    { source_kind: sourceKind, from: "schedule" },
+  );
 /** One source provider and the connection of the caller to it. */
 export interface ConnectionView {
   id: string;
