@@ -108,6 +108,19 @@ Add a row here whenever you add a `data-testid` to the UI.
 
 Many more test IDs already exist across `ui/src/` (governance dialogs, document editor, nest tabs, …) — grep for `data-testid` and document them here as page objects start using them.
 
+## Document reader and Rich editor (`ui/src/components/DocumentEditor.tsx`, `MarkdownEditor/MarkdownEditor.tsx`)
+
+| Test ID | Element |
+|---|---|
+| `document-editor-title` | The document's title: an `h1` in view mode ("Loading…" until the document loads), the Title input in edit mode |
+| `document-view-surface` | View mode: the rendered body (reader) |
+| `document-editor-start-edit` | View mode: Edit (switches to the Rich editor) |
+| `markdown-editor-content` | Edit mode: the Rich editor's content (TipTap) |
+| `document-editor-markdown-toggle` | Edit mode: Rich editor → raw markdown, at the toolbar's end |
+| `review-actions-publish` | Top bar, a reviewer on a document awaiting review: Publish (opens "Publish document"; stored as `approved`) — `governance/ReviewActions.tsx` |
+| `review-actions-request-changes` | Top bar, same: Request changes (sends it back to the author) — `governance/ReviewActions.tsx` |
+| `review-actions-reject` | Top bar, same: Reject (declines it for good) — `governance/ReviewActions.tsx` |
+
 ## Annotations (`ui/src/components/ArtifactViewer.tsx`, `HighlightedTextarea.tsx`)
 
 | Test ID | Element |
