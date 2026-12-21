@@ -1,0 +1,202 @@
+{
+  "autolinks": {
+    "html": "<p><a href=\"https://example.com/auto\" rel=\"noopener\">https://example.com/auto</a> <a href=\"http://example.org\" rel=\"noopener\">http://example.org</a> <a href=\"ftp://x.example\">ftp://x.example</a> &lt;not a link&gt;</p>\n",
+    "headings": [],
+    "linked": []
+  },
+  "bare-urls": {
+    "html": "<p>See <a href=\"https://example.com/path?q=1&amp;r=2#frag\" rel=\"noopener\">https://example.com/path?q=1&amp;r=2#frag</a>, <a href=\"http://example.org/a_(b)\" rel=\"noopener\">http://example.org/a_(b)</a> and <a href=\"https://example.net/end\" rel=\"noopener\">https://example.net/end</a>.</p>\n<p>www.example.com and CONTEXT.md and example.com/x stay text.</p>\n<p><a href=\"ftp://files.example.com/x\">ftp://files.example.com/x</a></p>\n",
+    "headings": [],
+    "linked": []
+  },
+  "blockquotes": {
+    "html": "<blockquote>\n<p>one</p>\n<blockquote>\n<p>nested\nback</p>\n</blockquote>\n</blockquote>\n<blockquote>\n<ul>\n<li>list in quote\n<code>code</code></li>\n</ul>\n</blockquote>\n",
+    "headings": [],
+    "linked": []
+  },
+  "breaks-and-rules": {
+    "html": "<p>line one\nline two<br>\nhard break</p>\n<hr>\n<hr>\n<hr>\n",
+    "headings": [],
+    "linked": []
+  },
+  "code-blocks": {
+    "html": "<pre><code class=\"language-ts\">const a: number = 1;\n</code></pre>\n<pre><code>tilde fence\n</code></pre>\n<pre><code>indented code\nline two\n</code></pre>\n<pre><code>&lt;script&gt;alert(1)&lt;/script&gt;\n</code></pre>\n",
+    "headings": [],
+    "linked": []
+  },
+  "container-blocks": {
+    "html": "<p>:::tip\nHeads <strong>up</strong>\n:::</p>\n<p>:::warning\nCareful\n:::</p>\n<p>::: toggle Click me\nHidden body\n:::</p>\n<p>:::: columns\n::: column\nLeft\n:::\n::: column\nRight\n:::\n::::</p>\n",
+    "headings": [],
+    "linked": []
+  },
+  "emphasis": {
+    "html": "<p><em>a</em> <strong>b</strong> <em><strong>c</strong></em> <em>d</em> <strong>e</strong> <s>f</s> *<em>unclosed <em>mixed</em></em> text_ snake_case_word</p>\n",
+    "headings": [],
+    "linked": []
+  },
+  "entities": {
+    "html": "<p>© &amp; &lt;tag&gt; © 😀 &amp;unknown; AT&amp;T 5 &lt; 6 &gt; 4 &quot;quotes&quot; 'single'</p>\n",
+    "headings": [],
+    "linked": []
+  },
+  "escapes": {
+    "html": "<p>*not em* # not heading [not link](x) &lt;b&gt; back\\slash</p>\n",
+    "headings": [],
+    "linked": []
+  },
+  "ex4-document": {
+    "html": "<h1 id=\"release-handbook\">Release handbook</h1>\n<p>Intro paragraph with <strong>bold</strong>, <em>italic</em>, <s>struck</s> and <code>inline code</code>.</p>\n<h2 id=\"checklist\">Checklist</h2>\n<ul>\n<li>Tag the build</li>\n<li>Write the notes\n<ul>\n<li>Nested item</li>\n</ul>\n</li>\n</ul>\n<ol>\n<li>First step</li>\n<li>Second step</li>\n</ol>\n<h2 id=\"owners\">Owners</h2>\n<table>\n<thead>\n<tr>\n<th style=\"text-align:left\">Area</th>\n<th style=\"text-align:center\">Owner</th>\n<th style=\"text-align:right\">Hours</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td style=\"text-align:left\">Build</td>\n<td style=\"text-align:center\">Ana</td>\n<td style=\"text-align:right\">4</td>\n</tr>\n<tr>\n<td style=\"text-align:left\">Docs</td>\n<td style=\"text-align:center\">Ben</td>\n<td style=\"text-align:right\">2</td>\n</tr>\n</tbody>\n</table>\n<h2 id=\"code\">Code</h2>\n<pre><code class=\"language-js\">const answer = 1 + 1;\nconsole.log(answer);\n</code></pre>\n<h2 id=\"links\">Links</h2>\n<p>Docs live at <a href=\"https://example.com/docs/start?ref=po1811\" rel=\"noopener\">https://example.com/docs/start?ref=po1811</a> for everyone.</p>\n<p>Questions: <a href=\"mailto:team@example.com\">Write to the team</a>.</p>\n<blockquote>\n<p>Quoted guidance stays a quote.</p>\n</blockquote>\n<h2 id=\"payloads-that-must-stay-inert\">Payloads that must stay inert</h2>\n<p>&lt;script&gt;window.__cnPo1811Xss='script';alert('po1811-script')&lt;/script&gt;</p>\n<p>&lt;img src=&quot;x&quot; onerror=&quot;window.__cnPo1811Xss='onerror';alert('po1811-onerror')&quot;&gt;</p>\n<p>[Click here](javascript:window.__cnPo1811Xss='link';alert('po1811-link'))</p>\n<p>Last line of the handbook.</p>\n",
+    "headings": [
+      {
+        "level": 1,
+        "id": "release-handbook",
+        "text": "Release handbook"
+      },
+      {
+        "level": 2,
+        "id": "checklist",
+        "text": "Checklist"
+      },
+      {
+        "level": 2,
+        "id": "owners",
+        "text": "Owners"
+      },
+      {
+        "level": 2,
+        "id": "code",
+        "text": "Code"
+      },
+      {
+        "level": 2,
+        "id": "links",
+        "text": "Links"
+      },
+      {
+        "level": 2,
+        "id": "payloads-that-must-stay-inert",
+        "text": "Payloads that must stay inert"
+      }
+    ],
+    "linked": []
+  },
+  "glossary": {
+    "html": "<p>The <a href=\"/d/glossary#steward\" class=\"term\">Steward</a> approves. A steward again. Not in <code>Steward code</code>.</p>\n<h2 id=\"steward-heading\">Steward heading</h2>\n",
+    "headings": [
+      {
+        "level": 2,
+        "id": "steward-heading",
+        "text": "Steward heading"
+      }
+    ],
+    "linked": []
+  },
+  "headings": {
+    "html": "<h1 id=\"one\">One</h1>\n<h2 id=\"two\">Two</h2>\n<h3 id=\"three\">Three</h3>\n<h4 id=\"four\">Four</h4>\n<h1 id=\"setext\">Setext</h1>\n<h2 id=\"same\">Same</h2>\n<h2 id=\"same-1\">Same</h2>\n<h2 id=\"ünïcödé-headings\">Ünïcödé — headings ✓</h2>\n",
+    "headings": [
+      {
+        "level": 1,
+        "id": "one",
+        "text": "One"
+      },
+      {
+        "level": 2,
+        "id": "two",
+        "text": "Two"
+      },
+      {
+        "level": 3,
+        "id": "three",
+        "text": "Three"
+      },
+      {
+        "level": 4,
+        "id": "four",
+        "text": "Four"
+      },
+      {
+        "level": 1,
+        "id": "setext",
+        "text": "Setext"
+      },
+      {
+        "level": 2,
+        "id": "same",
+        "text": "Same"
+      },
+      {
+        "level": 2,
+        "id": "same-1",
+        "text": "Same"
+      },
+      {
+        "level": 2,
+        "id": "ünïcödé-headings",
+        "text": "Ünïcödé — headings ✓"
+      }
+    ],
+    "linked": []
+  },
+  "html-comments": {
+    "html": "<p>Before  after.</p>\n<p>Tail.</p>\n",
+    "headings": [],
+    "linked": []
+  },
+  "images": {
+    "html": "<p><img src=\"https://example.com/a.png\" alt=\"Alt text\" title=\"Title\"></p>\n<p><img src=\"https://example.com/empty-alt.png\" alt=\"\"></p>\n<p><a href=\"https://example.com\" rel=\"noopener\"><img src=\"https://example.com/b.png\" alt=\"linked\"></a></p>\n",
+    "headings": [],
+    "linked": []
+  },
+  "inline-code": {
+    "html": "<p>Use <code>code</code>, <code>a `tick` inside</code>, and <code>`</code> alone.</p>\n",
+    "headings": [],
+    "linked": []
+  },
+  "lists": {
+    "html": "<ul>\n<li>a</li>\n<li>b\n<ul>\n<li>b.1\n<ul>\n<li>b.1.1</li>\n</ul>\n</li>\n</ul>\n</li>\n<li>c</li>\n</ul>\n<ol start=\"3\">\n<li>three</li>\n<li>four</li>\n</ol>\n<ul>\n<li>star</li>\n</ul>\n<ul>\n<li>plus</li>\n</ul>\n<ul>\n<li>[ ] open task</li>\n<li>[x] done task</li>\n</ul>\n<ol>\n<li>paren</li>\n<li>paren two</li>\n</ol>\n",
+    "headings": [],
+    "linked": []
+  },
+  "mailto": {
+    "html": "<p>Bare <a href=\"mailto:someone@example.com\">mailto:someone@example.com</a> here.</p>\n<p>Link <a href=\"mailto:a@example.com?subject=Hi%20there\">mail us</a>.</p>\n<p>Autolink <a href=\"mailto:b@example.com\">mailto:b@example.com</a> and plain <a href=\"mailto:c.d+e@example.co.uk\">c.d+e@example.co.uk</a>.</p>\n",
+    "headings": [],
+    "linked": []
+  },
+  "raw-html": {
+    "html": "<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>\n<p>&lt;img src=x onerror=alert(1)&gt;</p>\n<p>&lt;iframe src=&quot;<a href=\"https://example.com\" rel=\"noopener\">https://example.com</a>&quot;&gt;&lt;/iframe&gt;</p>\n<p>&lt;svg onload=alert(1)&gt;&lt;/svg&gt;</p>\n<p>&lt;a href=&quot;javascript:alert(1)&quot;&gt;a&lt;/a&gt;</p>\n<p>&lt;style&gt;body{display:none}&lt;/style&gt;</p>\n<p>Inline &lt;b onclick=&quot;alert(1)&quot;&gt;bold&lt;/b&gt; and &lt;span style=&quot;x&quot;&gt;span&lt;/span&gt;.</p>\n<p>&lt;div&gt;\n<em>not emphasis inside html block</em>\n&lt;/div&gt;</p>\n",
+    "headings": [],
+    "linked": []
+  },
+  "reference-links": {
+    "html": "<p><a href=\"https://example.com/r1\" title=\"Ref One\" rel=\"noopener\">ref</a> and <a href=\"https://example.com/c\" rel=\"noopener\">collapsed</a> and <a href=\"https://example.com/s%20s\" rel=\"noopener\">shortcut</a>.</p>\n",
+    "headings": [],
+    "linked": []
+  },
+  "table-alignment": {
+    "html": "<table>\n<thead>\n<tr>\n<th style=\"text-align:left\">L</th>\n<th style=\"text-align:center\">C</th>\n<th style=\"text-align:right\">R</th>\n<th>N</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td style=\"text-align:left\">a</td>\n<td style=\"text-align:center\">b</td>\n<td style=\"text-align:right\">c</td>\n<td>d</td>\n</tr>\n<tr>\n<td style=\"text-align:left\">`x</td>\n<td style=\"text-align:center\">y`</td>\n<td style=\"text-align:right\"><strong>b</strong></td>\n<td><a href=\"https://example.com\" rel=\"noopener\">l</a></td>\n</tr>\n</tbody>\n</table>\n",
+    "headings": [],
+    "linked": []
+  },
+  "table-ragged": {
+    "html": "<table>\n<thead>\n<tr>\n<th>a</th>\n<th>b</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>1</td>\n<td></td>\n</tr>\n<tr>\n<td>1</td>\n<td>2</td>\n</tr>\n</tbody>\n</table>\n<p>not | a | table</p>\n",
+    "headings": [],
+    "linked": []
+  },
+  "unicode": {
+    "html": "<p>Emoji 🚀 ✓, RTL שלום, CJK 日本語, combining é, zero-width a​b.</p>\n",
+    "headings": [],
+    "linked": []
+  },
+  "unsafe-links": {
+    "html": "<p>[js](javascript:alert(1)) [JS](JAVASCRIPT:alert(1)) [vb](vbscript:msgbox(1)) [data](data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==) [file](file:///etc/passwd) <a href=\"data:image/png;base64,iVBORw0KGgo=\">img</a></p>\n<p>![x](javascript:alert(1))</p>\n<p>&lt;javascript:alert(1)&gt;</p>\n",
+    "headings": [],
+    "linked": []
+  },
+  "wiki-links": {
+    "html": "<p>See <a href=\"/p/other-doc-slug\">Other doc</a> and <a href=\"/p/other-doc-slug\">the label</a> and <a href=\"/p/other-doc-slug#some-section\">Some Section</a> and Missing doc.</p>\n<table>\n<thead>\n<tr>\n<th>col</th>\n<th>link</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>x</td>\n<td><a href=\"/p/other-doc-slug\">in table</a></td>\n</tr>\n</tbody>\n</table>\n<p><a href=\"/p/other-doc-slug\">doc link</a> <a href=\"/p/other-doc-slug\">md link</a> missing</p>\n",
+    "headings": [],
+    "linked": [
+      "nodes/other-doc"
+    ]
+  }
+}

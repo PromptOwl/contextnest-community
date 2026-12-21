@@ -15,6 +15,7 @@ import { QueryClient, infiniteQueryOptions, queryOptions, useQuery } from "@tans
 import { FIRST_STREAM_CURSOR, nextStreamCursor } from "./nest-stream-pages";
 import * as api from "./api";
 import { channelPollInterval } from "./channels";
+import { sharedRead } from "./shared-read";
 import { stageLabel, stageStyle } from "./task-details";
 import { channelRedirectTarget } from "./view-history";
 import {
@@ -72,6 +73,8 @@ export const keys = {
   // The nest's channel nodes (PO-1189): what the document surfaces leave out.
   // Under keys.nodes so creating or archiving a channel re-reads it.
   channelDocs: (nestId: string) => [...keys.nodes(nestId), "channel-docs"] as const,
+  // The whole-nest listing without channel nodes (po-1880): the document picker.
+  documentNodes: (nestId: string) => [...keys.nodes(nestId), "documents"] as const,
   // Experimental document pins (CU-wdqcq02crw). Under keys.nodes so every
   // document write (rename, move, delete) drops the strip with the listing.
   docPins: (nestId: string) => [...keys.nodes(nestId), "pins"] as const,
@@ -862,6 +865,12 @@ export const reads = {
       queryFn: () => api.listNodes(nestId),
       staleTime: STALE.listing,
     }),
+  documentNodes: (nestId: string) =>
+    queryOptions({
+      queryKey: keys.documentNodes(nestId),
+      queryFn: async () => asDocumentListing(nestId, await api.listNodes(nestId)),
+      staleTime: STALE.listing,
+    }),
   folderNodes: (nestId: string, folder: string) =>
     queryOptions({
       queryKey: keys.folderNodes(nestId, folder),
@@ -963,6 +972,13 @@ export const reads = {
     queryOptions({
       queryKey: keys.peopleSuggest(q),
       queryFn: () => api.suggestPeople(q),
+      staleTime: STALE.reference,
+    }),
+  /** The chat @ picker's directory people (po-1801). */
+  mentionDirectory: (q: string) =>
+    queryOptions({
+      queryKey: [...keys.peopleSuggest(q), "mention"],
+      queryFn: () => api.suggestPeople(q, true),
       staleTime: STALE.reference,
     }),
   homeApps: () =>
@@ -1177,6 +1193,8 @@ export const reads = {
       queryKey: keys.nodeRelations(nestId, nodeId),
       queryFn: () => api.listRelations(nestId, nodeId),
       staleTime: STALE.listing,
+      // A blocker closed in another tab: the open task's Blocked badge updates on return (po-1799).
+      refetchOnWindowFocus: "always",
     }),
   nodeAnnotations: (nestId: string, nodeId: string) =>
     queryOptions({
@@ -1312,7 +1330,8 @@ export const reads = {
   chatUnread: () =>
     queryOptions({
       queryKey: keys.chatUnread(),
-      queryFn: () => api.getChatUnread(),
+      // One request per signal across this browser's tabs (PO-1806).
+      queryFn: () => sharedRead("chat-unread", () => api.getChatUnread()),
       staleTime: 10_000,
     }),
   chatSettings: (nestId: string) =>

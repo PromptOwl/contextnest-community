@@ -147,6 +147,9 @@ beforeAll(async () => {
   teamNest = await governedNest("Team");
   await must(post(`/nests/${teamNest}/collaborators`, { email: writer.email, permission: "write" }, owner));
   for (const title of ["Scoped Doc", "Shared Doc", "Chat Draft"]) await doc(teamNest, title);
+  // PO-1568: the shared document is approved, so a read share reaches it; a never-approved one would be hidden.
+  await must(post(`/nests/${teamNest}/nodes/${SHARED}/submit-review`, {}, writer));
+  await must(post(`/nests/${teamNest}/nodes/${SHARED}/approve`, {}, owner));
   await annotate(teamNest, SHARED, "a note on the shared document", "the shared page is stale");
   await annotate(teamNest, CHAT_DRAFT, CHAT_NOTE, CHAT_REASON);
   await must(post(`/nests/${teamNest}/stewards`, { scope: "document", nodePattern: "nodes/scoped-doc", email: scoped.email, role: "reviewer" }, owner));
@@ -265,8 +268,12 @@ describe("AC-GRW-03: who watches a document is told only to people who can open 
     const r = await watchers(teamNest, CHAT_DRAFT, viewer);
     expect(r.data).toEqual({ watchers: [] });
     expect(r.data).toEqual((await watchers(teamNest, NOWHERE, viewer)).data);
-    // …and every other document's watchers are still theirs to read.
-    expect(emails((await watchers(teamNest, DRAFT, viewer)).data)).toEqual([watcherOf(DRAFT)]);
+    // PO-1568: a never-approved draft is hidden from a viewer as well…
+    const draft = await watchers(teamNest, DRAFT, viewer);
+    expect(draft.data).toEqual({ watchers: [] });
+    expect(draft.data).toEqual((await watchers(teamNest, NOWHERE, viewer)).data);
+    // …and an approved document's watchers are still theirs to read.
+    expect(emails((await watchers(teamNest, APPROVED, viewer)).data)).toEqual([watcherOf(APPROVED)]);
   });
 });
 
@@ -297,14 +304,17 @@ describe("AC-GRW-04: the deletion queue lists only requests about what the calle
     });
   }
 
-  it("AC-GRW-04 a read-only collaborator: a pending chat draft's request is left out, over REST and MCP", async () => {
+  it("AC-GRW-04 PO-1568 a read-only collaborator: requests about never-approved drafts are left out, over REST and MCP", async () => {
     const r = await deletionQueue(teamNest, viewer);
-    expect(targets(r.data)).toEqual([APPROVED, DRAFT, SHARED].sort());
+    expect(targets(r.data)).toEqual([APPROVED, SHARED].sort());
     expect(JSON.stringify(r.data)).not.toContain(CHAT_REASON);
+    expect(JSON.stringify(r.data)).not.toContain(DRAFT_REASON);
     const text = await queueOverMcp(teamNest, viewer);
-    expect(text).toContain("3 item(s)");
+    expect(text).toContain("2 item(s)");
     expect(text).not.toContain(CHAT_REASON);
+    expect(text).not.toContain(DRAFT_REASON);
     expect(text).not.toContain("Chat Draft");
+    expect(text).not.toContain("Secret Draft");
   });
 });
 
@@ -361,17 +371,31 @@ describe("AC-GRW-06: people added to the nest read and write all of it, as befor
     }
   });
 
-  it("AC-GRW-06 a read-only collaborator on a public nest is not a visitor: drafts' watchers, the whole queue, the pending edit", async () => {
-    for (const u of [owner, viewer]) {
-      expect(emails((await watchers(pubNest, DRAFT, u)).data), u.email).toEqual([watcherOf(DRAFT)]);
-      expect(emails((await watchers(pubNest, APPROVED, u)).data), u.email).toEqual([watcherOf(APPROVED)]);
-      const queue = await deletionQueue(pubNest, u);
-      expect(targets(queue.data), u.email).toEqual([APPROVED, DRAFT, "plans"].sort());
-      expect(queue.data.total, u.email).toBe(3);
-      expect(JSON.stringify(queue.data), u.email).toContain(FOLDER_REASON);
-      expect(await queueOverMcp(pubNest, u), u.email).toContain("3 item(s)");
-      expect((await editDetail(pubNest, APPROVED, u)).data.entry.patch, u.email).toContain(EDIT_TEXT);
-    }
+  it("AC-GRW-06 the owner on a public nest gets drafts' watchers, the whole queue, the pending edit", async () => {
+    const u = owner;
+    expect(emails((await watchers(pubNest, DRAFT, u)).data)).toEqual([watcherOf(DRAFT)]);
+    expect(emails((await watchers(pubNest, APPROVED, u)).data)).toEqual([watcherOf(APPROVED)]);
+    const queue = await deletionQueue(pubNest, u);
+    expect(targets(queue.data)).toEqual([APPROVED, DRAFT, "plans"].sort());
+    expect(queue.data.total).toBe(3);
+    expect(JSON.stringify(queue.data)).toContain(FOLDER_REASON);
+    expect(await queueOverMcp(pubNest, u)).toContain("3 item(s)");
+    expect((await editDetail(pubNest, APPROVED, u)).data.entry.patch).toContain(EDIT_TEXT);
+  });
+
+  it("AC-GRW-06 PO-1568 a read-only collaborator on a public nest: approved watchers and the pending edit, but never-approved drafts are hidden", async () => {
+    // Watchers and the pending external edit stay a member's (EX-14; pending edits unchanged).
+    expect(emails((await watchers(pubNest, APPROVED, viewer)).data)).toEqual([watcherOf(APPROVED)]);
+    expect((await editDetail(pubNest, APPROVED, viewer)).data.entry.patch).toContain(EDIT_TEXT);
+    // A never-approved draft answers as a document that does not exist.
+    const draft = await watchers(pubNest, DRAFT, viewer);
+    expect(draft.data).toEqual({ watchers: [] });
+    expect(draft.data).toEqual((await watchers(pubNest, NOWHERE, viewer)).data);
+    const queue = await deletionQueue(pubNest, viewer);
+    expect(targets(queue.data)).toEqual([APPROVED]);
+    expect(queue.data.total).toBe(1);
+    for (const hidden of [DRAFT_REASON, FOLDER_REASON]) expect(JSON.stringify(queue.data), hidden).not.toContain(hidden);
+    expect(await queueOverMcp(pubNest, viewer)).toContain("1 item(s)");
   });
 
   it("AC-GRW-06 the owner and a writer still see the pending chat draft's watchers and its deletion request", async () => {
@@ -384,14 +408,22 @@ describe("AC-GRW-06: people added to the nest read and write all of it, as befor
     }
   });
 
-  it("AC-GRW-06 a read-only collaborator still comments on, and resolves comments on, an unapproved draft", async () => {
-    for (const u of [viewer]) {
-      const made = await addComment(teamNest, DRAFT, u, `a question from ${u.email}`);
-      expect(made.status, u.email).toBe(201);
-      const done = await resolve(teamNest, DRAFT, u, made.data.comment.id);
-      expect(done.status, u.email).toBe(200);
-      expect(done.data.comment.status, u.email).toBe("resolved");
-    }
+  it("AC-GRW-06 PO-1568 a read-only collaborator comments on, and resolves comments on, an approved document", async () => {
+    const made = await addComment(teamNest, APPROVED, viewer, `a question from ${viewer.email}`);
+    expect(made.status).toBe(201);
+    const done = await resolve(teamNest, APPROVED, viewer, made.data.comment.id);
+    expect(done.status).toBe(200);
+    expect(done.data.comment.status).toBe("resolved");
+  });
+
+  it("AC-GRW-06 PO-1568 a read-only collaborator can't comment on, or resolve a comment on, a never-approved draft", async () => {
+    const before = (await comments(teamNest, DRAFT, owner)).data.comments.length;
+    const made = await addComment(teamNest, DRAFT, viewer, "left by a viewer on a hidden draft");
+    expect(made.status, JSON.stringify(made.data)).toBe(404);
+    expect((await comments(teamNest, DRAFT, owner)).data.comments).toHaveLength(before);
+    const r = await resolve(teamNest, DRAFT, viewer);
+    expect(r.status).toBe(404);
+    expect(r.data).toEqual((await resolve(teamNest, APPROVED, viewer, randomUUID())).data);
   });
 
   it("AC-GRW-06 a writer, who reviews it, comments on the pending chat draft and resolves its comment", async () => {

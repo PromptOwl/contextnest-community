@@ -54,7 +54,7 @@ const seats = async () => {
 function writeStewards(rows: Array<[string, string]>) {
   const dir = join(env.dataDir, "nests", nestId);
   mkdirSync(dir, { recursive: true });
-  // One line per entry: the parser reads role only on the "- email:" line.
+  // One line per entry (the two-line form is covered by po-1888 below).
   const body = rows.map(([email, role]) => `  - email: ${email}, role: ${role}\n`).join("");
   writeFileSync(join(dir, "stewards.yaml"), `version: 1\nnest:\n${body}`);
 }
@@ -196,5 +196,102 @@ describe("PO-1807 EX-15 every agent and team path refuses an 11th seat on a full
     expect(res.status).toBe(402);
     expect(res.data).toMatchObject({ code: "plan_limit", limit: "users" });
     expect(res.data.error).toMatch(SEATS_FULL);
+  });
+});
+
+describe("po-1886: a steward is found whatever the case of the address", () => {
+  it("a sync naming a seat holder in other case on a full server succeeds and takes no seat", async () => {
+    // Given: a full server; editor-1@co.com already holds a seat (an editor).
+    const before = await seats();
+    writeStewards([[BASE, "reviewer"], ["Editor-1@Co.com", "reviewer"]]);
+    // When: the sync runs, confirmed.
+    const res = await sync(true);
+    // Then: 200, and the seat count is unchanged.
+    expect(res.status, JSON.stringify(res.data)).toBe(200);
+    expect(await seats()).toBe(before);
+  });
+
+  it("the steward row carries the person's user id", async () => {
+    const { getDb } = await import("../src/db/client.js");
+    const row = (await getDb().get(
+      "SELECT s.user_id, u.email FROM stewards s JOIN users u ON u.id = s.user_id WHERE s.nest_id = ? AND LOWER(s.user_email) = ? AND s.is_active = 1",
+      [nestId, "editor-1@co.com"],
+    )) as { user_id: string; email: string } | undefined;
+    expect(row?.email).toBe("editor-1@co.com");
+  });
+});
+
+describe("po-1888: the stewards.yaml parser reads the two-line form", () => {
+  /** The form STEWARDSHIP.md shows: role on the line under "- email:". */
+  function writeTwoLine(rows: Array<[string, string]>) {
+    const body = rows.map(([email, role]) => `  - email: ${email}\n    role: ${role}\n`).join("");
+    writeFileSync(join(env.dataDir, "nests", nestId, "stewards.yaml"), `version: 1\nnest:\n${body}`);
+  }
+
+  it("parses role on its own line, and the one-line form the same as before", async () => {
+    const { parseStewardsYaml } = await import("../src/governance/stewards-parser.js");
+    expect(parseStewardsYaml("nest:\n  - email: v@co.com\n    role: viewer\n").nest).toEqual([{ email: "v@co.com", role: "viewer" }]);
+    expect(parseStewardsYaml("nest:\n  - email: v@co.com, role: viewer\n").nest).toEqual([{ email: "v@co.com", role: "viewer" }]);
+    expect(parseStewardsYaml("tags:\n  gtm:\n    - email: e@co.com\n      role: editor\n").tags).toEqual({ gtm: [{ email: "e@co.com", role: "editor" }] });
+  });
+
+  it("a role: line belongs only to the entry right above it", async () => {
+    const { parseStewardsYaml } = await import("../src/governance/stewards-parser.js");
+    // An entry that already has a role keeps it; a second role: line is not read.
+    expect(parseStewardsYaml("nest:\n  - email: a@co.com, role: viewer\n    role: reviewer\n").nest).toEqual([{ email: "a@co.com", role: "viewer" }]);
+    // A role: line after a sub-target heading is not read into the entry before it.
+    expect(parseStewardsYaml("tags:\n  gtm:\n    - email: e@co.com\n  ops:\n    role: viewer\n").tags?.gtm).toEqual([{ email: "e@co.com" }]);
+  });
+
+  it("a two-line viewer syncs as a viewer and takes no seat on a full server", async () => {
+    const before = await seats();
+    writeTwoLine([[BASE, "reviewer"], ["two-line@co.com", "viewer"]]);
+    const res = await sync(false);
+    expect(res.status, JSON.stringify(res.data)).toBe(200);
+    expect(await stewards()).toContain("two-line@co.com:viewer");
+    expect(await seats()).toBe(before);
+  });
+
+  it("an unknown role is refused with an error that names the entry, and nothing changes", async () => {
+    const was = await stewards();
+    writeTwoLine([[BASE, "reviewer"], ["odd@co.com", "nonsense"]]);
+    const res = await sync(true);
+    expect(res.status).toBe(400);
+    expect(String(res.data.error)).toContain("odd@co.com");
+    expect(String(res.data.error)).toContain("nonsense");
+    expect(await stewards()).toEqual(was);
+  });
+});
+
+describe("po-1885: an MCP refusal at the seat limit carries its own code", () => {
+  const atLimit = (res: { structuredContent?: any; isError?: boolean; content: { text: string }[] }) => {
+    expect(res.isError, res.content[0].text).toBe(true);
+    expect(res.structuredContent, res.content[0].text).toMatchObject({ code: "PLAN_LIMIT", limit: "users", max: 10 });
+    expect(res.content[0].text).toMatch(SEATS_FULL);
+  };
+
+  it("context_grant write for an 11th person", async () => {
+    expect((await req("POST", `/nests/${nestId}/nodes`, { title: "Plan 1885", content: "# Plan" }, alice, true)).status).toBe(201);
+    atLimit(await mcp(alice.apiKey, "context_grant", { target_type: "document", target: "nodes/plan-1885", email: "p1@co.com", role: "write", confirm_billing: true }));
+  });
+
+  it("context_share_nest write for an 11th person", async () => {
+    atLimit(await mcp(alice.apiKey, "context_share_nest", { email: "p2@co.com", permission: "write", confirm_billing: true }));
+  });
+
+  it("context_assign_steward editor for an 11th person", async () => {
+    atLimit(await mcp(alice.apiKey, "context_assign_steward", { scope: "nest", email: "p3@co.com", role: "editor", confirm_billing: true }));
+  });
+
+  it("context_nest_teams sharing a team with a write member", async () => {
+    const team = await jsonRequest(app, "POST", "/teams", { name: "Writers 1885" }, alice.apiKey);
+    expect((await jsonRequest(app, "POST", `/teams/${team.data.team.id}/members`, { email: "p4@co.com", role: "editor" }, alice.apiKey)).status).toBe(201);
+    atLimit(await mcp(alice.apiKey, "context_nest_teams", { action: "share", team_id: team.data.team.id, confirm_billing: true }));
+  });
+
+  it("bad input keeps VALIDATION_FAILED", async () => {
+    const res = await mcp(alice.apiKey, "context_share_nest", { email: "p5@co.com", permission: "nonsense", confirm_billing: true });
+    expect(res.isError).toBe(true);
+    expect(res.structuredContent?.code).toBe("VALIDATION_FAILED");
   });
 });

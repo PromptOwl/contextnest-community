@@ -130,6 +130,16 @@ describe("document reads and channel nodes", () => {
     expect((await qc.fetchQuery(reads.nodes(NEST))).nodes).toHaveLength(3);
   });
 
+  it("po-1880: the document picker's listing leaves channel nodes out, a plain document under channels/ stays", async () => {
+    setChannelsOn(true);
+    (globalThis as any).fetch = vi.fn(async (url: string) => {
+      const body = String(url).endsWith(`/nests/${NEST}`) ? { nest: { id: NEST }, member: true } : { count: 4, nodes: [...channels, notes, plan] };
+      return { ok: true, status: 200, text: async () => JSON.stringify(body) } as any;
+    });
+    const docs = await qc.fetchQuery(reads.documentNodes(NEST));
+    expect(docs.nodes.map((n: { id: string }) => n.id)).toEqual(["nodes/channels/meeting-notes", "nodes/launch-plan"]);
+  });
+
   it("switching channels on drops listings cached while they were off", async () => {
     await qc.fetchQuery(reads.nodesMeta(NEST));
     expect(qc.getQueryState(reads.nodesMeta(NEST).queryKey)?.isInvalidated).toBe(false);

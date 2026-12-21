@@ -1,0 +1,286 @@
+{
+  "inputSchema context_agent_ledger": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "from": {
+        "description": "Range start (ISO 8601, inclusive). Default 7 days ago.",
+        "type": "string"
+      },
+      "to": {
+        "description": "Range end (ISO 8601, exclusive). Default now.",
+        "type": "string"
+      },
+      "agent": {
+        "description": "Only this agent node id.",
+        "type": "string"
+      },
+      "verdict": {
+        "description": "no_op | propose | act | escalate | error",
+        "type": "string",
+        "enum": [
+          "no_op",
+          "propose",
+          "act",
+          "escalate",
+          "error"
+        ]
+      },
+      "state": {
+        "description": "Rows with a proposal in this state: pending | approved | edited | rejected | expired | withdrawn",
+        "type": "string",
+        "enum": [
+          "pending",
+          "approved",
+          "edited",
+          "rejected",
+          "expired",
+          "withdrawn"
+        ]
+      },
+      "source": {
+        "description": "surfaces | metacognition | runner | external",
+        "type": "string",
+        "enum": [
+          "surfaces",
+          "metacognition",
+          "runner",
+          "external"
+        ]
+      },
+      "binding": {
+        "description": "Only this Surfaces binding (channel).",
+        "type": "string"
+      },
+      "q": {
+        "description": "Search proposal titles. Private-nest rows never match.",
+        "type": "string"
+      },
+      "cursor": {
+        "description": "next_cursor from the previous page.",
+        "type": "string"
+      },
+      "limit": {
+        "description": "Rows per page, 1-200 (default 50)."
+      },
+      "client": {
+        "description": "Caller metadata recorded with this call: `agent` (name of the calling agent), `session_id` (its session), plus any custom scalar keys. Writes that publish store it on the version-history entry; graph reads stamp it on their access traces. Not an identity claim and never used to authorize — describes the CALL, unlike `metadata`, which describes the document."
+      }
+    }
+  },
+  "inputSchema context_agent_run_start": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "inputs": {
+        "description": "Optional caller inputs recorded on the run."
+      },
+      "parent_run_id": {
+        "description": "Optional: spawn as a sub-agent run under a running parent (FEATURE_SUBAGENT_RUNS)."
+      },
+      "report_only": {
+        "description": "Default true over MCP: record the run, no bundle. false: also return the executable bundle."
+      },
+      "started_at": {
+        "description": "When the run actually started (ISO 8601). At most 24 h in the past, never in the future. Default now.",
+        "type": "string"
+      },
+      "external_ref": {
+        "description": "The caller's own id for this run (e.g. a session id). Shown, never trusted.",
+        "type": "string"
+      },
+      "agent": {
+        "type": "string",
+        "description": "Node id of the registered agent (type agent or skill)."
+      },
+      "idempotency_key": {
+        "description": "Optional idempotency key (1-128 chars, A-Za-z0-9._:-). Repeating a call with the same key returns the original result with idempotent_replay: true and writes nothing; the same key with a different body is a 409 idempotency_conflict.",
+        "type": "string"
+      },
+      "client": {
+        "description": "Caller metadata recorded with this call: `agent` (name of the calling agent), `session_id` (its session), plus any custom scalar keys. Writes that publish store it on the version-history entry; graph reads stamp it on their access traces. Not an identity claim and never used to authorize — describes the CALL, unlike `metadata`, which describes the document."
+      }
+    },
+    "required": [
+      "agent"
+    ]
+  },
+  "inputSchema context_agent_run_step": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "description": "read | write | branch | notify | external, or a typed action: decision | proposal | outcome."
+      },
+      "node_id": {
+        "description": "Node the step touched (optional).",
+        "type": "string"
+      },
+      "edge_id": {
+        "description": "Edge the step followed (optional).",
+        "type": "string"
+      },
+      "detail": {
+        "description": "Step payload. decision: {verdict: no_op|propose|act|escalate, reason_code, summary? (<=280), evidence? [{kind, ref}] (<=10), confidence?}. proposal: {review_id, node_id?}. outcome: {kind, ref?, status?: ok|failed|skipped}. Never message text."
+      },
+      "run_id": {
+        "type": "string",
+        "description": "Run id, from context_agent_run_start."
+      },
+      "idempotency_key": {
+        "description": "Optional idempotency key (1-128 chars, A-Za-z0-9._:-). Repeating a call with the same key returns the original result with idempotent_replay: true and writes nothing; the same key with a different body is a 409 idempotency_conflict.",
+        "type": "string"
+      },
+      "client": {
+        "description": "Caller metadata recorded with this call: `agent` (name of the calling agent), `session_id` (its session), plus any custom scalar keys. Writes that publish store it on the version-history entry; graph reads stamp it on their access traces. Not an identity claim and never used to authorize — describes the CALL, unlike `metadata`, which describes the document."
+      }
+    },
+    "required": [
+      "action",
+      "run_id"
+    ]
+  },
+  "inputSchema context_metacognition_schedule": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "agent": {
+        "type": "string",
+        "description": "Node id of the agent document, e.g. \"nodes/archivist\" (context_metacognition_list shows them)."
+      },
+      "every_minutes": {
+        "description": "Minutes between runs, 5 to 10080"
+      },
+      "enabled": {
+        "description": "false pauses the schedule; the agent can still be run now"
+      },
+      "client": {
+        "description": "Caller metadata recorded with this call: `agent` (name of the calling agent), `session_id` (its session), plus any custom scalar keys. Writes that publish store it on the version-history entry; graph reads stamp it on their access traces. Not an identity claim and never used to authorize — describes the CALL, unlike `metadata`, which describes the document."
+      }
+    },
+    "required": [
+      "agent"
+    ]
+  },
+  "inputSchema context_nest_stream": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "filter": {
+        "description": "\"needs\" (what waits on your decision), \"everything\" (default), \"documents\", \"apps\" (apps and tables), \"agents\", \"outside\" (edits made outside the app) or \"people\".",
+        "type": "string",
+        "enum": [
+          "needs",
+          "everything",
+          "documents",
+          "apps",
+          "agents",
+          "outside",
+          "people"
+        ]
+      },
+      "limit": {
+        "description": "Recent changes per page (default 30, at most 100).",
+        "type": "number"
+      },
+      "offset": {
+        "description": "Where the page of recent changes starts: the previous answer's activity_next_offset.",
+        "type": "number"
+      },
+      "pending_limit": {
+        "description": "Pending items per page (default 50, at most 100).",
+        "type": "number"
+      },
+      "pending_offset": {
+        "description": "Pending items to skip (pending_total says how many there are).",
+        "type": "number"
+      },
+      "client": {
+        "description": "Caller metadata recorded with this call: `agent` (name of the calling agent), `session_id` (its session), plus any custom scalar keys. Writes that publish store it on the version-history entry; graph reads stamp it on their access traces. Not an identity claim and never used to authorize — describes the CALL, unlike `metadata`, which describes the document."
+      }
+    }
+  },
+  "inputSchema context_opens_on": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "opens_on": {
+        "description": "Set the view this nest opens on: \"chat\", \"documents\" (the default) or \"stream\". Omit to read it. Only the nest owner or an admin can set it.",
+        "type": "string",
+        "enum": [
+          "chat",
+          "documents",
+          "stream"
+        ]
+      },
+      "client": {
+        "description": "Caller metadata recorded with this call: `agent` (name of the calling agent), `session_id` (its session), plus any custom scalar keys. Writes that publish store it on the version-history entry; graph reads stamp it on their access traces. Not an identity claim and never used to authorize — describes the CALL, unlike `metadata`, which describes the document."
+      }
+    }
+  },
+  "invalid arguments: array for a string": {
+    "status": 200,
+    "message": {
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "MCP error -32602: Input validation error: Invalid arguments for tool context_get: Invalid input: expected string, received array at title"
+          }
+        ],
+        "isError": true
+      },
+      "jsonrpc": "2.0",
+      "id": 7
+    }
+  },
+  "invalid arguments: enum outside its list": {
+    "status": 200,
+    "message": {
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "MCP error -32602: Input validation error: Invalid arguments for tool context_headless: Invalid option: expected one of \"status\"|\"enable\"|\"disable\"|\"create_key\"|\"revoke_key\" at action"
+          }
+        ],
+        "isError": true
+      },
+      "jsonrpc": "2.0",
+      "id": 7
+    }
+  },
+  "invalid arguments: missing required": {
+    "status": 200,
+    "message": {
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "MCP error -32602: Input validation error: Invalid arguments for tool context_search: Invalid input: expected string, received undefined at query"
+          }
+        ],
+        "isError": true
+      },
+      "jsonrpc": "2.0",
+      "id": 7
+    }
+  },
+  "invalid arguments: query as a number": {
+    "status": 200,
+    "message": {
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "MCP error -32602: Input validation error: Invalid arguments for tool context_search: Invalid input: expected string, received number at query"
+          }
+        ],
+        "isError": true
+      },
+      "jsonrpc": "2.0",
+      "id": 7
+    }
+  }
+}

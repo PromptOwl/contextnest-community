@@ -9,11 +9,10 @@
 import { parseDocument, type ContextNode, type VersionManager } from "@promptowl/contextnest-engine";
 import { agentPrincipalOf, parseAgentPrincipalEmail } from "../agents/principals.js";
 import { getDb } from "../db/client.js";
-import { approvedOnlyForSurfaceEdit } from "../surfaces/draft-visibility.js";
 import { workingCopyIsPublished } from "./readable-body.js";
 import { reconstructApproved } from "../governance/approved-body.js";
 import * as versions from "../governance/version-service.js";
-import { canReadNode, seesOwnDraft } from "../governance/access-guard.js";
+import { approvedOnlyFor, canReadNode, seesOwnDraft } from "../governance/access-guard.js";
 import { ownsWorkingDraft } from "../governance/org-contribution.js";
 import { isStewardshipEnabled } from "../nests/service.js";
 import { isPublicReader } from "../shared/access.js";
@@ -104,7 +103,7 @@ export async function liveDraftForCaller(ctx: BodyReadContext, node: ContextNode
   if ((await versions.getApprovedVersion(nestId, node.id)) != null) return null;
   if (!(await canReadNode(nestId, node.id, userId, userEmail))) return null;
   if ((await isHeadlessIdentity(userId)) || (await agentPrincipalOf(userId))) return null;
-  if (await approvedOnlyForSurfaceEdit(nestId, node.id, userId)) return null;
+  if (await approvedOnlyFor(nestId, node.id, userId)) return null;
   if ((await isPublicReader(nestId, userId)) && !(await seesOwnDraft(nestId, node.id, userId, userEmail))) {
     return null;
   }
@@ -189,7 +188,7 @@ async function resolveLlmBodyGated(
     // approved body only (security round 2, M1d).
     // So is an unapproved version a writer that always drafts left on top
     // (an org contributor's suggestion; rollup 6 red team F-1).
-    if ((await approvedOnlyForSurfaceEdit(ctx.nestId, node.id, ctx.userId)) || !(await workingCopyIsPublished(ctx.nestId, node.id))) {
+    if ((await approvedOnlyFor(ctx.nestId, node.id, ctx.userId)) || !(await workingCopyIsPublished(ctx.nestId, node.id))) {
       const approvedV = await versions.getApprovedVersion(ctx.nestId, node.id);
       if (approvedV == null) return null;
       try {

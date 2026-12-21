@@ -81,6 +81,10 @@ export interface TaskRules {
   /** Display name and colour per stage key in `stage_order`. A rename changes
    *  only the label: the key (the tag tasks carry) never changes. */
   stage_styles: Record<string, StageStyle>;
+  /** Body sections a task needs before it may leave a stage (PO-1464):
+   *  `{ "backlog": ["Examples"] }` refuses a move out of backlog until the
+   *  body has an `## Examples` heading. Keyed by bare stage value. */
+  leave_stage_sections: Record<string, string[]>;
 }
 
 export interface StageStyle {
@@ -103,6 +107,7 @@ export const NO_TASK_RULES: TaskRules = {
   priorities: [],
   stage_order: [],
   stage_styles: {},
+  leave_stage_sections: {},
 };
 
 const PREFIX_RE = /^[A-Z][A-Z0-9]{1,5}$/;
@@ -179,13 +184,14 @@ export function cleanTaskRules(raw: unknown, opts: { strict?: boolean } = {}): T
     "priorities",
     "stage_order",
     "stage_styles",
+    "leave_stage_sections",
   ];
   const unknown = Object.keys(r).filter((k) => !known.includes(k));
   if (strict && unknown.length > 0) {
     bad(`task_rules has unknown field(s): ${unknown.join(", ")} — allowed: ${known.join(", ")}`);
   }
 
-  const out: TaskRules = { ...NO_TASK_RULES, surfaces: [], stage_styles: {} };
+  const out: TaskRules = { ...NO_TASK_RULES, surfaces: [], stage_styles: {}, leave_stage_sections: {} };
 
   if (r.exclusive_namespaces !== undefined) {
     if (!Array.isArray(r.exclusive_namespaces)) {
@@ -302,6 +308,27 @@ export function cleanTaskRules(raw: unknown, opts: { strict?: boolean } = {}): T
     }
   }
 
+  if (r.leave_stage_sections !== undefined && r.leave_stage_sections !== null) {
+    if (typeof r.leave_stage_sections !== "object" || Array.isArray(r.leave_stage_sections)) {
+      if (strict) bad("task_rules.leave_stage_sections must be an object of stage → list of section names");
+    } else {
+      for (const [key, list] of Object.entries(r.leave_stage_sections as Record<string, unknown>).slice(0, MAX_STAGES)) {
+        const stage = bareTag(key).replace(/^[a-z0-9_-]+:/, "");
+        const names = Array.isArray(list) ? [...new Set(list.map((x) => String(x).trim().replace(/^#+\s*/, "")))] : null;
+        const problem = !/^[a-z0-9][a-z0-9_-]{0,40}$/.test(stage)
+          ? `"${key}" is not a valid stage name (letters, digits, - or _)`
+          : !names || names.length > 10 || names.some((n) => !n || n.length > 60)
+            ? `task_rules.leave_stage_sections.${key} must be a list of 1–10 section names, each 1–60 characters`
+            : null;
+        if (problem) {
+          if (strict) bad(problem);
+          continue;
+        }
+        if (names!.length) out.leave_stage_sections[stage] = names!;
+      }
+    }
+  }
+
   if (r.priorities !== undefined) {
     if (!Array.isArray(r.priorities)) {
       if (strict) bad("task_rules.priorities must be a list of {key, label}");
@@ -408,6 +435,42 @@ export const newNestTaskRules = (nestName: string): TaskRules => ({
   stage_order: [...NEW_NEST_STAGE_ORDER],
 });
 
+// Common stage names, in workflow order: early ones lead the flow, closing ones end it.
+const EARLY_STAGES = ["icebox", "backlog", "todo", "to-do", "prioritized", "ready", "in-progress", "in-process", "doing", "in-review", "review"];
+const CLOSING_STAGES = ["done", "closed", "cancelled", "canceled", "archived"];
+
+/**
+ * A stage flow for rules that have none, built from the stage values a nest's
+ * tasks already use (`backlog`, not `stage:backlog`). Every other rule is kept.
+ * Null when the rules already have a flow, or no stage is in use and
+ * `orDefault` is off (with it, the new-nest five are used).
+ */
+export function withStageFlowFrom(
+  rules: TaskRules,
+  usedStages: readonly string[],
+  opts: { orDefault?: boolean } = {},
+): TaskRules | null {
+  if (rules.default_stage_tag || rules.stage_order.length > 0) return null;
+  let names = [...new Set(usedStages.map(bareTag).filter((s) => /^[a-z0-9][a-z0-9_-]{0,40}$/.test(s)))];
+  if (names.length === 0) {
+    if (!opts.orDefault) return null;
+    names = [...NEW_NEST_STAGE_ORDER];
+  }
+  const ranked = (list: string[]) => list.filter((s) => names.includes(s));
+  const middle = names.filter((s) => !EARLY_STAGES.includes(s) && !CLOSING_STAGES.includes(s)).sort();
+  const open = [...ranked(EARLY_STAGES), ...middle];
+  // Only closing stages in use: new tasks still need an open one to start in.
+  if (open.length === 0) open.push("backlog");
+  const order = [...open, ...ranked(CLOSING_STAGES)].slice(0, MAX_STAGES);
+  const first = ["icebox", "backlog"].find((s) => order.includes(s)) ?? open[0]!;
+  return {
+    ...rules,
+    exclusive_namespaces: [...new Set([...rules.exclusive_namespaces, "stage"])],
+    default_stage_tag: `stage:${first}`,
+    stage_order: order,
+  };
+}
+
 /** Stored form. */
 export const serializeTaskRules = (rules: TaskRules): string => JSON.stringify(rules);
 
@@ -444,6 +507,32 @@ export function applyExclusiveNamespaces(
     tags = tags.filter((t) => tagNamespace(t) !== ns || t === winner);
   }
   return { tags, ambiguous, dropped };
+}
+
+/**
+ * Why a task may not leave its stage (PO-1464), or null. A tag edit that drops
+ * `<stage namespace>:<stage>` needs every section that `leave_stage_sections`
+ * lists for that stage as a heading in the body (any level, any case).
+ */
+export function leaveStageRefusal(prior: readonly string[], next: readonly string[], body: string, rules: TaskRules): string | null {
+  const ns = tagNamespace(rules.default_stage_tag) ?? rules.exclusive_namespaces[0] ?? "stage";
+  const had = new Set(prior.map(bareTag));
+  const has = new Set(next.map(bareTag));
+  const headings = new Set(
+    // \r too: a pasted or imported body may have Windows line ends. A heading
+    // inside a code fence still counts; the rule is a nudge, not a parser.
+    [...body.matchAll(/^#{1,6}[ \t]+(.+?)[ \t#]*\r?$/gm)].map((m) => m[1].trim().toLowerCase()),
+  );
+  for (const [stage, sections] of Object.entries(rules.leave_stage_sections ?? {})) {
+    const tag = `${ns}:${stage}`;
+    if (!had.has(tag) || has.has(tag)) continue;
+    const missing = sections.filter((s) => !headings.has(s.toLowerCase()));
+    if (missing.length) {
+      const list = missing.length === 1 ? missing[0] : `${missing.slice(0, -1).join(", ")} and ${missing[missing.length - 1]}`;
+      return `Add the ${list} section${missing.length === 1 ? "" : "s"} before this task leaves ${stage}.`;
+    }
+  }
+  return null;
 }
 
 /** The ticket tag a node carries (`ticket:cm-123`), if any. */

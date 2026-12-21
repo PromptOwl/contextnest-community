@@ -20,9 +20,12 @@
  * The response names every node with its outcome, which is what makes a
  * non-transactional batch defensible (same contract as bulk publish).
  */
-import { DocumentNotFoundError } from "@promptowl/contextnest-engine";
+import { setTimeout as sleep } from "node:timers/promises";
+import { DocumentNotFoundError, withVaultLock } from "@promptowl/contextnest-engine";
 import { engineCache, sealedFor } from "./engine.js";
 import { withSealsHeld } from "./seal-queue.js";
+import { mapLimit } from "../shared/map-limit.js";
+import { nodeWriteKey, withNodeWriteLocks } from "../shared/node-write-lock.js";
 import { updateNode } from "./service.js";
 import * as versions from "../governance/version-service.js";
 import { isDueDate, taskFieldsOf } from "./task-fields.js";
@@ -52,6 +55,13 @@ import {
 /** Most nodes one call may touch. Each is a full governed write (lock, engine
  *  write, version row), so this bounds a request to seconds, not minutes. */
 export const BULK_UPDATE_MAX = 100;
+/** Rows written at once. Each is ~15 storage round trips; on Cloud Storage
+ *  one at a time, 100 rows took 270 s (po-697). */
+const BULK_CONCURRENCY = 8;
+/** Rows written under one hold of the locks, and the pause between holds.
+ *  Lock waiters poll every 40-80 ms, so the pause lets other writers in. */
+const BULK_LOCK_GROUP = 25;
+const BULK_LOCK_GAP_MS = 250;
 /** Most raw selector matches one call will permission-check. */
 const BULK_SELECTOR_SCAN_MAX = 2000;
 const MAX_TAGS = 50;
@@ -282,7 +292,9 @@ async function resolveTargets(
     }
     ids = input.ids as string[];
   }
-  ids = [...new Set(ids)];
+  // One row per document: "nodes/a" and "nodes%2Fa" are the same one, and two
+  // rows would write its history at the same time.
+  ids = [...new Map(ids.map((raw) => [keyOf(raw), raw])).values()];
   if (ids.length === 0) throw new ValidationError("No nodes to update");
   if (ids.length > BULK_UPDATE_MAX) {
     throw new ValidationError(
@@ -305,6 +317,15 @@ export const reasonOf = (err: unknown): { code: BulkReasonCode; reason: string; 
   console.error("bulk update row failed", err);
   return { code: "error", reason: "Couldn't save this one — try it again on its own.", outcome: "failed" };
 };
+
+/** The document a raw id names; an invalid id stands for itself. */
+function keyOf(rawId: string): string {
+  try {
+    return assertSafeNodeId(rawId);
+  } catch {
+    return rawId;
+  }
+}
 
 export async function bulkUpdateNodes(
   nestId: string,
@@ -343,21 +364,16 @@ export async function bulkUpdateNodes(
   const remove = new Set([...(patch.remove_tags ?? []), ...(col?.drop ?? [])]);
 
   const { storage } = await engineCache.get(nestId);
-  // One seal for the whole batch, not one per row (seal-queue.ts).
-  const results = await withSealsHeld(nestId, async () => {
-    const results: BulkRowResult[] = [];
-    for (const rawId of ids) {
-      let id = rawId;
-      try {
-        id = assertSafeNodeId(rawId);
-      } catch (err) {
-        results.push({ id: rawId, ...reasonOf(err) });
-        continue;
-      }
+  // One row. It never throws: whatever goes wrong is that row's outcome, so the
+  // locks are never released under rows still being written.
+  const writeRow = async (rawId: string): Promise<BulkRowResult> => {
+    let id = rawId;
+    let title: string | undefined;
+    try {
+      id = assertSafeNodeId(rawId);
       // Unreadable reads exactly like missing — a bulk call is not an oracle.
       if (!(await canReadNode(nestId, id, caller.userId, caller.userEmail))) {
-        results.push({ id, outcome: "skipped", code: "not_found", reason: "Node not found" });
-        continue;
+        return { id, outcome: "skipped", code: "not_found", reason: "Node not found" };
       }
       // The head we computed the change from. The write refuses (inside the
       // node lock) if anyone saved in between, instead of overwriting their
@@ -374,18 +390,14 @@ export async function bulkUpdateNodes(
           err instanceof DocumentNotFoundError ||
           err instanceof NotFoundError ||
           (err as NodeJS.ErrnoException | null)?.code === "ENOENT";
-        results.push(
-          missing
-            ? { id, outcome: "skipped", code: "not_found", reason: "Node not found" }
-            : { id, ...reasonOf(err) },
-        );
-        continue;
+        return missing
+          ? { id, outcome: "skipped", code: "not_found", reason: "Node not found" }
+          : { id, ...reasonOf(err) };
       }
-      const title = String(node.frontmatter.title ?? id);
+      title = String(node.frontmatter.title ?? id);
       const edit = await canUserEdit(nestId, id, caller.userEmail);
       if (!edit.allowed) {
-        results.push({ id, title, outcome: "skipped", code: "forbidden", reason: `You can't edit this: ${edit.reason}` });
-        continue;
+        return { id, title, outcome: "skipped", code: "forbidden", reason: `You can't edit this: ${edit.reason}` };
       }
 
       // Only what actually changes goes into the write. Tags this patch doesn't
@@ -419,37 +431,55 @@ export async function bulkUpdateNodes(
         if (JSON.stringify(storedFields[k] ?? null) !== JSON.stringify(v ?? null)) changedCustom[k] = v;
       }
       if (!tagsChanged && Object.keys(changedFields).length === 0 && Object.keys(changedCustom).length === 0) {
-        results.push({ id, title, outcome: "unchanged", status: String(node.frontmatter.status ?? "") });
-        continue;
+        return { id, title, outcome: "unchanged", status: String(node.frontmatter.status ?? "") };
       }
+      const { node: saved, version } = await updateNode(
+        nestId,
+        id,
+        {
+          ...(tagsChanged ? { tags: next } : {}),
+          ...changedFields,
+          ...(Object.keys(changedCustom).length > 0 ? { fields: changedCustom } : {}),
+          changeNote: patch.change_note || "Bulk edit",
+          client: opts.client,
+        },
+        caller.userEmail,
+        { publishOnly: !opts.allowDraft, expectHead: head, locksHeld: true },
+      );
+      return {
+        id,
+        title,
+        outcome: "updated",
+        version,
+        status: String(saved.frontmatter.status ?? ""),
+        completed_at: taskFieldsOf(saved.frontmatter.metadata).completed_at ?? null,
+      };
+    } catch (err) {
+      return { id, ...(title === undefined ? {} : { title }), ...reasonOf(err) };
+    }
+  };
+
+  // One seal for the whole batch (seal-queue.ts), and one hold of the locks per
+  // group of rows. Node locks first, then the vault lock: the order every other
+  // write takes them in, so an edit to one of these nodes can't deadlock with us.
+  const results = await withSealsHeld(nestId, async () => {
+    const done: BulkRowResult[] = [];
+    for (let i = 0; i < ids.length; i += BULK_LOCK_GROUP) {
+      if (i > 0) await sleep(BULK_LOCK_GAP_MS);
+      const group = ids.slice(i, i + BULK_LOCK_GROUP);
       try {
-        const { node: saved, version } = await updateNode(
-          nestId,
-          id,
-          {
-            ...(tagsChanged ? { tags: next } : {}),
-            ...changedFields,
-            ...(Object.keys(changedCustom).length > 0 ? { fields: changedCustom } : {}),
-            changeNote: patch.change_note || "Bulk edit",
-            client: opts.client,
-          },
-          caller.userEmail,
-          { publishOnly: !opts.allowDraft, expectHead: head },
-        );
-        results.push({
-          id,
-          title,
-          outcome: "updated",
-          version,
-          status: String(saved.frontmatter.status ?? ""),
-          completed_at: taskFieldsOf(saved.frontmatter.metadata).completed_at ?? null,
-        });
+        done.push(...(await withNodeWriteLocks(
+          group.map((rawId) => nodeWriteKey(nestId, keyOf(rawId))),
+          () => withVaultLock(storage.root, () => mapLimit(group, BULK_CONCURRENCY, writeRow)),
+        )));
       } catch (err) {
-        results.push({ id, title, ...reasonOf(err) });
+        // The vault lock wasn't free in time: nothing in this group was
+        // written, and the groups already saved are still reported.
+        const why = { ...reasonOf(err), reason: "The nest was busy with another write, so this one wasn't saved. Try it again." };
+        done.push(...group.map((rawId) => ({ id: keyOf(rawId), ...why })));
       }
     }
-
-    return results;
+    return done;
   });
   const count = (o: BulkOutcome) => results.filter((r) => r.outcome === o).length;
   // Nothing editable at all is a refusal, not a report of N skips — it's what

@@ -182,3 +182,50 @@ describe("PO-1637: the billing confirm reveals nothing about another organizatio
     }
   });
 });
+
+describe("PO-1816: a user id named in a grant reveals nothing", () => {
+  let owen: U;
+  let teamId: string;
+  const RANDOM = "3f2b8c1e-0000-4000-8000-000000000000";
+  const same = (a: string, b: string, idA: string, idB: string) =>
+    expect(a.split(idA).join("<id>")).toBe(b.split(idB).join("<id>"));
+
+  beforeAll(async () => {
+    await resetAuthRateLimit();
+    owen = await registerUser(app, "owen@acme.test");
+    const t = await req("POST", "/teams", { name: "Globex team" }, carol, true);
+    teamId = JSON.parse(t.text).id ?? JSON.parse(t.text).team?.id;
+    expect((await req("POST", `/nests/${globexNest}/teams`, { team_id: teamId }, carol, true)).status).toBeLessThan(300);
+  });
+
+  it("EX-1: POST collaborators by user_id: a real id and a random id get the same 409, with no address", async () => {
+    const real = await req("POST", `/nests/${globexNest}/collaborators`, { user_id: owen.userId, permission: "write" }, carol);
+    const fake = await req("POST", `/nests/${globexNest}/collaborators`, { user_id: RANDOM, permission: "write" }, carol);
+    expect(real.status).toBe(409);
+    expect(real.text).not.toContain(owen.email);
+    same(real.text, fake.text, owen.userId, RANDOM);
+  });
+
+  it("EX-2: POST team members by user_id: a real id and a random id get the same 409, with no address", async () => {
+    const real = await req("POST", `/teams/${teamId}/members`, { user_id: owen.userId, role: "editor" }, carol);
+    const fake = await req("POST", `/teams/${teamId}/members`, { user_id: RANDOM, role: "editor" }, carol);
+    expect(real.status).toBe(409);
+    expect(real.text).not.toContain(owen.email);
+    same(real.text, fake.text, owen.userId, RANDOM);
+  });
+
+  it("EX-3: PATCH a team member who is not on the team answers 404 before the confirm, the same for both", async () => {
+    const real = await req("PATCH", `/teams/${teamId}/members/${owen.userId}`, { role: "admin" }, carol);
+    const fake = await req("PATCH", `/teams/${teamId}/members/${RANDOM}`, { role: "admin" }, carol);
+    expect(real.status).toBe(404);
+    same(real.text, fake.text, owen.userId, RANDOM);
+  });
+
+  it("EX-4: raising a member on the team still asks, names them from the roster, and saves once confirmed", async () => {
+    expect((await req("POST", `/teams/${teamId}/members`, { email: bob.email, role: "viewer" }, carol)).status).toBeLessThan(300);
+    const up = await req("PATCH", `/teams/${teamId}/members/${bob.userId}`, { role: "editor" }, carol);
+    expect(up.status).toBe(409);
+    expect(JSON.parse(up.text).changes).toEqual([{ email: bob.email, from: "viewer", to: "user" }]);
+    expect((await req("PATCH", `/teams/${teamId}/members/${bob.userId}`, { role: "editor" }, carol, true)).status).toBe(200);
+  });
+});
