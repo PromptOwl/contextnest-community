@@ -36,7 +36,7 @@ import { createGrant } from "../governance/grants-service.js";
 import { normalizeTag } from "../governance/tag-index-service.js";
 import { hasTag, isChannelId, readChannelDoc, tagsOf } from "../channels/channel-node.js";
 import { knownAgents, normHandle } from "../channels/message-meta.js";
-import { listNestPeople, type NestPerson } from "../nests/people-service.js";
+import { addedToNest, listNestPeople, type NestPerson } from "../nests/people-service.js";
 import { resolveMention } from "../shared/mentions.js";
 import { ValidationError } from "../shared/errors.js";
 import { config } from "../config.js";
@@ -100,6 +100,17 @@ export async function isPrivateContainer(nestId: string, nodeId: string): Promis
 }
 
 export const isPrivateChannel = isPrivateContainer;
+
+/** Which of these containers are private, keyed as given: `nest\u0000node`.
+ *  For lists that name a channel per row (search hits, saved messages). */
+export async function privateFlags(keys: Iterable<string>): Promise<Map<string, boolean>> {
+  const out = new Map<string, boolean>();
+  for (const k of new Set(keys)) {
+    const [nestId, nodeId] = k.split("\u0000");
+    out.set(k, await isPrivateContainer(nestId, nodeId).catch(() => false));
+  }
+  return out;
+}
 
 /** Every private channel and conversation node of the nest, from the index. */
 export async function privateContainerIds(nestId: string): Promise<Set<string>> {
@@ -212,9 +223,9 @@ export async function assertRoom(nestId: string, container: string): Promise<voi
 
 /** Add a person as a member: a read grant on the node (grants-service; it
  *  emails nobody who is already on the nest). False when already a member. */
-export async function addPersonMember(nestId: string, container: string, person: { email: string; userId: string }, addedBy: string): Promise<boolean> {
+export async function addPersonMember(nestId: string, container: string, person: { email: string; userId: string }, addedBy: string, opts: { notify?: boolean } = {}): Promise<boolean> {
   if (await isContainerMember(nestId, container, person.userId)) return false;
-  await createGrant({ nestId, targetType: "document", target: container, userId: person.userId, role: "read", grantedBy: addedBy.toLowerCase() });
+  await createGrant({ nestId, targetType: "document", target: container, userId: person.userId, role: "read", grantedBy: addedBy.toLowerCase(), chatMembership: true, notify: opts.notify });
   return true;
 }
 
@@ -318,7 +329,7 @@ export interface ResolvedMembers {
 
 /** A person added to the nest (never a share grantee or a directory match). */
 function onTheNest(p: NestPerson | undefined): p is NestPerson & { userId: string } {
-  return !!p && !!p.userId && p.source !== "grant" && p.source !== "directory";
+  return !!p && !!p.userId && addedToNest(p);
 }
 
 /**
@@ -326,7 +337,7 @@ function onTheNest(p: NestPerson | undefined): p is NestPerson & { userId: strin
  * and known agent handles. Refuses (400) a spec that matches neither — without
  * echoing who it might have been — and a set that is not a list.
  */
-export async function resolveMemberSpecs(nestId: string, raw: unknown): Promise<ResolvedMembers> {
+export async function resolveMemberSpecs(nestId: string, raw: unknown, viewer?: { userId: string; email: string }): Promise<ResolvedMembers> {
   if (!Array.isArray(raw)) throw new ValidationError("members must be a list of people (name or email) and agents (@handle).");
   if (raw.length > MAX_CONVERSATION_MEMBERS) throw new ValidationError(`A conversation has at most ${MAX_CONVERSATION_MEMBERS} members.`);
   const roster = await listNestPeople(nestId);
@@ -342,7 +353,7 @@ export async function resolveMemberSpecs(nestId: string, raw: unknown): Promise<
       people.set(person.email.toLowerCase(), { email: person.email.toLowerCase(), userId: person.userId, name: person.name });
       continue;
     }
-    agents ??= new Map((await knownAgents(nestId)).map((a) => [a.handle, true]));
+    agents ??= new Map((await knownAgents(nestId, undefined, viewer)).map((a) => [a.handle, true]));
     const h = normHandle(bare);
     if (agents.has(h)) {
       handles.add(h);

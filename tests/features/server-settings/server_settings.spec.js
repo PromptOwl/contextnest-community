@@ -1,9 +1,9 @@
 /**
- * Server Settings Test Suite — CN-SET-001 … CN-SET-014
+ * Server Settings Test Suite — CN-SET-001 … CN-SET-017
  *
  * Page under test: ui/src/pages/app/settings/page.tsx (route `/settings`,
  * rail → Admin → Server settings): the global draft with its unsaved-changes
- * bar and tab dots, and the Basic, Features, Single sign-on, Hootie,
+ * bar and tab dots, and the Basic, Features, Single sign-on, Surfaces, Hootie,
  * Notifications and Community sites tabs.
  *
  * Conventions
@@ -28,6 +28,8 @@ import {
   stubTestNotification,
   stubCommunitySites,
   communitySite,
+  stubSlackLinks,
+  slackLink,
 } from '../../src/lib/server_settings_stubs.js';
 
 const primaryRole = samples.primary_user ?? null;
@@ -48,7 +50,7 @@ function onlySave(patches) {
   return patches[0];
 }
 
-test.describe('Server settings', () => {
+test.describe('Server settings', { tag: ['@regression', '@area-first-run-and-self-host', '@journey-server-admin'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   test('CN-SET-003: saving succeeds with a toast and field errors jump to the offending tab', async ({
@@ -585,6 +587,85 @@ test.describe('Server settings', () => {
     await ss.openTab('Basic');
     await expect(mb).toHaveValue('25');
     await expect(runs).toHaveValue('90');
+  });
+
+  test('CN-SET-015 EX-6 Settings → License shows one Seats row with editors counted and no Editors row', { tag: ['@po-1807'] }, async ({ primary_user }) => {
+    // Given: a licensed server, read as its admin (read-only: nothing is saved).
+    await asAdmin(primary_user);
+    const { serverSettingsPage: ss } = primary_user;
+    const lic = await primary_user.teammatesApi.expectOk('GET', '/admin/license');
+
+    // When: the admin opens Settings → License.
+    await ss.goto();
+    await ss.openTab('License');
+
+    // Then: one Seats row (the count the server reports) and no Editors or Users row.
+    await expect(ss.licenseTerm('Seats')).toHaveCount(1);
+    await expect(ss.licenseValue('Seats')).toContainText(String(lic.seats.used));
+    await expect(ss.licenseTerm('Editors')).toHaveCount(0);
+    await expect(ss.licenseTerm('Users')).toHaveCount(0);
+    // The help says who takes a seat and who is free.
+    const help = await ss.openLicenseHelp('Seats');
+    for (const word of [/owners/i, /admins/i, /reviewers/i, /editors/i, /viewers/i, /agents/i, /free/i]) {
+      await expect(help).toContainText(word);
+    }
+    // The server reports seats only: editors are not counted apart.
+    expect(lic).not.toHaveProperty('subscribers');
+  });
+
+  test('CN-SET-016 EX-31 EX-32 Cancel sends nothing; confirming Revoke shows the link as revoked', { tag: ['@po-1762'] }, async ({ primary_user }) => {
+    // Given: one active link. The list and the revoke are stubbed: a real one would disconnect a person.
+    await asAdmin(primary_user);
+    const { page, serverSettingsPage: ss } = primary_user;
+    await stubServerSettings(page, { overrides: { surfaces_enabled: true } });
+    const { revoked } = await stubSlackLinks(page, {
+      links: [slackLink('vic', { community_name: 'Vic Stone', slack_name: 'vic' })],
+    });
+    await ss.goto();
+    await ss.openTab('Surfaces');
+    await expect(ss.slackLinksCard).toBeVisible();
+    await expect(ss.slackLinkRow('vic')).toContainText('Vic Stone');
+    await expect(ss.slackLinkRow('vic')).toContainText('@vic');
+    await expect(ss.slackLinkRow('vic')).toContainText('Acme');
+    await expect(ss.slackLinkStatus('vic')).toHaveText('Active');
+
+    // EX-32: Revoke, then Cancel: nothing changes.
+    await ss.slackLinkRevoke('vic').click();
+    await expect(ss.slackLinkRevokeDialog).toBeVisible();
+    await ss.slackLinkRevokeCancel.click();
+    await expect(ss.slackLinkRevokeDialog).toHaveCount(0);
+    await expect(ss.slackLinkStatus('vic')).toHaveText('Active');
+    expect(revoked, 'Cancel sends no revoke').toEqual([]);
+
+    // EX-31: Revoke, then confirm: the link shows as revoked and can't be revoked again.
+    await ss.slackLinkRevoke('vic').click();
+    await ss.slackLinkRevokeConfirm.click();
+    await expect(ss.slackLinkStatus('vic')).toHaveText('Revoked');
+    await expect(ss.slackLinkRevoke('vic')).toHaveCount(0);
+    await expect(ss.slackLinkRevokeDialog).toHaveCount(0);
+    expect(revoked).toEqual(['vic']);
+  });
+
+  test('CN-SET-017 EX-34 a failed list shows an error and the other Surfaces fields still work', { tag: ['@po-1762'] }, async ({ primary_user }) => {
+    // Given: the links list fails to load.
+    await asAdmin(primary_user);
+    const { page, serverSettingsPage: ss } = primary_user;
+    const { patches } = await stubServerSettings(page, { overrides: { surfaces_enabled: true, surfaces_quiet_minutes: 20 } });
+    await stubSlackLinks(page, { failList: true });
+
+    // When: the admin opens the tab.
+    await ss.goto();
+    await ss.openTab('Surfaces');
+
+    // Then: the card says so (after any retry), and another field still edits and saves.
+    await expect(ss.slackLinksError).toHaveText("Couldn't load Slack links. Reload to try again.", { timeout: 20_000 });
+    await expect(ss.quietMinutes).toHaveValue('20');
+    await ss.quietMinutes.fill('25');
+    await ss.saveButton.click();
+    await expect(ss.toast('Settings saved')).toBeVisible();
+    const saved = onlySave(patches);
+    expect(Object.keys(saved)).toEqual(['surfaces_quiet_minutes']);
+    expect(Number(saved.surfaces_quiet_minutes)).toBe(25);
   });
 
   test('CN-SET-014: the workflow plane switch gates the sub-agent runs switch', async ({ primary_user }) => {

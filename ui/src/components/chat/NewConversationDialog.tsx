@@ -5,14 +5,14 @@
  * opens the one that exists.
  */
 import { useState } from "react";
-import { AlertCircle, Loader2, X } from "lucide-react";
+import { AlertCircle, Loader2 } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { AgentHandle } from "../../lib/api";
 import { memberSpec } from "../../lib/chat-harness";
 import type { MentionMember } from "../MarkdownEditor/picker-match";
-import { PeoplePicker, pickKey, pickLabel, type Candidate } from "./Presence";
+import { PeoplePicker, PickedChips, pickKey, type Candidate } from "./Presence";
 
 export function NewConversationDialog({
   open,
@@ -67,18 +67,7 @@ export function NewConversationDialog({
           <DialogTitle>New message</DialogTitle>
           <DialogDescription>Pick one person or agent for a direct message, or several for a group. Only the people in it can read it.</DialogDescription>
         </DialogHeader>
-        {picked.length > 0 && (
-          <ul className="flex flex-wrap gap-1.5" aria-label="To">
-            {picked.map((c) => (
-              <li key={pickKey(c)} className="flex h-7 items-center gap-1 rounded-md border bg-muted/40 pl-2 pr-1 text-sm">
-                <span className="max-w-[12rem] truncate">{pickLabel(c)}</span>
-                <button type="button" onClick={() => toggle(c)} aria-label={`Remove ${pickLabel(c)}`} className="flex h-5 w-5 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground">
-                  <X className="h-3 w-3" aria-hidden />
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
+        <PickedChips picked={picked} onToggle={toggle} label="To" />
         <PeoplePicker people={people} agents={agents} me={me} picked={picked} onToggle={toggle} autoFocus testId="new-conversation-picker" />
         {error && (
           <Alert variant="destructive">

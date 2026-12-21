@@ -56,12 +56,23 @@ One folder per page under `ui/src/pages/app/<slug>/`: `meta.ts` (path, label, ic
 
 Scope resolution: document → tag → nest → owner
 
+## Development workflow
+
+Every code change follows the `dev-workflow` skill (`.claude/skills/dev-workflow/SKILL.md`): ticket and examples → design by the `architect` agent → failing regression tests from the examples by the `regression-test-writer` agent → implementation → local regression run → `qa-adversary` → PR. The agents work in separate contexts; do not hand one another's conclusions to the next.
+
+A project hook in `.claude/settings.json` (UserPromptSubmit) adds this rule to Claude's context on every request, so a session is told to load the skill before a code change even when nobody types `/dev-workflow`. The hook runs `node -e` with no shell-specific syntax. `.claude/settings.local.json` stays personal and ignored.
+
+- E2E tests carry regression tags (`@area-*`, `@journey-*`, `@smoke`, `@po-<n>`) from `tests/regression/registry.json`. Never hand-edit them: run `npm run regression:tag` after adding a suite, spec or test. `npm run regression:check` (and `npm test`) fails when they are stale or a test title has no id.
+- `npm run regression:local` runs the static gates, the unit tests and the e2e suites for the areas your change touches, against a fresh build on a throwaway server. `npm run regression:plan` shows what it would run; `--tier full` runs everything. Details: `tests/regression/README.md`.
+
 ## Pull requests
 
 Every PR — human- or AI-authored — must have both of these, or the Claude review marks it 🔴 blocking (full rules in `REVIEW.md`):
 
 1. **Ticket** referenced. The standard is a `Task: <Engineering Ops nest URL>` first line in the body, one per ticket. ClickUp references (`CU-<id>`, `[CU-<id>]`, `#<id>`, or an `app.clickup.com/t/<id>` link) are still accepted during the transition. If you don't know the ticket, ask — don't open the PR without it.
 2. **Steps to test** section in the body: numbered steps a tester can follow from the user's perspective — where to go or what to run, what to do, what they should see. "Unit tests pass" is not test steps. Use `N/A — no user-facing change` plus a reason only for docs/CI/chore PRs.
+
+The `PR checklist` check tests both on every edit of the PR body. The Claude review runs on pushes to PRs that are ready for review, not on drafts or body edits. A docs-only PR skips the typecheck, unit and e2e jobs; their checks report as passed.
 
 ## Configuration
 

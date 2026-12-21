@@ -24,7 +24,7 @@ import { ORG_ID } from "../flags.js";
 import { getInstall, homeTenant, installRef, type InstallRow } from "./install-store.js";
 import { safeMembers } from "./members.js";
 import { effectiveReaders } from "./readers.js";
-import { evaluateAutoMatch, getProfile, resolveIdentity } from "./identity-service.js";
+import { evaluateAutoMatch, getProfile, profilesWarming, resolveIdentity } from "./identity-service.js";
 import { runPauseHooks, runSurfaceOkLostHooks, type PauseReason } from "./pause-hooks.js";
 import { recordNotice } from "./notices.js";
 import { logCaught } from "../log.js";
@@ -102,6 +102,7 @@ export const BOOT_CAS_ATTEMPTS = 5;
 
 /** Uniform "not found" for conversations the caller may not inspect (M5). */
 const CONVERSATION_NOT_FOUND = "Conversation not found.";
+const PROFILES_WARMING = "Nest is reading this workspace's member profiles. Try again in a few minutes.";
 const SLACK_BUSY = "Nest is making too many Slack calls for this workspace right now. Try again in a minute.";
 
 const nowIso = () => new Date().toISOString();
@@ -201,6 +202,13 @@ async function evaluate(input: {
     readers,
   };
 }
+
+/**
+ * Cold start story 6 (PO-1554, EX-6): a Slack Connect channel is refused by
+ * default, and the refusal names the real reason.
+ */
+const SHARED_REFUSED =
+  "This channel is shared with another organization (Slack Connect). Nest does not save notes from shared channels unless a nest admin turns on external capture for this channel, and even then its cards never show nest text there.";
 
 /** Settings that can never apply to this conversation → 422. */
 function assertApplicable(conv: ConversationInfo | null, explicitPublicBind: boolean): void {
@@ -330,10 +338,13 @@ export interface BindInput {
  * including a conversation whose members can't be read — is a uniform 404,
  * so the guard can't be used to probe conversations.
  */
-async function assertMayInspect(actorUserId: string, ev: Evaluation): Promise<void> {
+async function assertMayInspect(actorUserId: string, ev: Evaluation, installId: string): Promise<void> {
   if (await isOrgAdmin(actorUserId)) return;
   // po-1599: Nest's own per-workspace Slack budget is full. That says nothing about the conversation.
   if (!ev.members.known && ev.members.reason === "ratelimited") throw new ConflictError(SLACK_BUSY);
+  // po-1810: while the workspace's profile read runs, every bind waits, whatever the conversation,
+  // so the answer reveals nothing about one (M5).
+  if (profilesWarming(installId)) throw new ConflictError(PROFILES_WARMING);
   if (!ev.members.known || !ev.conversation) throw new NotFoundError(CONVERSATION_NOT_FOUND);
   if (!ev.conversation.is_private && ev.conversation.kind !== "dm") return;
   if (ev.mapped.some((m) => !m.is_bot && m.community_user_id === actorUserId)) return;
@@ -369,7 +380,7 @@ export async function previewBinding(input: BindInput) {
     bindingId: "new",
     fallbackKind: "private_channel",
   });
-  await assertMayInspect(input.actorUserId, ev);
+  await assertMayInspect(input.actorUserId, ev, input.installId);
   assertApplicable(ev.conversation, !!input.explicitPublicBind);
   // §13 / AC-SEED-09: an unseeded nest proposes nowhere — say so and offer seeds.
   const { seedPreview } = await import("./seed-service.js");
@@ -486,7 +497,7 @@ export async function createBinding(input: BindInput) {
     bindingId: "new",
     fallbackKind: "private_channel",
   });
-  await assertMayInspect(input.actorUserId, ev);
+  await assertMayInspect(input.actorUserId, ev, input.installId);
   assertApplicable(ev.conversation, explicitPublicBind);
   if (explicitPublicBind) await assertMayPublicBind(input.actorUserId);
   if (!ev.guard.capture_ok) {
@@ -495,10 +506,12 @@ export async function createBinding(input: BindInput) {
       dm
         ? DM_REFUSED
         : !ev.members.known && ev.members.reason === "warming"
-          ? "Nest is reading this workspace's member profiles. Try again in a few minutes."
+          ? PROFILES_WARMING
           : !ev.guard.members_known
             ? "The conversation's members couldn't be read, so it can't be bound."
-            : "This nest is readable by people or systems outside this conversation.",
+            : ev.conversation?.is_ext_shared && !extCaptureEnabled
+              ? SHARED_REFUSED
+              : "This nest is readable by people or systems outside this conversation.",
       ev.guard,
     );
   }
@@ -589,7 +602,10 @@ async function tellChannel(row: BindingRow, kind: "paused" | "redacted"): Promis
   const outside = Number(d.members_not_readers ?? 0);
   let text: string;
   if (kind === "paused") {
-    text = !row.members_known
+    // PO-1554 (EX-6): say the real reason when the channel became shared with another organization.
+    text = row.is_ext_shared && !row.ext_capture_enabled
+      ? "Nest paused saving notes from this channel because it is now shared with another organization. A nest admin can turn on external capture for it in the control room, or it stays paused."
+      : !row.members_known
       ? "Nest paused saving notes from this channel because it could not check who is in the channel. A nest admin can resume Nest in the control room once the check passes."
       : absent
         ? `Nest paused saving notes from this channel. ${plural(absent, "person who can read the nest is", "people who can read the nest are")} not in this channel. A nest admin can add them here or remove them from the nest, then resume Nest in the control room.`

@@ -11,6 +11,7 @@
  *   - a gated page gets the gate's own title and no excerpt.
  */
 import MarkdownIt from "markdown-it";
+import { wikiParts } from "../site/markdown.js";
 
 function esc(s: string): string {
   return s
@@ -131,7 +132,11 @@ function textOf(html: string): string {
  */
 export function excerptOf(body: string, isHtml: boolean, title = ""): string {
   const source = body.length > EXCERPT_SOURCE_MAX ? body.slice(0, EXCERPT_SOURCE_MAX) : body;
-  let text = textOf(isHtml ? source : md.render(source));
+  // A `[[link]]` reads as its label, as on the page: the excerpt never quotes
+  // a target's path (PO-1641).
+  let text = textOf(
+    isHtml ? source : md.render(source.replace(/\[\[([^\]\n]+)\]\]/g, (_m, inner: string) => wikiParts(inner).label)),
+  );
   const t = title.trim();
   // Only a whole leading title: "Deck" must not eat the start of "Decks are…".
   if (t && text.toLowerCase().startsWith(t.toLowerCase()) && !/^[\p{L}\p{N}]/u.test(text.slice(t.length))) {

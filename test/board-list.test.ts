@@ -5,6 +5,7 @@
 import { describe, it, expect } from "vitest";
 import {
   LIST_COLUMNS,
+  listColumns,
   ROW_HEIGHT,
   SECTION_HEIGHT,
   bulkResultLine,
@@ -145,5 +146,24 @@ describe("layout memory", () => {
     expect(withLayoutParam("?board=1", "list")).toBe("?board=1&layout=list");
     expect(withLayoutParam("?board=1&layout=list", "board")).toBe("?board=1");
     expect(withLayoutParam("?layout=list", "board")).toBe("");
+  });
+});
+
+describe("listColumns (po-1689)", () => {
+  const ids = (dimension: string, width = 1200) => listColumns([], width, dimension).map((c) => c.id);
+
+  it("drops the generic column when grouped by Priority or Assignee", () => {
+    expect(ids("priority")).not.toContain("column");
+    expect(ids("priority").filter((i) => i === "priority")).toHaveLength(1);
+    expect(ids("assignee")).not.toContain("column");
+  });
+
+  it("keeps the generic column for other groupings", () => {
+    expect(ids("tag")).toContain("column");
+    expect(ids("folder")).toContain("column");
+  });
+
+  it("keeps the generic column when a narrow list hides the field's own one", () => {
+    expect(ids("assignee", 600)).toContain("column");
   });
 });

@@ -1,6 +1,6 @@
+import { viewAppInfo } from "../views/app-mode.js";
 import { personaNames } from "../metacognition/managed.js";
 import { recordNodeAccess } from "../governance/access-log.js";
-import { approvedOnlyForSurfaceEdit } from "../surfaces/draft-visibility.js";
 import { parseTaskFieldsFilter, taskFieldsFromInput } from "./task-fields.js";
 import { Hono } from "hono";
 import { parseDocument } from "@promptowl/contextnest-engine";
@@ -26,6 +26,7 @@ import {
   resolveCallerEmail,
   canReadNode,
   seesOwnDraft,
+  approvedOnlyFor,
 } from "../governance/access-guard.js";
 import { isNestArchived, isPublicReader, permissionLevel } from "../shared/access.js";
 import { requestBaseUrl } from "../shared/base-url.js";
@@ -384,7 +385,7 @@ nodeRoutes.post("/", async (c) => {
     if (pending) return c.json(heldWriteResponse(nestId, pending), 202);
   }
 
-  const { node } = await createNode(
+  const { node, inviteOffer } = await createNode(
     nestId,
     {
       title: body.title,
@@ -417,6 +418,8 @@ nodeRoutes.post("/", async (c) => {
     ...webLinkFields(c, nestId, node.id),
     ...(html ? { notice: htmlWriteNotice(html) } : {}),
     ...(tableRefs ? { table_refs: tableRefs } : {}),
+    // PO-1625: people the document named who are not in the nest.
+    ...(inviteOffer ?? {}),
     stewards: resolved.length > 0
       ? resolved.map((r) => ({
         email: r.steward.userEmail,
@@ -668,13 +671,16 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
   // the live bytes, hootie-inbox-spec §4.2). Staging the drift as a suggestion
   // stays here — it is what makes the next pendingChange lookup resolve a real
   // id, and only this surface does it.
+  // One body for every miss (po-1568): a hidden draft must not differ from a missing id.
   let node = await getNodeForCaller(
     nestId,
     { id: nodeId },
     userId,
     userEmail,
     { verifyChecksum: true, includeArchived: true },
-  );
+  ).catch((err) => {
+    throw err instanceof NotFoundError ? new NotFoundError("Node not found") : err;
+  });
   if (node.pendingChange) {
     try {
       await scanDocumentForDrift(nestId, nodeId, userEmail || "system:read");
@@ -761,8 +767,9 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
   // mirrors the listing's flag; it narrows what is served, never widens it.
   const approvedOnly = c.req.query("approved_only") === "1" || c.req.query("approved_only") === "true";
   // A pending Surfaces edit is a chat-derived draft: below write, serve the
-  // approved body as a public reader gets it (security round 2, M1d).
-  const surfaceEdit = await approvedOnlyForSurfaceEdit(nestId, nodeId, userId);
+  // approved body as a public reader gets it (security round 2, M1d). So is a
+  // draft withheld from a view-only member (po-1568).
+  const surfaceEdit = await approvedOnlyFor(nestId, nodeId, userId);
   // A write grantee, or a contributor on their own proposal, reads the draft
   // they edit (seesOwnDraft) — approved-only would hide what they just saved.
   const approvedBody = publicReader && !(await seesOwnDraft(nestId, nodeId, userId, userEmail));
@@ -824,13 +831,20 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
     // through to their own draft — under a "this is what visitors see"
     // banner. The honest answer is the one a visitor gets: no such page.
     if (approvedOnly) {
-      throw new NotFoundError("This document has no approved version yet.");
+      throw new NotFoundError("This document has no published version yet.");
     }
   }
 
   // The block list (refs, selectors) goes to writers only: views/core.ts treats
   // denied and missing refs alike, and handing a reader the refs would undo that.
   const viewBlock = node.frontmatter?.view;
+  // Everyone who can read a view learns two booleans, never a ref: whether
+  // its layout has an html block (an app the UI can open on its own,
+  // `…/view/hosted?mode=app`), and whether its author made App the default
+  // with the `#view:app` tag.
+  if (response.type === "view") {
+    (response as any).view_app = viewAppInfo(viewBlock, (response as any).tags ?? node.frontmatter?.tags);
+  }
   if (
     response.type === "view" &&
     viewBlock &&
@@ -851,6 +865,13 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
   if (response.status === "pending_review") {
     const pending = await reviews.getPendingReview(nestId, nodeId);
     (response as any).pendingReviewBy = pending?.requestedBy ?? null;
+  }
+  // How the last review ended, so a sent-back document (status draft) reads
+  // "Sent back" and one declined for good (status rejected) reads "Rejected"
+  // (glossary; #768 W-3, W2-1). Nothing while it is in review or published.
+  if (response.status === "draft" || response.status === "rejected") {
+    const verdict = await versions.getLastVerdict(nestId, nodeId);
+    if (verdict) (response as any).resolutionKind = verdict;
   }
   // Latest deletion flag, pending or declined. Pending hides the doc view's
   // "Request deletion" button; declined carries the resolver's note, which is
@@ -988,7 +1009,7 @@ nodeRoutes.patch("/:nodeId{.+}", async (c) => {
     }
   }
 
-  const { node, version: responseVersion } = await updateNode(
+  const { node, version: responseVersion, inviteOffer } = await updateNode(
     nestId,
     nodeId,
     {
@@ -1019,6 +1040,8 @@ nodeRoutes.patch("/:nodeId{.+}", async (c) => {
     ...webLinkFields(c, nestId, node.id),
     ...(html ? { notice: htmlWriteNotice(html) } : {}),
     ...(tableRefs ? { table_refs: tableRefs } : {}),
+    // PO-1625: people the save newly named who are not in the nest.
+    ...(inviteOffer ?? {}),
   });
 });
 

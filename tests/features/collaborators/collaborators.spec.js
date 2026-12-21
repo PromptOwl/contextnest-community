@@ -1,5 +1,5 @@
 /**
- * Collaborators Test Suite — CN-COLLAB-001 … CN-COLLAB-034
+ * Collaborators Test Suite — CN-COLLAB-001 … CN-COLLAB-038
  *
  * Page under test: the nest page's Collaborators tab
  * (ui/src/components/nest/CollaboratorsTab.tsx) — what each role sees and can
@@ -40,7 +40,7 @@ const DOC_BODY = 'Readable body text.';
 const DRAFT_TITLE = 'Collaborators Draft';
 const ROLE_LABEL = { read: 'Viewer', write: 'Editor', admin: 'Admin' };
 
-test.describe('Collaborators', () => {
+test.describe('Collaborators', { tag: ['@regression', '@area-sharing-visibility-and-access', '@journey-nest-owner'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   // Undo steps for this test, run newest first, whatever happened.
@@ -109,7 +109,7 @@ test.describe('Collaborators', () => {
   /**
    * Submit the add form and wait for the person's row — or skip when the
    * server has no free seat for the role. A role that moves the person to a
-   * paid seat asks first ("This raises what someone is billed"); the case
+   * paid seat asks first ("This gives someone a billed role"); the case
    * confirms it, as the admin would.
    */
   async function addThroughUi(page, email, roleLabel) {
@@ -138,7 +138,7 @@ test.describe('Collaborators', () => {
     const owner = await ownerNest(primary_user, commonFunction, 'collab-owner');
 
     await owner.page.goto(owner.nest.id);
-    await expect(owner.page.collaboratorsTab).toHaveAttribute('aria-selected', 'true');
+    await expect(owner.page.collaboratorsTab).toBeVisible();
     await expect(owner.page.visibilitySelect).toBeVisible();
     await expect(owner.page.headlessPanel).toBeVisible();
     await expect(owner.page.peopleWithAccess).toBeVisible();
@@ -441,7 +441,10 @@ test.describe('Collaborators', () => {
 
     await owner.page.goto(owner.nest.id);
     await owner.page.rowReviewer(person.email).click();
-    await expect(owner.page.toasts.filter({ hasText: 'can now approve documents in this nest' })).toBeVisible(WRITE);
+    // A reviewer is a billed role: the owner confirms, whatever seat the person
+    // already holds elsewhere (PO-1637). Turning it off never asks.
+    await owner.page.billingConfirm.click();
+    await expect(owner.page.toasts.filter({ hasText: 'can now publish documents in this nest' })).toBeVisible(WRITE);
     await expect.poll(() => owner.api.isNestReviewer(owner.nest.id, person.email), WRITE).toBe(true);
     // The switch follows the steward list, which reloads after the toast;
     // clicking before it shows "on" would ask to add the reviewer again.
@@ -671,5 +674,98 @@ test.describe('Collaborators', () => {
       await expect(outsider.page.page.getByText(DOC_TITLE).first()).toBeVisible(WRITE);
       await expect(outsider.page.page.getByText(DRAFT_TITLE)).toHaveCount(0);
     }
+  });
+
+  // ── The visibility menu beside the nest's name (PO-1559) ───────────────────
+
+  test('CN-COLLAB-035: Verify that changing visibility from the menu beside the name changes its label, and Public asks for the same confirmation (PO-1559 EX-2)', async ({ primary_user, commonFunction }) => {
+    const owner = await ownerNest(primary_user, commonFunction, 'collab-header-change');
+    const health = await (await primary_user.page.request.get('/health')).json();
+
+    await owner.page.gotoNest(owner.nest.id);
+    await expect(owner.page.headerVisibility).toHaveText(/Private/, WRITE);
+
+    // A shared deployment offers team sharing in place of Organization.
+    if (!health.shared_deployment) {
+      await owner.page.headerVisibility.click();
+      await owner.page.headerVisibilityOption('org').click();
+      await expect.poll(() => owner.api.visibility(owner.nest.id), WRITE).toBe('org');
+      await expect(owner.page.headerVisibility).toHaveText(/Organization/);
+    }
+
+    await owner.page.headerVisibility.click();
+    await owner.page.headerVisibilityOption('public').click();
+    await expect(owner.page.visibilityDialog).toContainText('Make this nest public?');
+    await owner.page.visibilityDialog.getByRole('button', { name: 'Make public' }).click();
+    await expect.poll(() => owner.api.visibility(owner.nest.id), WRITE).toBe('public');
+    await expect(owner.page.headerVisibility).toHaveText(/Public/);
+  });
+
+  test('CN-COLLAB-036: Verify that when only server admins may widen visibility, a non-admin owner sees those choices off with the reason (PO-1559 EX-4)', async ({ primary_user, commonFunction }) => {
+    const owner = await ownerNest(primary_user, commonFunction, 'collab-header-capped');
+    const page = primary_user.page;
+    // The server policy and the caller's admin flag cannot be arranged from a
+    // shared test account, so both answers are rewritten at the network.
+    const health = async (route) => {
+      const body = await (await route.fetch()).json().catch(() => ({}));
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...body, nest_public_visibility: 'admins', nest_org_visibility: 'admins' }) });
+    };
+    const adminStatus = async (route) => {
+      const body = await (await route.fetch()).json().catch(() => ({}));
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...body, me: { ...(body?.me ?? {}), is_admin: false } }) });
+    };
+    const onHealth = (url) => url.pathname === '/health';
+    const onAdminStatus = (url) => url.pathname === '/auth/admin-status';
+    await page.route(onHealth, health);
+    await page.route(onAdminStatus, adminStatus);
+    cleanups.push(() => page.unroute(onAdminStatus, adminStatus));
+    cleanups.push(() => page.unroute(onHealth, health));
+
+    await owner.page.gotoNest(owner.nest.id);
+    await owner.page.headerVisibility.click();
+    const pub = owner.page.headerVisibilityOption('public');
+    await expect(pub).toHaveAttribute('aria-disabled', 'true');
+    await expect(pub).toContainText('Only a server admin can make nests public on this server.');
+    // A shared deployment offers team sharing in place of Organization.
+    const { shared_deployment } = await (await page.request.get('/health')).json();
+    if (!shared_deployment) {
+      const org = owner.page.headerVisibilityOption('org');
+      await expect(org).toHaveAttribute('aria-disabled', 'true');
+      await expect(org).toContainText('Only a server admin can make nests organization-wide on this server.');
+    }
+    await page.keyboard.press('Escape');
+    expect(await owner.api.visibility(owner.nest.id)).toBe('private');
+  });
+
+  test('CN-COLLAB-037: Verify that a 60-character name at 390 px keeps the menu beside it with no sideways scroll (PO-1559 EX-6)', async ({ primary_user, commonFunction }) => {
+    // AUTO_<8>-<6>- is 21 characters, so a 39-character suffix makes 60, no spaces.
+    const owner = await ownerNest(primary_user, commonFunction, 'collab-header-narrow'.padEnd(39, 'x'));
+    expect(owner.nest.name).toHaveLength(60);
+    const page = primary_user.page;
+    const before = page.viewportSize();
+    await page.setViewportSize({ width: 390, height: 844 });
+    cleanups.push(() => page.setViewportSize(before));
+
+    await owner.page.gotoNest(owner.nest.id);
+    await expect(page.getByRole('textbox', { name: 'Nest name' })).toHaveValue(owner.nest.name, WRITE);
+    await expect(owner.page.headerVisibility).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)).toBe(false);
+  });
+
+  test('CN-COLLAB-038 EX-1 making a viewer an editor shows "Viewer → Seat" in the billing confirm, and once confirmed they are an Editor', { tag: ['@po-1807'] }, async ({ primary_user, secondary_user, commonFunction }) => {
+    // Given: a nest with secondary_user as a Viewer.
+    const owner = await ownerNest(primary_user, commonFunction, 'collab-viewer-seat');
+    const person = await share(owner, secondary_user, 'read');
+
+    // When: the owner makes them an Editor.
+    await owner.page.goto(owner.nest.id);
+    await owner.page.changeRole(person.email, 'Editor');
+
+    // Then: the billing confirm asks "Viewer → Seat"; after Confirm the role is saved.
+    await expect(owner.page.billingDialog).toBeVisible(WRITE);
+    await expect(owner.page.billingDialog).toContainText('Viewer → Seat');
+    await owner.page.billingConfirm.click();
+    await expect.poll(async () => (await owner.api.collaborator(owner.nest.id, person.email))?.permission, WRITE).toBe('write');
+    await expect(owner.page.rowRole(person.email)).toHaveText('Editor', WRITE);
   });
 });

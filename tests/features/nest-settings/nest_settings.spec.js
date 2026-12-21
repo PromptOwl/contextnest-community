@@ -39,14 +39,14 @@ const secondaryRole = samples.secondary_user ?? null;
 const WRITE = { timeout: 60_000 };
 
 // The rows of the Nest settings dialog, by their labels.
-const STEWARDSHIP = 'Stewardship & Approval Workflow';
+const STEWARDSHIP = 'Stewardship & review';
 const AUTO_PUBLISH = 'Auto-publish owner';
 const PRIME_ONLY = 'Review prime documents only';
 const CREATOR_REVIEW = 'Creators review their own documents';
 const READ_LOG = 'Record what people and agents read';
 const AGENT_WRITES = 'Require confirmation for agent writes';
 
-test.describe('Nest Settings', () => {
+test.describe('Nest Settings', { tag: ['@regression', '@area-nest-home-and-information-architecture', '@area-review-and-approval', '@journey-nest-owner'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   // Undo steps for this test, run newest first, whatever happened.

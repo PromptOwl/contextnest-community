@@ -41,7 +41,7 @@ import {
   toTimelineState,
   type TimelineState,
 } from "../../lib/channels";
-import { containerNodeId, keyOfConversationId, listPollInterval, parseContainerKey, type ChatEffect, type Container } from "../../lib/chat-live";
+import { containerNodeId, keyOfConversationId, listPollInterval, parseContainerKey, rereadsFor, type ChatEffect, type Container } from "../../lib/chat-live";
 import { messageIdOf, reactionToggle } from "../../lib/chat-messages";
 import { keys, reads } from "../../lib/queries";
 import { useChatEvents, usePresence, useTyping } from "./useChatLive";
@@ -165,14 +165,14 @@ export function useChannels(nestId: string, selected: string | null, threadId: s
             patchRows(e.key, () => 0, false);
             break;
           case "reread":
-            if (e.key === selected) {
-              void qc.invalidateQueries({ queryKey: timelineKey });
-              if (threadId === e.thread) void qc.invalidateQueries({ queryKey: threadKey });
+            for (const r of rereadsFor(e, { selected, threadId })) {
+              void qc.invalidateQueries({ queryKey: r.what === "timeline" ? timelineKey : threadKey }, { cancelRefetch: r.cancelRefetch });
             }
             break;
           case "refetch":
             if (e.what === "channels") void qc.invalidateQueries({ queryKey: listKey });
             else if (e.what === "conversations") void qc.invalidateQueries({ queryKey: convKey });
+            else if (e.what === "agents") void qc.invalidateQueries({ queryKey: reads.nestAgentWork(nestId).queryKey });
             else void qc.invalidateQueries({ queryKey: [...keys.channels(nestId), "members"] });
             break;
           case "typing":
@@ -246,9 +246,13 @@ export function useChannels(nestId: string, selected: string | null, threadId: s
   const roster = useMemo(
     () => ({
       people: (people.data?.people ?? EMPTY_PEOPLE).filter((p) => p.member !== false),
-      agents: agents.data?.agents ?? EMPTY_AGENTS,
+      // Hootie answers an @hootie in a channel (PO-1650), never in a DM: offered first there.
+      agents:
+        agents.data?.hootie && container?.kind !== "conversation"
+          ? [HOOTIE_AGENT, ...(agents.data?.agents ?? EMPTY_AGENTS)]
+          : (agents.data?.agents ?? EMPTY_AGENTS),
     }),
-    [people.data, agents.data],
+    [people.data, agents.data, container?.kind],
   );
   const row =
     container?.kind === "conversation" ? (convRows.find((c) => c.name === selected) ?? null) : (list.data?.channels.find((c) => c.name === selected) ?? null);
@@ -359,8 +363,15 @@ export function useChannels(nestId: string, selected: string | null, threadId: s
         await rereadOpen();
         return r;
       },
-      create: async (name: string, purpose: string, isPrivate = false) =>
-        (await api.createChannel(nestId, { name, purpose: purpose || undefined, ...(isPrivate ? { private: true } : {}) })).channel,
+      create: async (name: string, purpose: string, isPrivate = false, ownNest = false) =>
+        (
+          await api.createChannel(nestId, {
+            name,
+            purpose: purpose || undefined,
+            ...(isPrivate || ownNest ? { private: true } : {}),
+            ...(ownNest ? { own_nest: true } : {}),
+          })
+        ).channel,
       setArchived: async (name: string, to: boolean) => {
         const r = await api.archiveChannel(nestId, name, to);
         await qc.invalidateQueries({ queryKey: keys.channelTimeline(nestId, name) });
@@ -416,10 +427,10 @@ export function useChannels(nestId: string, selected: string | null, threadId: s
         await qc.invalidateQueries({ queryKey: convKey });
         return keyOfConversationId(r.conversation.id) ?? r.conversation.id;
       },
-      addMember: async (member: string) => {
+      addMember: async (member: string, confirmNest = false) => {
         if (!container) return;
         if (container.kind === "conversation") await api.addConversationMember(nestId, container.uuid, member);
-        else await api.inviteChannelMember(nestId, container.name, member);
+        else await api.inviteChannelMember(nestId, container.name, member, confirmNest);
       },
       leave: async () => {
         if (!container) return;
@@ -514,5 +525,7 @@ function patchEverywhere(qc: ReturnType<typeof useQueryClient>, timelineKey: rea
 
 const EMPTY_PEOPLE: Array<{ email: string; name: string | null; member?: boolean }> = [];
 const EMPTY_AGENTS: api.AgentHandle[] = [];
+/** The nest's assistant in the @ list of a channel (PO-1650). */
+const HOOTIE_AGENT: api.AgentHandle = { handle: "hootie", wakeable: true };
 
 export type ChannelsData = ReturnType<typeof useChannels>;

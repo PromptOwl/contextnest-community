@@ -6,6 +6,11 @@
  * Home on. Generated per install so the request URLs carry the install id;
  * the hosted app uses the same lists. docs/surfaces/slack-app-manifest.json
  * is the same manifest with placeholder URLs, for the customer-owned app.
+ *
+ * Connect Slack (PO-1762) asks for Sign in with Slack's `openid email profile`
+ * in each person's own sign-in. The manifest does not declare them: Slack
+ * accepts them undeclared (slack-approvals PRD F1, tested on a real
+ * workspace with a new app on 2026-12-11).
  */
 import { isPrivateHost } from "../../../shared/private-host.js";
 
@@ -27,6 +32,9 @@ export const BOT_SCOPES: readonly string[] = [
   // PRD §5.4 list; slash commands can't be registered without it.
   "commands",
 ];
+
+/** Sign in with Slack (PO-1762 F1): who the person is, nothing more. Asked for only in Connect Slack; not declared in the manifest. */
+export const USER_SCOPES: readonly string[] = ["openid", "email", "profile"];
 
 export const BOT_EVENTS: readonly string[] = [
   "message.channels",

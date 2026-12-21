@@ -259,6 +259,10 @@ describe("AC-MW-03: after losing read on the nest the mention is absent and not 
 
 describe("AC-MW-04: 120 open mentions page by 50 with total 120, and the badge matches", () => {
   it("AC-MW-04 pages the mentions and counts each once in the badge", async () => {
+    // Dana's inbox starts empty. Her unread notices from the cases above used
+    // to hide behind the newest 50 rows (all mention rows, all dropped); every
+    // unread notice is read for the count now (PO-1679), so they would show.
+    await jsonRequest(app, "POST", "/me/notifications/read", { ids: "all" }, dana.apiKey);
     for (let i = 0; i < 120; i++) await open(bob, docId, `@dana item ${i}`);
     const p1 = await work(dana, "?limit=50");
     expect(p1.mentions).toHaveLength(50);

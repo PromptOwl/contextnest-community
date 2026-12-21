@@ -1,4 +1,7 @@
 import { describe, it, expect } from "vitest";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { LicenseSetupPage } from "../components/LicenseSetupPage";
 import type { AdminLicense } from "./api";
 import {
   NEUTRAL_READ_ONLY,
@@ -150,5 +153,14 @@ describe("dismissal", () => {
 describe("safeContact", () => {
   it("never passes a non-http link through", () => {
     expect(safeContact({ url: "javascript:alert(1)", email: "a@b.co" }).url).toMatch(/^https:\/\//);
+  });
+});
+
+describe("PO-1807 license setup page wording", () => {
+  it("EX-8 the license setup page says \"New keys are Free for up to 10 users.\" and does not mention a 30-day trial", () => {
+    // Text only: React splits interpolated text with <!-- --> markers.
+    const html = renderToStaticMarkup(createElement(LicenseSetupPage, { onActivated() {} })).replace(/<!-- -->/g, "");
+    expect(html).toContain("New keys are Free for up to 10 users.");
+    expect(html).not.toMatch(/30-day trial/i);
   });
 });

@@ -1,3 +1,4 @@
+import { dropUnreadableChatNests } from "../chat/chat-nests.js";
 import { invalidateSiteNests } from "../site/invalidate.js";
 import { claimSiteKeyIfLive } from "../site/settings.js";
 import { mkdirSync } from "fs";
@@ -12,6 +13,7 @@ import { revokeAllHeadlessKeys } from "../auth/headless.js";
 import { isServerAdminUserId, parseOrgDomains } from "../shared/access.js";
 import { ANON_USER_ID } from "../shared/constants.js";
 import { ValidationError, ForbiddenError } from "../shared/errors.js";
+import { assertNotSystemNest, SYSTEM_NEST_SETTING } from "./system-nest-guard.js";
 import { assertCanGrant, billingConfirmed } from "../auth/seats.js";
 import { normalizeTag } from "../governance/tag-index-service.js";
 import { forgetAccessLogSetting, readAccessLogSetting } from "../governance/access-log.js";
@@ -258,6 +260,41 @@ export async function setPrimeOnlyReview(
 }
 
 /**
+ * What a Slack account link from a card in this nest does to nest access
+ * (PO-1624, decided by Misha 2026-12-04):
+ *   ask_owner  (default) file an access request the owner and admins decide;
+ *   automatic  make the person a reader at once (the PO-1576 behaviour);
+ *   off        grant nothing and ask nothing.
+ * A sealed personal nest or a channel's own nest never grants in any mode
+ * (identity-service applyLinkAccess).
+ */
+export const SLACK_LINK_ACCESS_VALUES = ["ask_owner", "automatic", "off"] as const;
+export type SlackLinkAccess = (typeof SLACK_LINK_ACCESS_VALUES)[number];
+
+export function parseSlackLinkAccess(v: unknown): SlackLinkAccess {
+  if (typeof v !== "string" || !(SLACK_LINK_ACCESS_VALUES as readonly string[]).includes(v)) {
+    throw new ValidationError('slack_link_access must be "ask_owner", "automatic" or "off"');
+  }
+  return v as SlackLinkAccess;
+}
+
+/** The nest's Slack-link posture. An unknown stored value reads as ask_owner. */
+export async function nestSlackLinkAccess(nestId: string): Promise<SlackLinkAccess> {
+  const row = (await getDb().get("SELECT slack_link_access FROM nests WHERE id = ?", [nestId])) as
+    | { slack_link_access: string | null }
+    | undefined;
+  const v = row?.slack_link_access;
+  return v && (SLACK_LINK_ACCESS_VALUES as readonly string[]).includes(v) ? (v as SlackLinkAccess) : "ask_owner";
+}
+
+/** Set it (owner / nest admin / server license-admin — the caller checks). */
+export async function setSlackLinkAccess(nestId: string, value: unknown): Promise<SlackLinkAccess> {
+  const mode = parseSlackLinkAccess(value);
+  await getDb().run("UPDATE nests SET slack_link_access = ? WHERE id = ?", [mode, nestId]);
+  return mode;
+}
+
+/**
  * Whether the person who creates a document becomes its reviewer. Off (the
  * default) leaves review assignment to the roster. On, a create in a governed
  * nest stewards the author as a document-scope reviewer and publishes v1 —
@@ -398,6 +435,35 @@ export async function setOrgContributions(
       nestId,
     ],
   );
+}
+
+/**
+ * The three views of a nest (PO-1627, One nest shape): Chat, Documents and
+ * Stream. A nest opens on the one its owner picks; Documents when nobody has.
+ */
+export const NEST_OPENS_ON = ["chat", "documents", "stream"] as const;
+export type NestOpensOn = (typeof NEST_OPENS_ON)[number];
+export const DEFAULT_NEST_OPENS_ON: NestOpensOn = "documents";
+
+/** A stored or sent value as one of the three views, or null when it is none of them. */
+export function parseNestOpensOn(raw: unknown): NestOpensOn | null {
+  return typeof raw === "string" && (NEST_OPENS_ON as readonly string[]).includes(raw) ? (raw as NestOpensOn) : null;
+}
+
+/** The view this nest opens on (migration 107; NULL or anything unknown is Documents). */
+export async function nestOpensOn(nestId: string): Promise<NestOpensOn> {
+  const row = (await getDb().get("SELECT opens_on FROM nests WHERE id = ?", [nestId])) as
+    | { opens_on: string | null }
+    | undefined;
+  return parseNestOpensOn(row?.opens_on) ?? DEFAULT_NEST_OPENS_ON;
+}
+
+/** Set the view this nest opens on. The caller has checked owner/admin. Documents is stored as NULL, the default. */
+export async function setNestOpensOn(nestId: string, view: NestOpensOn): Promise<void> {
+  await getDb().run("UPDATE nests SET opens_on = ? WHERE id = ?", [
+    view === DEFAULT_NEST_OPENS_ON ? null : view,
+    nestId,
+  ]);
 }
 
 /** Longest review SLA a nest may set: a year. Past that it isn't an SLA. */
@@ -770,6 +836,8 @@ export async function createNest(
   userId: string,
   name: string,
   description?: string,
+  /** `general: false`: a chat, DM, personal or system nest, which has no #general (PO-1853 EX-5). */
+  opts: { general?: boolean } = {},
 ): Promise<Nest> {
   await assertCanCreateNest(userId);
   const id = uuid();
@@ -807,6 +875,8 @@ export async function createNest(
   await storage.init(trimmed);
 
   trackEvent("nest.create", { nestId: id, userId });
+  // Chat works at once (PO-1853 EX-1): the nest's #general, its owner in it.
+  if (opts.general !== false) await (await import("../channels/general.js")).ensureGeneral(id, { fresh: true });
 
   return (await db.get("SELECT * FROM nests WHERE id = ?", [id])) as Nest;
 }
@@ -928,12 +998,20 @@ const LIVE_ONLY_N = "n.archived_at IS NULL";
 * action to take on an archived nest, and surfacing it to a collaborator would
 * be a card they can only look at.
 */
-export async function listNests(
+/**
+ * Hootie's system nest is reached from Settings → Hootie only: never in a
+ * person's nest list, nor in the lists built on their visible nests — My
+ * Work, My Drafts, the chat list, the Stream, search (rollup 6 W-9).
+ */
+const NOT_SYSTEM_NEST = (col: string) =>
+  `${col} NOT IN (SELECT value FROM server_settings WHERE key = '${SYSTEM_NEST_SETTING}' AND value IS NOT NULL)`;
+
+async function listNestsRaw(
  userId: string,
  opts: { archived?: boolean } = {},
 ): Promise<Nest[]> {
   const db = getDb();
-  const scope = opts.archived ? "archived_at IS NOT NULL" : LIVE_ONLY;
+  const scope = `${opts.archived ? "archived_at IS NOT NULL" : LIVE_ONLY} AND ${NOT_SYSTEM_NEST("id")}`;
   const orderBy = opts.archived ? "archived_at DESC" : "created_at DESC";
   // Own rows + (for admin/open) all anon-owned. Public discovery is
   // listPublicNests; route layer dedupes by id.
@@ -958,6 +1036,7 @@ export async function listNests(
   )) as Nest[];
 }
 
+
 /**
  * Put a nest away: hidden and read-only, nothing deleted. Idempotent.
  *
@@ -971,6 +1050,7 @@ export async function listNests(
  * to prevent.
  */
 export async function archiveNest(nestId: string): Promise<void> {
+  await assertNotSystemNest(nestId, "delete");
   await getDb().transaction(async (tx) => {
     await tx.run(
       "UPDATE nests SET archived_at = ? WHERE id = ? AND archived_at IS NULL",
@@ -1055,7 +1135,7 @@ async function nestsSharedViaTeams(userId: string): Promise<Nest[]> {
  * run onboarding asks exactly this question (PO-1391), so it is its own
  * function and the dashboard list is built on top of it.
  */
-export async function listNestsGrantedTo(userId: string): Promise<Nest[]> {
+async function listNestsGrantedToRaw(userId: string): Promise<Nest[]> {
   const db = getDb();
   const direct = (await db.all(
     `SELECT DISTINCT n.* FROM nests n
@@ -1090,7 +1170,7 @@ export async function listNestsGrantedTo(userId: string): Promise<Nest[]> {
   return direct;
 }
 
-export async function listSharedNests(userId: string): Promise<Nest[]> {
+async function listSharedNestsRaw(userId: string): Promise<Nest[]> {
   const db = getDb();
   // A server admin is NOT auto-shown every nest here. Administering a nest
   // (resolveNestPermission → 'admin') still grants ACCESS via a direct link,
@@ -1163,7 +1243,7 @@ export async function listSharedNests(userId: string): Promise<Nest[]> {
  * Off by default: the work inbox and /stats are about nests you're involved in,
  * where every public nest on the server would be noise.
  */
-export async function listVisibleNests(
+async function listVisibleNestsRaw(
   userId: string,
   opts: { readable?: boolean } = {},
 ): Promise<Nest[]> {
@@ -1201,6 +1281,7 @@ export async function listVisibleNests(
         AND LOWER(s.user_email) = LOWER(u.email)
        ${opts.readable ? "LEFT JOIN grants g ON g.nest_id = n.id AND g.user_id = ?" : ""}
       WHERE ${LIVE_ONLY_N}
+        AND ${NOT_SYSTEM_NEST("n.id")}
         AND (n.user_id = ?
          OR nc.user_id IS NOT NULL
          OR s.id IS NOT NULL
@@ -1259,6 +1340,7 @@ export async function getNest(nestId: string): Promise<Nest | null> {
 
 export async function deleteNest(nestId: string): Promise<void> {
   const db = getDb();
+  await assertNotSystemNest(nestId, "delete");
 
   // Queued seals would write the nest's files back after the folder is gone:
   // drop them, and let a seal already running finish first.
@@ -1311,6 +1393,8 @@ export async function deleteNest(nestId: string): Promise<void> {
     // Surfaces private (sealed) nest marker (migration 081, no FK): left behind
     // it would keep the owner "sealed" forever (no admin reset, alerts on).
     await tx.run("DELETE FROM surface_personal_nests WHERE nest_id = ?", [id]);
+    // A channel's own nest (PO-1555): its link goes with it (FK-cascaded too).
+    await tx.run("DELETE FROM container_nests WHERE nest_id = ?", [id]);
     // A half-finished Slack connect homed here would keep sending a dead nest id to OAuth.
     await tx.run("DELETE FROM surface_installs WHERE home_nest_id = ? AND status = 'pending'", [id]);
     await tx.run("DELETE FROM nests WHERE id = ?", [id]);
@@ -1334,4 +1418,25 @@ export async function deleteNest(nestId: string): Promise<void> {
   }
 
   trackEvent("nest.delete", { nestId });
+}
+
+// ─── Channel nests in listings (PO-1555) ────────────────────────────────
+// A private channel's own nest lists only for someone who can read it right
+// now: the channel's members. The access resolver already says so; this
+// keeps a row the channel sync has not caught up with yet from naming the
+// nest in a list (defence in depth).
+export async function listNests(userId: string, opts: { archived?: boolean } = {}): Promise<Nest[]> {
+  return dropUnreadableChatNests(userId, await listNestsRaw(userId, opts));
+}
+
+export async function listNestsGrantedTo(userId: string): Promise<Nest[]> {
+  return dropUnreadableChatNests(userId, await listNestsGrantedToRaw(userId));
+}
+
+export async function listSharedNests(userId: string): Promise<Nest[]> {
+  return dropUnreadableChatNests(userId, await listSharedNestsRaw(userId));
+}
+
+export async function listVisibleNests(userId: string, opts: { readable?: boolean } = {}): Promise<Nest[]> {
+  return dropUnreadableChatNests(userId, await listVisibleNestsRaw(userId, opts));
 }

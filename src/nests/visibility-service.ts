@@ -56,11 +56,27 @@ export async function setNestVisibility(
   if (visibility !== "private" && visibility !== "org" && visibility !== "public") {
     return { ok: false, status: 400, error: "visibility must be private, org or public" };
   }
+  const guard = await import("./system-nest-guard.js");
+  if (visibility !== "private" && (await guard.isSystemNest(nestId))) {
+    return { ok: false, status: 400, error: guard.SYSTEM_NEST_NOT_SHARED };
+  }
   const db = getDb();
   const nest = (await db.get("SELECT visibility FROM nests WHERE id = ?", [nestId])) as
     | { visibility: NestVisibility }
     | undefined;
   if (!nest) return { ok: false, status: 404, error: "Nest not found" };
+  // A channel's own nest (PO-1555) stays private.
+  if (visibility !== "private") {
+    const { chatNestOf, containerLabel } = await import("../chat/chat-nests.js");
+    const link = await chatNestOf(nestId);
+    if (link) {
+      return {
+        ok: false,
+        status: 403,
+        error: `This nest belongs to the private channel ${containerLabel(link)} and stays private. Its readers are the channel's members: add people to the channel instead.`,
+      };
+    }
+  }
 
   // The server's own cap comes before the acknowledgement: asking someone to
   // confirm a change they aren't allowed to make would only mislead them.

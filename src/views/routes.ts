@@ -6,7 +6,8 @@
  *       `script-src 'none'`. html blocks become sandboxed frames.
  *   GET /nests/:nestId/nodes/:viewId/view/blocks/:blockId/hosted[?v=N]
  *       One html block's frame: the artifact's HTML with one injected
- *       `nest-data` element, under the no-popups artifact sandbox.
+ *       `nest-data` element (plus `nest-viewer` on a `view:viewer` view),
+ *       under the no-popups artifact sandbox.
  *
  * Both paths end in `/hosted` on purpose: the headless access-key allowlist
  * (src/auth/headless.ts) already refuses every node `…/hosted` sub-resource,
@@ -38,10 +39,12 @@ import { readArtifact, resolveHostedNodeId } from "../annotations/service.js";
 import {
   CAPS,
   findHtmlBlock,
+  frameCarriesViewer,
   frameNestData,
   injectNestData,
   resolveBlocks,
   serializeNestData,
+  viewerTag,
   type Principal,
   type ResolvedBlock,
 } from "./core.js";
@@ -58,12 +61,13 @@ import {
   writeTargets,
   type WriteFrames,
 } from "./write.js";
-import { renderViewPage, type LinkResolver } from "./render.js";
+import { renderViewAppPage, renderViewPage, type LinkResolver } from "./render.js";
 import { callerRefResolver } from "../tables/refs.js";
 import { documentWebPath } from "../shared/web-links.js";
 import {
   authorInfos,
   createViewDeps,
+  frameViewer,
   isSealedVersion,
   listVersionAuthors,
   liveViewVersion,
@@ -307,17 +311,29 @@ viewRoutes.get("/:nodeId{.+}/view/hosted", async (c, next) => {
     if (!f) return "";
     return `${q ? "&" : "?"}wt=${f.token}&av=${artifactVersions[blockId]}`;
   };
+  const frameUrl = (blockId: string) =>
+    `/nests/${encodeURIComponent(s.nestId)}/nodes/${pathOf(s.viewId)}/view/blocks/${encodeURIComponent(blockId)}/hosted${q}${writeQuery(blockId)}`;
+  // App mode: just the view's app (its first html block), edge to edge. A
+  // view with no app falls through to the full page below.
+  const appHtml =
+    c.req.query("mode") === "app"
+      ? renderViewAppPage({
+          title: s.layout.title,
+          blocks,
+          frameUrl,
+          ...(writes ? { writeConfigJson: writeConfigJson(writeFrames) } : {}),
+        })
+      : null;
   // The resolver scans the whole nest; build it only when something will link.
   const links =
     s.layout.body.includes("[[") ||
     blocks.some((b) => b.ok && (b.kind === "list" || (b.kind === "md" && b.text.includes("[["))));
-  const html = renderViewPage({
+  const html = appHtml ?? renderViewPage({
     title: s.layout.title,
     intro: s.layout.body,
     blocks,
     resolveLink: links ? await viewerLinkResolver(s.nestId, s.viewer) : undefined,
-    frameUrl: (blockId) =>
-      `/nests/${encodeURIComponent(s.nestId)}/nodes/${pathOf(s.viewId)}/view/blocks/${encodeURIComponent(blockId)}/hosted${q}${writeQuery(blockId)}`,
+    frameUrl,
     truncated: !!s.layout.meta && s.layout.meta.blocks.length > CAPS.MAX_BLOCKS,
     invalidLayout: !s.layout.meta,
     ...(writes ? { writeConfigJson: writeConfigJson(writeFrames) } : {}),
@@ -335,7 +351,7 @@ viewRoutes.get("/:nodeId{.+}/view/hosted", async (c, next) => {
     userId: s.viewer.userId,
     userEmail: s.viewer.email,
     ...(s.served != null ? { versions: { [s.viewId]: s.served } } : {}),
-    detail: "view page",
+    detail: appHtml ? "view page (app)" : "view page",
   });
   return c.html(html);
 });
@@ -401,7 +417,7 @@ viewRoutes.get("/:nodeId{.+}/view/blocks/:blockId/hosted", async (c, next) => {
     if (viewAuthors === null || artAuthors === null) authorsIncomplete = true;
     else authors = await authorInfos(s.nestId, [...viewAuthors, ...artAuthors]);
   }
-  const { data, sources } = await frameNestData({
+  const { data, sources, trust } = await frameNestData({
     view: s.layout.meta,
     dataFrom: block.dataFrom,
     nestId: s.nestId,
@@ -416,14 +432,13 @@ viewRoutes.get("/:nodeId{.+}/view/blocks/:blockId/hosted", async (c, next) => {
       killSwitch,
     },
   });
-  let body = injectNestData(artifact.html, serializeNestData(data));
   // View write-back: echo the page's frame token (view/write.ts) only when
   // this serve is exactly the approved artifact version the page's trust
   // check passed for. Anything else — a malformed token, another version, a
   // draft fallback — gets no token, so the bridge refuses its messages.
   const wt = c.req.query("wt");
   const av = Number(c.req.query("av"));
-  if (
+  const token =
     typeof wt === "string" &&
     FRAME_TOKEN_RE.test(wt) &&
     Number.isInteger(av) &&
@@ -431,11 +446,15 @@ viewRoutes.get("/:nodeId{.+}/view/blocks/:blockId/hosted", async (c, next) => {
     artifact.version === av &&
     !viewDataKillSwitch() &&
     !viewWritesKillSwitch()
-  ) {
-    const marker = '<script type="application/json" id="nest-data">';
-    const at = body.indexOf(marker);
-    if (at >= 0) body = body.slice(0, at) + frameTokenTag(wt) + body.slice(at);
-  }
+      ? frameTokenTag(wt)
+      : "";
+  // PO-1770: a view tagged `view:viewer` (in the served version) hands its
+  // frames the person viewing, under the same gate as the data. This route
+  // is private, no-store, so one person's frame is never served to another.
+  const viewer = frameCarriesViewer({ optedIn: s.layout.viewer, trust, viewer: s.viewer })
+    ? viewerTag(await frameViewer(s.viewer))
+    : "";
+  const body = injectNestData(artifact.html, serializeNestData(data), token + viewer);
   applyArtifactSandboxHeaders(c, { popups: false });
   // Only this app's own view page may frame a data-carrying frame, whatever
   // FRAME_ANCESTORS allows the rest of the app (the global guard keeps a

@@ -7,7 +7,8 @@
  * One global draft for every server-wide option: edits stay local, the title
  * row shows "Unsaved changes" with Discard / Save changes, and each tab with an
  * edited field carries a small dot. Tabs: Basic, Features, Single sign-on
- * (only while OIDC or agent token exchange is on), Hootie, Notifications,
+ * (only while OIDC or agent token exchange is on), Surfaces (only while it is
+ * switched on), Hootie, Notifications,
  * Community sites, Connecting agents, Network & status, License. Community
  * sites are their own resource and save immediately; everything else goes out
  * in one `PATCH /admin/settings` on Save.
@@ -95,6 +96,14 @@ class ServerSettingsPage {
     this.siteActive = page.locator('#site-active');
     this.sitesEmpty = page.getByText('No community sites configured yet.', { exact: false });
 
+    // ── Surfaces (SlackLinksPanel.tsx) ────────────────────────────────────
+    this.quietMinutes = page.locator('#surfaces-quiet');
+    this.slackLinksCard = page.getByTestId('slack-links-card');
+    this.slackLinksError = page.getByTestId('slack-links-error');
+    this.slackLinkRevokeDialog = page.getByRole('alertdialog').filter({ has: page.getByTestId('slack-link-revoke-confirm') });
+    this.slackLinkRevokeConfirm = page.getByTestId('slack-link-revoke-confirm');
+    this.slackLinkRevokeCancel = page.getByTestId('slack-link-revoke-cancel');
+
     // Sonner toasts (mounted at the app root in ui/src/main.tsx)
     this.toasts = page.locator('[data-sonner-toast]');
   }
@@ -171,6 +180,45 @@ class ServerSettingsPage {
 
   siteRemove(name) {
     return this.siteRow(name).getByRole('button', { name: 'Remove this community site' });
+  }
+
+  // ── Surfaces tab: Slack links ───────────────────────────────────────────
+
+  slackLinkRow(id) {
+    return this.page.getByTestId(`slack-link-row-${id}`);
+  }
+
+  slackLinkStatus(id) {
+    return this.page.getByTestId(`slack-link-status-${id}`);
+  }
+
+  slackLinkRevoke(id) {
+    return this.page.getByTestId(`slack-link-revoke-${id}`);
+  }
+
+  // ── License tab (ui/src/pages/app/settings/LicensePanel.tsx) ────────────
+
+  /** The label cell of a License row ("Plan", "Seats", …), by its exact text. */
+  licenseTerm(label) {
+    return this.page.getByRole('term').filter({ hasText: new RegExp(`^\\s*${label}\\s*$`) });
+  }
+
+  /** The value cell beside a License row's label. */
+  licenseValue(label) {
+    return this.licenseTerm(label).locator('xpath=following-sibling::dd[1]');
+  }
+
+  /** The (i) beside a counted License row ("How seats are counted"). */
+  licenseHelp(label) {
+    return this.page.getByRole('button', { name: `How ${label.toLowerCase()} are counted`, exact: true });
+  }
+
+  /** Hover a counted row's (i) and return its tooltip. */
+  async openLicenseHelp(label) {
+    await this.licenseHelp(label).hover();
+    const tip = this.page.getByRole('tooltip');
+    await tip.waitFor({ state: 'visible' });
+    return tip;
   }
 
   // ── Toasts ──────────────────────────────────────────────────────────────

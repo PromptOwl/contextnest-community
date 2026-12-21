@@ -272,3 +272,43 @@ export function renderPublicViewPage(r: { title: string; intro: string; blockCou
   for (let i = 0; i < r.blockCount; i++) parts.push(placeholder("Available to nest members"));
   return shell(r.title, parts.join(""));
 }
+
+/** The first html block that resolved: the view's app, if it has one. */
+export function appBlock(blocks: ResolvedBlock[]): ResolvedBlock | null {
+  return blocks.find((b) => b.ok && b.kind === "html") ?? null;
+}
+
+/** App mode: only the frame, edge to edge. Nothing else is drawn. */
+const APP_CSS = `
+  html,body{margin:0;height:100%;background:#fff;overflow:hidden}
+  main.cn-app{position:fixed;inset:0}
+  main.cn-app .cn-block{margin:0;height:100%}
+  main.cn-app iframe.cn-frame{display:block;width:100%;height:100%;min-height:0;border:0;border-radius:0}
+`;
+
+/**
+ * The member-facing view page in app mode (`…/view/hosted?mode=app`): the
+ * view's first resolved html block and nothing else — no title, intro, lists,
+ * callouts or data sources. The frame, its sandbox and its URL are exactly the
+ * full page's; with write-back the bridge and its config ride along as there.
+ * Returns null when the view has no app, so the route serves the full page.
+ */
+export function renderViewAppPage(r: {
+  title: string;
+  blocks: ResolvedBlock[];
+  frameUrl: (blockId: string) => string;
+  writeConfigJson?: string;
+}): string | null {
+  const b = appBlock(r.blocks);
+  if (!b) return null;
+  const writes = r.writeConfigJson !== undefined;
+  const tail = writes
+    ? `<script type="application/json" id="cn-write-config">${r.writeConfigJson}</script><script>${WRITE_BRIDGE_JS}</script>`
+    : "";
+  return (
+    `<!doctype html><html><head><meta charset="utf-8">` +
+    `<meta name="viewport" content="width=device-width, initial-scale=1">` +
+    `<title>${esc(r.title)}</title><style>${APP_CSS}</style></head>` +
+    `<body><main class="cn-app">${blockHtml(b, r.frameUrl, undefined, writes)}</main>${tail}</body></html>`
+  );
+}

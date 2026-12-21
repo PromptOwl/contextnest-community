@@ -18,15 +18,20 @@
  * skips the work behind the rest), an explicit `limit` caps every section,
  * and `actingAs` adds the threads that tag the agent this call is acting as.
  */
-import { listVisibleNests, nestAllowsSelfApprove } from "../nests/service.js";
+import { displayNames } from "../channels/message-meta.js";
+import { listVisibleNests } from "../nests/service.js";
 import { getReviewQueue, listDeletionRequests } from "../governance/review-service.js";
-import { resolveCallerEmail } from "../governance/access-guard.js";
+import { readableAccessRequests, resolveCallerEmail } from "../governance/access-guard.js";
 import { resolveUserRoles } from "../governance/stewardship-service.js";
-import { listNotifications } from "../governance/notify-service.js";
+import { scopedReviewQueue } from "../governance/scoped-review-queue.js";
+import { resolveNestAccess } from "../shared/access.js";
+import { NOTIFICATIONS_PAGE, listNotifications } from "../governance/notify-service.js";
 import { canDecideAccessRequests, listAccessRequests } from "../governance/access-request-service.js";
 import { listAssignedTo } from "../nodes/assigned-service.js";
+import { waitingOnAcross } from "../governance/decision-service.js";
 import { listOpenMentions } from "../mentions/mention-index.js";
 import { isCommentMentionNotice } from "../governance/mention-notify.js";
+import { myWorkTotals, type OpenRequest } from "./my-work-count.js";
 import { SAVED_PAGE_DEFAULT, listSaved, type SavedList } from "../channels/saved.js";
 import { config } from "../config.js";
 import { getDb } from "../db/client.js";
@@ -36,8 +41,11 @@ import { chatUnreadSummary } from "../chat/unread.js";
 /** The sections of My Work, in the order an agent reads them. `saved` (the
  *  caller's saved channel messages, PO-1196) exists only while
  *  EXPERIMENTAL_AGENT_STREAM is on; `chat` (the team chat unread summary,
- *  C2 PO-1197) only while TEAM_CHAT_ENABLED is on. */
-export const MY_WORK_SECTIONS = ["mentions", "items", "assigned", "waiting", "notifications", "saved", "chat"] as const;
+ *  C2 PO-1197) only while TEAM_CHAT_ENABLED is on. `decisions` (what waits
+ *  on the caller's decision in each nest: exactly what that nest's Stream
+ *  counts, decision-service waitingOn) is returned only when asked for by
+ *  name: the Home rail's Needs your decision is this list (PO-1628, PO-1629). */
+export const MY_WORK_SECTIONS = ["mentions", "items", "assigned", "waiting", "notifications", "saved", "chat", "decisions"] as const;
 export type MyWorkSection = (typeof MY_WORK_SECTIONS)[number];
 
 /** The sections that exist right now (the switches decide `saved` and `chat`). */
@@ -77,21 +85,17 @@ const MAX_MENTIONS_OFFSET = 10_000;
 // governance long enough to matter. Global map (single-process server).
 const APPROVE_CACHE_TTL_MS = 30_000;
 const approveCache = new Map<string, { ok: boolean; exp: number }>();
-async function canApproveInNest(nestId: string, email: string): Promise<boolean> {
+export async function canApproveInNest(nestId: string, email: string): Promise<boolean> {
   const key = `${nestId} ${email.toLowerCase()}`;
   const now = Date.now();
   const hit = approveCache.get(key);
   if (hit && hit.exp > now) return hit.ok;
-  // MUST mirror canUserApprove's nest-level gate, not the pure canApproveWith:
-  // admin/reviewer approve always, but a BARE owner (no admin/reviewer steward
-  // role) can only approve when the nest allows self-approve. Using
-  // canApproveWith here — which treats "owner" as always approve-capable — put
-  // a dead Approve button back in front of owners who delegated approval to a
-  // reviewer and left self-approve off (the default SoD setup). Fetch the flag
-  // only for the owner-only case so reviewers/admins skip the extra read.
+  // MUST mirror canUserApprove's nest-level gate (decideApproval): admin,
+  // reviewer and the owner approve other people's work. The owner does so
+  // whatever allow_self_approve says (PO-1630); the flag only lets them approve
+  // their OWN submission, which SoD keeps out of this bucket anyway.
   const roles = await resolveUserRoles(nestId, email);
-  let ok = roles.includes("admin") || roles.includes("reviewer");
-  if (!ok && roles.includes("owner")) ok = await nestAllowsSelfApprove(nestId);
+  const ok = roles.includes("admin") || roles.includes("reviewer") || roles.includes("owner");
   // Cheap bound: sweep expired entries when the map grows, so a long-running
   // server polling /me/work across many (nest, user) pairs doesn't accumulate
   // stale keys forever. O(n) but only past a threshold, amortized to nothing.
@@ -146,6 +150,8 @@ export async function buildMyWork(params: {
   const { userId, limit, offset, mentionsLimit, mentionsOffset, onlyNestId } = params;
   const sections = params.sections?.length ? params.sections : null;
   const want = (s: MyWorkSection) => !sections || sections.includes(s);
+  // Opt-in sections: computed only when named (the default inbox is unchanged).
+  const wantNamed = (s: MyWorkSection) => !!sections && sections.includes(s);
   // Reviews, deletion flags and access requests fill `items` and `waiting`.
   const wantQueue = want("items") || want("waiting");
   const me = await resolveCallerEmail(userId);
@@ -259,6 +265,8 @@ export async function buildMyWork(params: {
     target_type: r.target_type,
     level: r.level,
     run_id: r.run_id ?? null,
+    // PO-1625: an invite one member asked the owners for; requested_by is the invitee.
+    invited_by: r.invited_by ?? null,
   });
   type WorkItem =
     | ReturnType<typeof toItem>
@@ -274,9 +282,7 @@ export async function buildMyWork(params: {
   // anywhere on the nest, or the owner with self-approve), so resolve it ONCE
   // per distinct nest — not per request — in parallel. Bounded by nest count,
   // not queue length, so no per-item latency blowup.
-  // ponytail: nest-granularity check. A reviewer scoped to only one doc/tag
-  // will see that whole nest's pending items, not just their scoped docs.
-  // Tighten to per-node canUserApprove if that over-inclusion ever matters.
+  // A document or tag steward is the exception: see scopedReviews below.
   // Resolved for every nest the caller can SEE, not just nests that happen
   // to appear in this page of `requests` — pagination.total below needs
   // the full picture (a nest with pending reviews from someone else, on a
@@ -292,9 +298,23 @@ export async function buildMyWork(params: {
       ),
     ),
   );
-  const items: WorkItem[] = others
-    .filter((r) => nestApprove.get(r.nestId))
-    .map(toItem);
+  // A document or tag steward (walk-through 2, B-2): canApproveInNest says
+  // yes for the whole nest, but they decide only the documents their rows
+  // cover, and the nest itself was not given to them (permission none). Their
+  // rows in such a nest are scopedReviewQueue's (one rule with the nest's
+  // queue route), and the nest-wide bucket leaves the nest out.
+  const scopedReviews = new Map<string, typeof requests>();
+  for (const [nestId, ok] of nestApprove) {
+    if (!ok || (await resolveNestAccess(nestId, userId)).permission !== "none") continue;
+    nestApprove.set(nestId, false);
+    scopedReviews.set(nestId, (await scopedReviewQueue({ nestId, email: me, othersOnly: true })).requests);
+  }
+  const scoped = [...scopedReviews.values()].flat();
+  const items: WorkItem[] = [
+    ...others.filter((r) => nestApprove.get(r.nestId)),
+    // Not paged with the nest-wide queue: they ride the first page.
+    ...(offset === 0 ? scoped : []),
+  ].map(toItem);
   const waiting: WorkItem[] = requests
     .filter((r) => r.requestedBy === me)
     .map(toItem);
@@ -323,7 +343,7 @@ export async function buildMyWork(params: {
   );
   // Waiting on me: asks I can decide. Waiting on others: the ones I filed.
   items.push(
-    ...decidable.filter((r) => r.requester_id !== userId).map(toAccessItem),
+    ...(await readableAccessRequests(userId, me, decidable.filter((r) => r.requester_id !== userId))).map(toAccessItem),
   );
   items.sort(byNewest);
   waiting.push(
@@ -331,6 +351,19 @@ export async function buildMyWork(params: {
     ...myAccessAsks.map(toAccessItem),
   );
   waiting.sort(byNewest);
+  // Who asked, by display name (PO-1640): the rows carry an email, and every
+  // other surface (Stream, chat, the review pane) names the person. Null when
+  // they set no name, so a client shows the email.
+  // An invite ask names two people: the one asked about and the member who
+  // asked (invited_by), and both are shown by name (walk-through W-3).
+  const inviters = [...items, ...waiting].flatMap((i) => ("invited_by" in i && i.invited_by ? [i.invited_by] : []));
+  const requesterNames = await displayNames([...[...items, ...waiting].map((i) => i.requested_by), ...inviters]);
+  for (const i of [...items, ...waiting]) {
+    (i as { requested_by_name?: string | null }).requested_by_name = requesterNames.get(String(i.requested_by).toLowerCase()) ?? null;
+    if ("invited_by" in i && i.invited_by) {
+      (i as { invited_by_name?: string | null }).invited_by_name = requesterNames.get(i.invited_by.toLowerCase()) ?? null;
+    }
+  }
   // `total` from getReviewQueue counts every PENDING REVIEW across every
   // nest the caller can see — full stop, regardless of who requested it or
   // whether the caller can approve it. But items/waiting only ever surface
@@ -369,7 +402,7 @@ export async function buildMyWork(params: {
       limit: 1,
     }),
   ]);
-  const reviewTotal = approvableReviewTotal + myReviewsElsewhereTotal;
+  const reviewTotal = approvableReviewTotal + myReviewsElsewhereTotal + scoped.length;
   // Deletion flags and access requests ride the same two buckets (above)
   // but aren't paginated (both lists fetch every pending one), so folding in
   // however many are actually shown keeps the total exact regardless of
@@ -412,11 +445,15 @@ export async function buildMyWork(params: {
   // inbox keeps listing every unread row, as it always has. A comment
   // "mentioned you" row is dropped only while the Mentions section shows an
   // open mention on that node (PO-1180); document-body mentions always stay.
-  const notifications = (want("notifications") ? await listNotifications(me, { unreadOnly: true, limit: 50 }) : []).filter(
-    (n: { nest_id: string; kind: string; message?: string | null; node_id?: string | null; subject_id?: string | null }) =>
+  // Every unread row is read once: the list shows a page, the count needs all
+  // (up to UNREAD_COUNT_MAX, 2000, in listNotifications; the badge says 99+
+  // long before that).
+  const unreadNotices = (want("notifications") ? await listNotifications(me, { everyUnread: true }) : []).filter(
+    (n: { nest_id: string | null; kind: string; message?: string | null; node_id?: string | null; subject_id?: string | null }) =>
       (!onlyNestId || n.nest_id === onlyNestId) &&
       !(isCommentMentionNotice(n) && mentionNodes.has(`${n.nest_id}\u0000${n.node_id ?? n.subject_id ?? ""}`)),
   );
+  const notifications = unreadNotices.slice(0, NOTIFICATIONS_PAGE);
   // Saved channel messages (PO-1196): the caller's own list, newest saved
   // first, over the same visible nests; only while channels are on.
   const saved: SavedList | null =
@@ -426,13 +463,11 @@ export async function buildMyWork(params: {
           return { saved: [], pagination: { total: 0, limit: SAVED_PAGE_DEFAULT, offset: 0, has_more: false } };
         })
       : null;
-  // The badge's share (CU-wdqcq0658p): the same total minus what waits on
-  // others — the caller's own pending reviews and the requests they filed.
-  // Plus every open mention (all pages), each counted once.
-  const waitingOnMeTotal =
+  // What waits on others is not the caller's to decide: their own pending
+  // reviews and the requests they filed come off (CU-wdqcq0658p).
+  const decidableTotal =
     reviewTotal + requestsShown - myReviewsTotal -
-    waiting.filter((i) => i.type === "deletion" || i.type === "access").length +
-    mentionsTotal;
+    waiting.filter((i) => i.type === "deletion" || i.type === "access").length;
   // Reviews filed as urgent that this caller can decide. Counted in SQL for
   // the same reason the totals above are: the page of items may be one row.
   // Overdue and urgent tasks come from `assigned`, which is not paged, so the
@@ -444,8 +479,24 @@ export async function buildMyWork(params: {
         getReviewQueue({ status: "pending", nestIds: approvableNestIds, priority: "urgent", limit: 1 }),
         getReviewQueue({ status: "pending", nestIds: approvableNestIds, priority: "urgent", requestedByEmail: me, limit: 1 }),
       ]);
-  const urgentReviewsTotal = urgentApprovable - urgentMine;
+  const urgentReviewsTotal = urgentApprovable - urgentMine + scoped.filter((r) => r.priority === "urgent").length;
   const cap = <T>(rows: T[]): T[] => (params.sectionLimit ? rows.slice(0, params.sectionLimit) : rows);
+  // The count (PO-1679), from everything rather than from the capped lists:
+  // the badge reads a limit=1 answer. What counts is defined in myWorkTotals.
+  const deciderNestSet = new Set(deciderNestIds);
+  const deciders: Record<OpenRequest, (nestId: string) => boolean> = {
+    review: (id) => !!nestApprove.get(id) || scopedReviews.has(id),
+    deletion: (id) => !!nestManage.get(id),
+    access: (id) => deciderNestSet.has(id),
+  };
+  const totals = myWorkTotals({
+    decidable: decidableTotal,
+    openMentions: mentionsTotal,
+    openTasks: assigned.filter((a) => !a.done).length,
+    notices: unreadNotices,
+    decides: (request, nestId) => deciders[request](nestId),
+    tasksCounted: want("assigned"),
+  });
   // Team chat C2 (PO-1197): the app-wide unread summary, while chat is on.
   const chat =
     config.TEAM_CHAT_ENABLED && want("chat")
@@ -459,15 +510,28 @@ export async function buildMyWork(params: {
           return undefined;
         })
       : undefined;
+  // What waits on the caller's decision, nest by nest, only when asked for.
+  const decisions = wantNamed("decisions")
+    ? await waitingOnAcross({ userId, userEmail: me, nestName }).catch((err) => {
+        console.error("[me/work] decisions list failed", err);
+        return { items: [], total: 0, byNest: {} };
+      })
+    : null;
   const full = {
     ...(chat ? { chat } : {}),
+    // The rows are a page; `decisions_total` and `decisions_by_nest` are the
+    // counts (each nest's Stream count), which every count of them shows.
+    ...(decisions
+      ? { decisions: cap(decisions.items), decisions_total: decisions.total, decisions_by_nest: decisions.byNest }
+      : {}),
     items: cap(items),
     waiting: cap(waiting),
     notifications: cap(notifications),
     assigned: cap(assigned),
     mentions,
-    waiting_on_me_total: waitingOnMeTotal,
     urgent_reviews_total: urgentReviewsTotal,
+    // waiting_on_me_total, assigned_open_total, notifications_unread_total.
+    ...totals,
     pagination: {
       total: reviewTotal + requestsShown,
       limit,
@@ -491,6 +555,7 @@ export async function buildMyWork(params: {
   if (wantQueue) out.pagination = full.pagination;
   if (want("mentions")) out.mentions_pagination = full.mentions_pagination;
   if (saved) out.saved_pagination = saved.pagination;
+  if (decisions) Object.assign(out, { decisions_total: decisions.total, decisions_by_nest: decisions.byNest });
   return out;
 }
 

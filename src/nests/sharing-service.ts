@@ -20,7 +20,7 @@ import { isEmailish } from "../config.js";
 import { permissionLevel, type NestPermission } from "../shared/access.js";
 import type { NestCollaborator } from "../shared/types.js";
 import { assertCanGrant, permissionClass } from "../auth/seats.js";
-import { agentPrincipalOf, yieldAgentNameTo } from "../agents/principals.js";
+import { agentPrincipalOf, isAgentPrincipalEmail, yieldAgentNameTo } from "../agents/principals.js";
 
 const VALID_PERMISSIONS = ["read", "write", "admin"] as const;
 
@@ -43,12 +43,24 @@ export async function addCollaborator(params: {
   /** Request origin, for building the notification's nest link. */
   baseUrl?: string;
 }): Promise<NestCollaborator> {
+  await (await import("./system-nest-guard.js")).assertNotSystemNest(params.nestId, "share");
   const { nestId } = params;
+  // A channel's own nest (PO-1555): its people come from the channel only.
+  await (await import("../chat/chat-nests.js")).assertMembershipFollowsChannel(nestId);
   if (
     !params.permission ||
     !VALID_PERMISSIONS.includes(params.permission as any)
   ) {
     throw new ValidationError("permission must be read, write, or admin");
+  }
+
+  // A hired agent never adds people, over REST or MCP: a writer's invite
+  // right doesn't pass to the agent they hired (PO-1692).
+  if (
+    isAgentPrincipalEmail(params.grantedByEmail) ||
+    (params.grantedByUserId && (await agentPrincipalOf(params.grantedByUserId)))
+  ) {
+    throw new ForbiddenError("An agent can't add people to a nest. Ask a person on the nest to share it.");
   }
 
   // Escalation cap — no granting above your own level. Checked before any
@@ -163,6 +175,10 @@ export async function addCollaborator(params: {
     [collabId, nestId, userId, params.permission, granterId],
   );
   await yieldAgentNameTo(nestId, userId);
+  // Cold start story 2 (PO-1550, EX-21): both keep the name; the owner is told.
+  await (await import("../channels/nest-agent-name.js")).noteNestAgentNameClash(nestId, userId);
+  // The nest's chat is theirs now: #general, live screens, channel nests (PO-1853, PO-1681, PO-1555).
+  await (await import("./lost-access.js")).settleGainedAccess(nestId, [userId]);
 
   const shareNestName = await nestName(nestId);
   void notifyNestEvent(
@@ -207,11 +223,14 @@ export async function addCollaborator(params: {
       permission: params.permission,
       by: params.grantedByEmail || undefined,
     }, { nestId });
-    void notifyNestInvite({
+    const granter = (await db.get("SELECT name, email FROM users WHERE id = ?", [granterId])) as { name?: string | null; email?: string } | undefined;
+    // Awaited, unlike the email: a local insert, there for their very next inbox read.
+    await notifyNestInvite({
       nestId,
       inviteeEmail,
       permission: params.permission,
       nestName: shareNestName,
+      by: granter?.name?.trim() || granter?.email || null,
     });
   }
 

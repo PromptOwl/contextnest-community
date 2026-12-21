@@ -50,7 +50,7 @@ export function StewardsTab({ nestId, canManage, currentUserEmail, onAssign, onR
         <CardContent className="text-xs text-muted-foreground space-y-2 leading-relaxed">
           <p>
             <strong className="text-foreground">New documents start as drafts.</strong>{" "}
-            They're not available to AI queries until a steward approves them.
+            They're not available to AI queries until a reviewer publishes them.
           </p>
           <p>
             <strong className="text-foreground">Stewards</strong> are people you name to
@@ -64,9 +64,9 @@ export function StewardsTab({ nestId, canManage, currentUserEmail, onAssign, onR
           <p>
             <strong className="text-foreground">Viewers</strong> have read access;{" "}
             <strong className="text-foreground">editors</strong> can edit;{" "}
-            <strong className="text-foreground">reviewers</strong> can approve/reject. The
+            <strong className="text-foreground">reviewers</strong> can publish, send back or reject. The
             nest owner holds full stewardship authority over all documents. Authors can't
-            approve their own work.
+            publish their own work.
           </p>
         </CardContent>
       </Card>
@@ -149,8 +149,8 @@ export function StewardsTab({ nestId, canManage, currentUserEmail, onAssign, onR
           ) : stewards.length === 0 ? (
             <div className="text-sm space-y-3 py-2">
               <p className="text-muted-foreground leading-relaxed">
-                No delegated stewards yet, so every draft needs the nest owner to approve.
-                Add an editor or reviewer to delegate approvals for a tag or a document.
+                No delegated stewards yet, so every draft needs the nest owner to publish it.
+                Add an editor or reviewer to delegate reviews for a tag or a document.
               </p>
               {canManage && (
                 <Button variant="outline" size="sm" className="w-full" onClick={onAssign}>

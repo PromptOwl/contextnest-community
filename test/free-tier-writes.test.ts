@@ -8,6 +8,7 @@
  * per-nest MCP, and workflow runs.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { randomUUID } from "node:crypto";
 import { setupTestEnv, createTestApp, jsonRequest, seedPeople } from "./helpers.js";
 import { FREE_TIER_MAX_USERS } from "../src/auth/free-tier.js";
 
@@ -93,6 +94,56 @@ beforeAll(async () => {
 afterAll(() => {
   delete process.env.FEATURE_WORKFLOW_PLANE;
   env.cleanup();
+});
+
+describe("po-1807 editors count toward the Free tier", () => {
+  it("po-1807 Q1 an unlicensed server with 10 or fewer seats including editors still accepts writes, and with more than 10 seats including editors it refuses them with FREE_TIER_EXCEEDED_MESSAGE", async () => {
+    const { FREE_TIER_EXCEEDED_MESSAGE } = await import("../src/auth/free-tier.js");
+    const { getDb } = await import("../src/db/client.js");
+    const db = getDb();
+    const owner = ((await db.get("SELECT user_id FROM nests WHERE id = ?", [nestId])) as { user_id: string }).user_id;
+    const added: string[] = [];
+    const addEditor = async () => {
+      const id = randomUUID();
+      added.push(id);
+      await db.run("INSERT INTO users (id, email, name, password_hash) VALUES (?, ?, ?, ?)", [id, `editor-${id}@example.com`, null, "x"]);
+      await db.run(
+        "INSERT INTO nest_collaborators (id, nest_id, user_id, permission, granted_by) VALUES (?, ?, ?, 'write', ?)",
+        [randomUUID(), nestId, id, owner],
+      );
+    };
+    overrides.valid = false;
+    try {
+      // Given: no license, and editors (not owners) filling the Free tier's seats.
+      const room = FREE_TIER_MAX_USERS - (await peopleCount());
+      for (let i = 0; i < room; i++) await addEditor();
+      expect(await peopleCount()).toBe(FREE_TIER_MAX_USERS);
+      // Then: writes still work.
+      const within = await writeEverywhere();
+      expect(within.restNode.status).toBe(201);
+      expect(within.nestMcp.status).toBe(200);
+      // When: one more editor.
+      await addEditor();
+      // Then: every surface refuses writes, saying why.
+      const w = await writeEverywhere();
+      expect(w.restNest.status).toBe(503);
+      expect(w.restNest.data.reason).toContain(FREE_TIER_EXCEEDED_MESSAGE);
+      expect(w.restNode.status).toBe(503);
+      expect(w.restNode.data.reason).toContain(FREE_TIER_EXCEEDED_MESSAGE);
+      expect(w.serverMcp.text).toContain(FREE_TIER_EXCEEDED_MESSAGE);
+      expect(w.nestMcp.status).toBe(503);
+      expect(w.nestMcp.text).toContain(FREE_TIER_EXCEEDED_MESSAGE);
+      expect(w.runStep.status).toBe(403);
+      expect(w.runStep.data.error).toContain(FREE_TIER_EXCEEDED_MESSAGE);
+    } finally {
+      // The file's suites share one server: take the count back down.
+      for (const id of added) {
+        await db.run("DELETE FROM nest_collaborators WHERE user_id = ?", [id]);
+        await db.run("DELETE FROM users WHERE id = ?", [id]);
+      }
+      delete overrides.valid;
+    }
+  });
 });
 
 describe("no license, 10 or fewer people", () => {

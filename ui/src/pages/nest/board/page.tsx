@@ -11,6 +11,7 @@ export default function BoardPage() {
       isArchived={nest.isArchived}
       onBack={nest.leaveNest}
       onOpenDocument={nest.openDocument}
+      focusCard={nest.focusCard}
     />
   );
 }

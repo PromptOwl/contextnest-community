@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { agentPrincipalOf } from "../agents/principals.js";
-import { dropPersonalPinsIfGone } from "../nodes/doc-pins.js";
+import { settleLostAccess } from "./lost-access.js";
 import { isSystemUser } from "../auth/systems.js";
 import { getDb } from "../db/client.js";
 import type { AuthEnv } from "../auth/middleware.js";
@@ -16,7 +16,7 @@ import {
 import { resolveCallerEmail } from "../governance/access-guard.js";
 import { addCollaborator } from "./sharing-service.js";
 import { assertCanGrant, permissionClass } from "../auth/seats.js";
-import { canSeeRoster, listNestPeople } from "./people-service.js";
+import { listNestPeople, mentionablePeople, mayNameByUserId } from "./people-service.js";
 import { setReaderMode } from "./service.js";
 import { setNestVisibility } from "./visibility-service.js";
 import {
@@ -77,6 +77,11 @@ sharingRoutes.post("/collaborators", async (c) => {
     permission?: string;
   }>();
 
+  // An id names only someone the caller already works with; any other id
+  // answers as one that belongs to nobody (rollup 4 red team R-1).
+  if (body.user_id && !(await mayNameByUserId(c.get("userId"), body.user_id))) {
+    throw new ValidationError("User not found");
+  }
   const collab = await addCollaborator({
     nestId: c.req.param("nestId")!,
     email: body.email,
@@ -103,6 +108,8 @@ sharingRoutes.post("/collaborators", async (c) => {
 // PATCH /nests/:nestId/collaborators/:collabId — admin-only (access guard).
 // Changing an existing collaborator's level stays an admin-tier action.
 sharingRoutes.patch("/collaborators/:collabId", async (c) => {
+  // A channel's own nest (PO-1555): roles follow the parent nest.
+  await (await import("../chat/chat-nests.js")).assertMembershipFollowsChannel(c.req.param("nestId")!);
   const body = await c.req.json<{ permission?: string }>();
   if (!body.permission || !["read", "write", "admin"].includes(body.permission)) {
     throw new ValidationError("permission must be read, write, or admin");
@@ -110,9 +117,9 @@ sharingRoutes.patch("/collaborators/:collabId", async (c) => {
 
   const db = getDb();
   const row = (await db.get(
-    "SELECT user_id FROM nest_collaborators WHERE id = ? AND nest_id = ?",
+    "SELECT c.user_id, c.permission, u.email FROM nest_collaborators c LEFT JOIN users u ON u.id = c.user_id WHERE c.id = ? AND c.nest_id = ?",
     [c.req.param("collabId")!, c.req.param("nestId")!],
-  )) as { user_id: string } | undefined;
+  )) as { user_id: string; permission: string; email?: string } | undefined;
   // A system stays a viewer or editor — never a nest admin (CU-wdqcq0538g).
   if (row && body.permission === "admin" && (await isSystemUser(row.user_id))) {
     throw new ValidationError("A system can be a viewer or an editor, never a nest admin.");
@@ -121,7 +128,12 @@ sharingRoutes.patch("/collaborators/:collabId", async (c) => {
   if (row && body.permission === "admin" && (await agentPrincipalOf(row.user_id))) {
     throw new ValidationError("A hired agent can be a viewer or an editor, never a nest admin.");
   }
-  if (row) await assertCanGrant([{ userId: row.user_id, next: permissionClass(body.permission) }]);
+  // `from` is this collaborator's level here, never their seat elsewhere (PO-1637).
+  if (row) {
+    await assertCanGrant([
+      { userId: row.user_id, next: permissionClass(body.permission), email: row.email, from: permissionClass(row.permission) },
+    ]);
+  }
   // Scope to the nest in the URL — the guard authorised the caller against
   // THIS nest, so the row we touch must belong to it (a bare `id =` match
   // would let an admin of nest A mutate a collaborator row from nest B).
@@ -134,6 +146,8 @@ sharingRoutes.patch("/collaborators/:collabId", async (c) => {
   if (info.changes === 0) {
     throw new NotFoundError("Collaborator not found");
   }
+  // A new tier here is a new tier in its channels' own nests (PO-1555).
+  await (await import("../chat/chat-nests.js")).syncChatNestsOfParent(c.req.param("nestId")!);
   return c.json({ updated: true });
 });
 
@@ -142,6 +156,8 @@ sharingRoutes.patch("/collaborators/:collabId", async (c) => {
 sharingRoutes.delete("/collaborators/:collabId", async (c) => {
   const db = getDb();
   const nestId = c.req.param("nestId")!;
+  // A channel's own nest (PO-1555): remove the person from the channel instead.
+  await (await import("../chat/chat-nests.js")).assertMembershipFollowsChannel(nestId);
   // Whose row it is, so their personal document pins here can go with it.
   const target = (await db.get(
     "SELECT user_id FROM nest_collaborators WHERE id = ? AND nest_id = ?",
@@ -156,10 +172,9 @@ sharingRoutes.delete("/collaborators/:collabId", async (c) => {
   if (info.changes === 0) {
     throw new NotFoundError("Collaborator not found");
   }
-  // Removed from the nest → their personal document pins in it go too
-  // (CU-wdqcq02crw) — unless they still reach it another way. Same rule as
-  // leaving it themselves (dropPersonalPinsIfGone).
-  if (target?.user_id) await dropPersonalPinsIfGone(nestId, target.user_id);
+  // They keep nothing here unless they still reach the nest another way: the
+  // one rule every removal path runs (nests/lost-access.ts).
+  if (target?.user_id) await settleLostAccess(nestId, [target.user_id]);
   return c.json({ removed: true });
 });
 
@@ -175,16 +190,14 @@ sharingRoutes.delete("/collaborators/:collabId", async (c) => {
 sharingRoutes.get("/mentionable", async (c) => {
   const nestId = c.req.param("nestId")!;
   const userId = c.get("userId");
-  const people = await listNestPeople(nestId);
   // A server admin (and any write-tier caller) is not necessarily a listed
   // person — canSeeRoster doesn't lock them out of their own nest's picker.
-  if (!(await canSeeRoster(nestId, userId, await resolveCallerEmail(userId), people))) {
-    throw new ForbiddenError("Only people on this nest can see its roster");
-  }
+  const people = await mentionablePeople(nestId, userId, await resolveCallerEmail(userId));
+  if (!people) throw new ForbiddenError("Only people on this nest can see its roster");
   // Name + email only: the picker shows a person and inserts their address.
   // `source` (owner/collaborator/team/steward/grant) stays out — how someone
   // got access is not the mention picker's business. Nest people only, never
-  // the server directory (PO-1228): a typed email still invites via findDirectoryPerson.
+  // the server directory (PO-1228). A typed email off the nest reaches nobody (PO-1597).
   return c.json({
     people: people.map((p) => ({ email: p.email, name: p.name, member: true })),
   });

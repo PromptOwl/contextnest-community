@@ -5,7 +5,7 @@
  * rules in ui/src/lib/nest-overview.ts). It shows the nest description, a facts
  * line (documents, folders, edited this week and, on a governed nest, AI ready
  * and pending review), the Contents tree and a Recently edited card. A nest with
- * neither documents nor folders shows "Add the first page" instead.
+ * neither documents nor folders shows the shared empty state instead (PO-1853 EX-6).
  *
  * In the Contents tree a folder with documents expands in place; an empty one
  * opens in the Documents tab. A folder row's actions (New document in, Open in
@@ -33,7 +33,7 @@ class NestOverviewPage {
 
     // ── Empty nest ────────────────────────────────────────────────────────
     this.emptyDescription = this.main.getByTestId('nest-overview-description');
-    this.emptyHeading = this.overview.getByRole('heading', { name: 'Add the first page' });
+    this.emptyHeading = this.overview.getByTestId('empty-nest');
     this.dropHint = this.overview.getByText('You can also drop files anywhere on this page.');
 
     // ── Where the Overview's actions lead ─────────────────────────────────
@@ -73,7 +73,7 @@ class NestOverviewPage {
     return (await this.facts.locator(':scope > *').allInnerTexts()).map((t) => t.trim());
   }
 
-  /** A fact that is a link (e.g. "1 pending review"). */
+  /** A fact that is a link (e.g. "1 in review"). */
   factLink(text) {
     return this.facts.getByRole('button', { name: text, exact: true });
   }

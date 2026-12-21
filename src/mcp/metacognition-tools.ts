@@ -2,7 +2,7 @@
  * Metacognition over MCP (CU-wdqcq05rqq): list, suggest, preview, configure, run
  * and remove metacognition agents from a harness like Claude, without
  * hand-written REST calls. One operation per tool: preview is the read-only
- * check, configure saves. configure's old dry_run stays for existing callers.
+ * check, configure saves. configure's old dry_run is refused (po-1148).
  *
  * Each tool calls the same operation in metacognition/manage.ts that the REST
  * route calls — the agent-document check, parseConfig, the owner pinning, the
@@ -32,15 +32,25 @@ import {
   validateAgentConfig,
   configureAgent,
   removeAgent,
-  runAgent,
+  startAgentRun,
   suggestAgentConfig,
+  isMetacognitionAgent,
 } from "../metacognition/manage.js";
 import type { McpToolContext, ToolResult } from "./tools.js";
+import { z } from "zod";
+import { mcpInputSchema } from "../workflow/agent-event-schema.js";
 
 const AGENT_REF = {
   type: "string",
   description: 'Node id of the agent document, e.g. "nodes/archivist" (context_metacognition_list shows them).',
 } as const;
+
+// A zod schema, not an inline literal (lint:mcp-schemas).
+const ScheduleInput = z.object({
+  agent: z.string().describe(AGENT_REF.description),
+  every_minutes: z.number().int().optional().describe("Minutes between runs, 5 to 10080"),
+  enabled: z.boolean().optional().describe("false pauses the schedule; the agent can still be run now"),
+});
 
 /** The PUT body's fields — also the allow-list of what configure passes to parseConfig. */
 const CONFIG_PROPERTIES = {
@@ -51,13 +61,13 @@ const CONFIG_PROPERTIES = {
   },
   caps: { type: "object", description: "{ max_steps?, max_tokens?, max_seconds?, max_proposals?, max_comments? }" },
   feeds: { type: "array", items: { type: "object" }, description: "[{ name, url }] — public https feeds it reads as untrusted data" },
-  mcp_servers: { type: "array", items: { type: "object" }, description: "[{ name, url, allowed_tools: string[], auth_env? }]" },
+  mcp_servers: { type: "array", items: { type: "object" }, description: "[{ name, url, allowed_tools: string[], auth_env?, read_tools?: string[], hootie_use?: admin|write|read }]" },
   model: { type: "string", description: "Model override (default: the nest's Hootie model)" },
   notify: {
     type: "object",
     description: '{ recipients: ("owner"|"reviewers"|member email)[], channels: ("email"|"connectors")[], max_per_run? } — default: nobody',
   },
-  enabled: { type: "boolean", description: "false keeps the settings but stops it running (default true)" },
+  enabled: { type: "boolean", description: "false keeps the settings but stops it running (default true). Sent alone to a saved agent, it pauses or resumes it and keeps every other setting." },
 } as const;
 
 const EXAMPLE_BODY = JSON.stringify({
@@ -67,7 +77,7 @@ const EXAMPLE_BODY = JSON.stringify({
   caps: { max_proposals: 5, max_comments: 5 },
 });
 
-/** Preview's arguments. configure takes these plus the deprecated dry_run. */
+/** Preview's arguments. configure takes these plus dry_run, which it refuses. */
 const CONFIG_INPUT = {
   type: "object",
   properties: { agent: AGENT_REF, ...CONFIG_PROPERTIES },
@@ -79,7 +89,7 @@ const CONFIG_FIELDS_HELP =
   "Fields (the same body as PUT /nests/:id/metacognition/:node): persona {name, avatar: an emoji or up to 4 letters, never a URL}; " +
   "scope {read: folders it may read, [] = the whole nest; propose: folders it may suggest edits in, inside read — " +
   '[] = no edits, comments only; ["*"] = anywhere it reads}; caps {max_steps, max_tokens, max_seconds, max_proposals, max_comments} ' +
-  "(clamped to server limits); feeds [{name, url: public https}]; mcp_servers [{name, url, allowed_tools: [...], auth_env?: MCP_*}]; " +
+  "(clamped to server limits); feeds [{name, url: public https}]; mcp_servers [{name, url, allowed_tools: [...], auth_env?: MCP_*, read_tools?: [...] (the allowed tools that only read: Home's Hootie runs these without asking, every other one waits on a Confirm), hootie_use?: admin|write|read (who besides owners/admins may use it from Home's Hootie: its read_tools only)}]; " +
   "model (default: the nest's); notify {recipients: owner | reviewers | a member's email, channels: email | connectors, max_per_run} " +
   "(default: nobody); enabled (default true). Unknown fields are ignored.";
 
@@ -120,7 +130,7 @@ export const METACOGNITION_TOOL_DEFINITIONS = [
       "The document must be type agent, and the server runs its APPROVED text as the agent's instructions (an unapproved agent document is skipped at run time). " +
       "ALWAYS call context_metacognition_preview first and show the user its summary; save only once they confirm. " +
       `${CONFIG_FIELDS_HELP} The agent never publishes: every change it ` +
-      `makes goes to a reviewer. Owner/admin only. dry_run is deprecated, use context_metacognition_preview. Example: ${EXAMPLE_BODY}`,
+      `makes goes to a reviewer. Owner/admin only. To check a config without saving, use context_metacognition_preview. Example: ${EXAMPLE_BODY}`,
     inputSchema: {
       ...CONFIG_INPUT,
       properties: {
@@ -128,7 +138,7 @@ export const METACOGNITION_TOOL_DEFINITIONS = [
         dry_run: {
           type: "boolean",
           description:
-            "Deprecated: use context_metacognition_preview. Kept for existing callers: true saves nothing and answers as preview does. Must be a JSON boolean.",
+            "Removed: use context_metacognition_preview. A call that sends dry_run is refused and saves nothing.",
         },
       },
     },
@@ -150,6 +160,14 @@ export const METACOGNITION_TOOL_DEFINITIONS = [
       },
       required: ["agent"],
     },
+  },
+  {
+    name: "context_metacognition_schedule",
+    description:
+      "Read or set a metacognition agent's schedule (the same row as /nests/:id/schedules). With only agent, returns its schedule " +
+      "(every_minutes, enabled, last_run_at, next_due_at) or none. With every_minutes (5 to 10080; 1440 = daily, 10080 = weekly) and/or enabled, " +
+      "creates or changes it: every scheduled run calls the model and spends the nest's budget. Owner/admin only.",
+    inputSchema: mcpInputSchema(ScheduleInput),
   },
   {
     name: "context_metacognition_remove",
@@ -193,12 +211,12 @@ function configBody(args: Record<string, any>): Record<string, unknown> {
 }
 
 /** Validate and summarize; never saves. `next` tells the harness how to save. */
-async function previewConfig(args: Record<string, any>, ctx: McpToolContext, next: string, dryRun = false): Promise<ToolResult> {
+async function previewConfig(args: Record<string, any>, ctx: McpToolContext, next: string): Promise<ToolResult> {
   const v = await validateAgentConfig(ctx.nestId, agentArg(args), configBody(args));
   const summary = summarizeConfig(v.config, { enabled: v.enabled });
   return {
-    text: `${dryRun ? "Dry run — nothing" : "Nothing"} saved.\n\n${summary}\n\nShow the user this summary; ${next}.`,
-    data: { ...(dryRun && { dry_run: true }), saved: false, node_id: v.nodeId, enabled: v.enabled, config: v.config, summary },
+    text: `Nothing saved.\n\n${summary}\n\nShow the user this summary; ${next}.`,
+    data: { saved: false, node_id: v.nodeId, enabled: v.enabled, config: v.config, summary },
   };
 }
 
@@ -267,13 +285,12 @@ export async function runMetacognitionTool(
       case "context_metacognition_configure": {
         // The PUT body is exactly its own fields: nothing a wrapper adds to the
         // call (nest, client, confirm_billing, …) reaches parseConfig.
-        const { dry_run } = args;
         const body = configBody(args);
-        // Fail closed: a dry_run of "true" or 1 must never read as "save it".
-        if (dry_run !== undefined && typeof dry_run !== "boolean") {
-          throw new ValidationError("dry_run must be true or false");
+        // dry_run is removed (po-1148). It stays declared so it is not stripped:
+        // an old dry_run call is refused, never read as "save it".
+        if (args.dry_run !== undefined) {
+          throw new ValidationError("dry_run is no longer supported on context_metacognition_configure. Call context_metacognition_preview to check a config; nothing was saved.");
         }
-        if (dry_run === true) return previewConfig(args, ctx, "call again without dry_run to save it", true);
         const agent = await configureAgent({
           nestId: ctx.nestId,
           nodeId: agentArg(args),
@@ -299,7 +316,7 @@ export async function runMetacognitionTool(
         };
       }
       case "context_metacognition_run": {
-        const started = await runAgent({
+        const started = await startAgentRun({
           nestId: ctx.nestId,
           nodeId: agentArg(args),
           triggeredBy: await resolveCallerEmail(ctx.userId),
@@ -309,6 +326,19 @@ export async function runMetacognitionTool(
           text: `Started ${agentArg(args)} (run ${started.run_id}). The server runs it; follow it with workflow_run_get.`,
           data: started,
         };
+      }
+      case "context_metacognition_schedule": {
+        const node = agentArg(args);
+        if (!(await isMetacognitionAgent(ctx.nestId, node))) throw new NotFoundError(`${node} is not a metacognition agent`);
+        const { agentSchedule, setAgentSchedule } = await import("../workflow/schedule-routes.js");
+        const change = args.every_minutes !== undefined || args.enabled !== undefined;
+        const schedule = change
+          ? await setAgentSchedule(ctx.nestId, node, { every_minutes: args.every_minutes, enabled: args.enabled }, await resolveCallerEmail(ctx.userId))
+          : await agentSchedule(ctx.nestId, node);
+        const said = schedule
+          ? `every ${schedule.every_minutes} minutes${schedule.enabled ? `, next run ${schedule.next_due_at}` : ", paused"}`
+          : "no schedule (it runs only when started)";
+        return { text: `${node}: ${change ? "schedule saved, " : ""}${said}.`, data: { schedule } };
       }
       case "context_metacognition_remove": {
         await removeAgent(ctx.nestId, agentArg(args));

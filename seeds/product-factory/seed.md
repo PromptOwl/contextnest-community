@@ -67,6 +67,7 @@ nodes:
   - { id: seeds/product-factory/standards/prd, target: standards/prd }
   - { id: seeds/product-factory/standards/code-and-tests, target: standards/code-and-tests }
   - { id: seeds/product-factory/standards/evaluation, target: standards/evaluation }
+  - { id: seeds/product-factory/build-an-app, target: build-an-app }
 ---
 The `product-factory` recipe. A nest made from it has the pipeline's
 folders, five standards, a runbook to start from, a Build pipeline board with

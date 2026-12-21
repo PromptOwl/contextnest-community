@@ -146,9 +146,9 @@ describe("who sees the tools", () => {
     }
   });
 
-  it("the configure description tells a harness to dry-run first and needs an approved agent document", async () => {
+  it("the configure description tells a harness to preview first and needs an approved agent document", async () => {
     const configure = (await listTools(owner.apiKey)).find((t) => t.name === "context_metacognition_configure")!;
-    expect(configure.description).toMatch(/dry_run/);
+    expect(configure.description).toContain("context_metacognition_preview");
     expect(configure.description).toMatch(/summary/i);
     expect(configure.description).toMatch(/type agent/i);
     expect(configure.description).toMatch(/approved/i);
@@ -186,17 +186,22 @@ describe("one operation per tool (OpenAI review)", () => {
   it("preview refuses what configure would refuse, with the same message", async () => {
     const bad = { agent: "nodes/scout", persona: { name: "A", avatar: "https://x.test/a.png" } };
     const preview = await call("context_metacognition_preview", bad);
-    const dryRun = await call("context_metacognition_configure", { ...bad, dry_run: true });
+    const configure = await call("context_metacognition_configure", bad);
     expect(preview.result?.isError).toBe(true);
-    expect(text(preview)).toBe(text(dryRun));
+    expect(text(preview)).toBe(text(configure));
   });
 
-  it("configure still honours dry_run for existing callers, and says it is deprecated", async () => {
+  it("po-1148: configure refuses dry_run, names preview, and saves nothing", async () => {
     const configure = await described("context_metacognition_configure");
-    expect(configure.inputSchema.properties.dry_run.description).toMatch(/deprecated/i);
     expect(configure.inputSchema.properties.dry_run.description).toContain("context_metacognition_preview");
-    const r = await call("context_metacognition_configure", { agent: "nodes/scout", ...CONFIG, dry_run: true });
-    expect(r.result.structuredContent.saved).toBe(false);
+    for (const dry_run of [true, false]) {
+      const r = await call("context_metacognition_configure", { agent: "nodes/scout", ...CONFIG, dry_run });
+      expect(r.result?.isError).toBe(true);
+      expect(r.result.structuredContent.code).toBe("VALIDATION_FAILED");
+      expect(text(r)).toContain("context_metacognition_preview");
+    }
+    const rest = await jsonRequest(app, "GET", `/nests/${nestId}/metacognition`, undefined, owner.apiKey);
+    expect(rest.data.agents.map((a: any) => a.node_id)).not.toContain("nodes/scout");
   });
 
   it("each tool states its one operation and its side effects", async () => {
@@ -268,16 +273,15 @@ describe("context_metacognition_suggest", () => {
 describe("context_metacognition_configure", () => {
   it("passes notify through to parseConfig, as the PUT body does", async () => {
     const notify = { recipients: ["owner"], channels: ["connectors"], max_per_run: 2 };
-    const r = await call("context_metacognition_configure", { agent: "nodes/archivist", ...CONFIG, notify, dry_run: true });
+    const r = await call("context_metacognition_preview", { agent: "nodes/archivist", ...CONFIG, notify });
     expect(isError(r)).toBe(false);
     expect(r.result.structuredContent.config.notify).toEqual(notify);
   });
 
-  it("dry_run validates and summarizes without saving", async () => {
-    const r = await call("context_metacognition_configure", { agent: "nodes/archivist", ...CONFIG, dry_run: true });
+  it("preview validates and summarizes the normalized config without saving", async () => {
+    const r = await call("context_metacognition_preview", { agent: "nodes/archivist", ...CONFIG });
     expect(isError(r)).toBe(false);
     const data = r.result.structuredContent;
-    expect(data.dry_run).toBe(true);
     expect(data.saved).toBe(false);
     // The normalized config: defaults filled in, caps clamped.
     expect(data.config.persona).toEqual({ name: "Archivist", avatar: "🦉" });
@@ -291,11 +295,11 @@ describe("context_metacognition_configure", () => {
     expect(after.status).toBe(404);
   });
 
-  it("dry_run that isn't a boolean is refused, never treated as a save", async () => {
+  it("a dry_run of any value is refused, never treated as a save", async () => {
     for (const dry_run of ["true", 1, "yes", null]) {
       const r = await call("context_metacognition_configure", { agent: "nodes/archivist", ...CONFIG, dry_run });
       expect(r.result?.isError, JSON.stringify(dry_run)).toBe(true);
-      expect(text(r)).toBe("dry_run must be true or false");
+      expect(text(r)).toContain("context_metacognition_preview");
     }
     const after = await jsonRequest(app, "GET", `/nests/${nestId}/metacognition/nodes/archivist`, undefined, owner.apiKey);
     expect(after.status).toBe(404);
@@ -309,8 +313,8 @@ describe("context_metacognition_configure", () => {
     ]) {
       const rest = await jsonRequest(app, "PUT", `/nests/${nestId}/metacognition/nodes/archivist`, bad, owner.apiKey);
       expect(rest.status).toBe(400);
-      for (const dry_run of [true, false]) {
-        const r = await call("context_metacognition_configure", { agent: "nodes/archivist", ...bad, dry_run });
+      for (const tool of ["context_metacognition_preview", "context_metacognition_configure"]) {
+        const r = await call(tool, { agent: "nodes/archivist", ...bad });
         expect(r.result?.isError, JSON.stringify(bad)).toBe(true);
         expect(text(r)).toBe(rest.data.error);
       }
@@ -321,7 +325,7 @@ describe("context_metacognition_configure", () => {
   });
 
   it("refuses a document that isn't an agent, as REST does", async () => {
-    const r = await call("context_metacognition_configure", { agent: "nodes/gtm/pricing", ...CONFIG, dry_run: true });
+    const r = await call("context_metacognition_configure", { agent: "nodes/gtm/pricing", ...CONFIG });
     expect(r.result?.isError).toBe(true);
     expect(text(r)).toMatch(/only an agent document can be a metacognition agent/);
   });
@@ -340,7 +344,7 @@ describe("context_metacognition_configure", () => {
   });
 
   it("an admin collaborator may configure one too", async () => {
-    const r = await call("context_metacognition_configure", { agent: "nodes/archivist", ...CONFIG, dry_run: true }, admin.apiKey);
+    const r = await call("context_metacognition_preview", { agent: "nodes/archivist", ...CONFIG }, admin.apiKey);
     expect(isError(r)).toBe(false);
   });
 });
@@ -395,7 +399,7 @@ describe("system keys", () => {
     const rest = await jsonRequest(app, "GET", `/nests/${nestId}/metacognition`, undefined, systemKey);
     expect(rest.status).toBe(403);
     for (const name of TOOLS) {
-      const out = await direct(name, { agent: "nodes/archivist", ...CONFIG, dry_run: true }, { userId: systemUserId, email: "sys" });
+      const out = await direct(name, { agent: "nodes/archivist", ...CONFIG }, { userId: systemUserId, email: "sys" });
       expect(out.isError, name).toBe(true);
       expect(outText(out), name).toBe(rest.data.error);
     }
@@ -482,6 +486,55 @@ describe("metacognition is owner/admin only on REST too", () => {
     expect(text(ok)).toContain('"stats"');
   });
 
+  it("a writer sees no metacognition run in workflow_runs_list or workflow_run_get (PO-1558 hidden)", async () => {
+    const own = JSON.parse(text(await call("workflow_runs_list", { agent: "nodes/archivist" })));
+    expect(own.runs.length).toBeGreaterThan(0);
+    const runId = own.runs[0].id;
+    const list = JSON.parse(text(await call("workflow_runs_list", { agent: "nodes/archivist" }, editor.apiKey)));
+    expect(list.runs).toEqual([]);
+    const get = await call("workflow_run_get", { run_id: runId }, editor.apiKey);
+    expect(isError(get)).toBe(true);
+    expect(text(get)).toMatch(/not found/i);
+    expect(isError(await call("workflow_run_get", { run_id: runId }))).toBe(false);
+  });
+
+  it("a writer can't step, close or cancel a metacognition run over MCP: it is not found, and nothing changes (PO-1558 hidden)", async () => {
+    const own = JSON.parse(text(await call("workflow_runs_list", { agent: "nodes/archivist" })));
+    const runId = own.runs[0].id;
+    const before = JSON.parse(text(await call("workflow_run_get", { run_id: runId })));
+    for (const [tool, args] of [
+      ["context_agent_run_step", { run_id: runId, action: "outcome", detail: { kind: "noted" } }],
+      ["context_agent_run_close", { run_id: runId, status: "cancelled" }],
+      ["workflow_run_step", { run_id: runId, action: "read" }],
+      ["workflow_run_close", { run_id: runId, status: "cancelled" }],
+    ] as const) {
+      const r = await call(tool, args, editor.apiKey);
+      expect(isError(r), tool).toBe(true);
+      expect(text(r), tool).toMatch(/not found/i);
+    }
+    const after = JSON.parse(text(await call("workflow_run_get", { run_id: runId })));
+    expect(after.run.status).toBe(before.run.status);
+    expect(after.steps.length).toBe(before.steps.length);
+    // The owner sees it, but the server writes its trace: no step from outside, as on REST.
+    const ownerStep = await call("workflow_run_step", { run_id: runId, action: "read" });
+    expect(isError(ownerStep)).toBe(true);
+    expect(text(ownerStep)).toMatch(/executed by the server/);
+  });
+
+  it("a writer sees no metacognition run in the ledger, its trace or its rollups either (PO-1558 hidden)", async () => {
+    const own = JSON.parse(text(await call("context_agent_ledger", { agent: "nodes/archivist" })));
+    const entry = own.entries.find((e: any) => e.agent?.source === "metacognition");
+    expect(entry, JSON.stringify(own)).toBeTruthy();
+    const theirs = JSON.parse(text(await call("context_agent_ledger", { agent: "nodes/archivist" }, editor.apiKey)));
+    expect(theirs.entries).toEqual([]);
+    const trace = await call("context_agent_ledger_trace", { entry_id: entry.entry_id }, editor.apiKey);
+    expect(isError(trace)).toBe(true);
+    expect(text(trace)).toMatch(/not found/i);
+    expect(isError(await call("context_agent_ledger_trace", { entry_id: entry.entry_id }))).toBe(false);
+    const roll = text(await call("context_agent_rollups", {}, editor.apiKey));
+    expect(roll).not.toContain("nodes/archivist");
+  });
+
   it("a writer can't point a schedule or a hook at a metacognition agent", async () => {
     const sch = await jsonRequest(app, "POST", `/nests/${nestId}/schedules`, { agent_node: "nodes/archivist", every_minutes: 60 }, editor.apiKey);
     expect(sch.status).toBe(403);
@@ -507,13 +560,15 @@ describe("metacognition is owner/admin only on REST too", () => {
     const created = await jsonRequest(app, "POST", `/nests/${nestId}/schedules`, { agent_node: "nodes/archivist", every_minutes: 60, enabled: false }, owner.apiKey);
     expect(created.status).toBe(201);
     const id = created.data.schedule.id;
+    // To a writer the schedule isn't there (PO-1725, rollup 4): 404, not 403.
     const patch = await jsonRequest(app, "PATCH", `/nests/${nestId}/schedules/${id}`, { enabled: true, every_minutes: 5 }, editor.apiKey);
-    expect(patch.status).toBe(403);
+    expect(patch.status).toBe(404);
     const byOwner = await jsonRequest(app, "PATCH", `/nests/${nestId}/schedules/${id}`, { every_minutes: 120 }, owner.apiKey);
     expect(byOwner.status).toBe(200);
-    // Stopping spend stays at write: a writer may still delete it.
+    // Deleting it is owner/admin too (PO-1725): to a writer it isn't there.
     const del = await jsonRequest(app, "DELETE", `/nests/${nestId}/schedules/${id}`, undefined, editor.apiKey);
-    expect(del.status).toBe(200);
+    expect(del.status).toBe(404);
+    expect((await jsonRequest(app, "DELETE", `/nests/${nestId}/schedules/${id}`, undefined, owner.apiKey)).status).toBe(200);
   });
 });
 

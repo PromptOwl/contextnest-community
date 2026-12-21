@@ -78,7 +78,7 @@ async function asShownDate(page, raw) {
   }, raw);
 }
 
-test.describe('API keys', () => {
+test.describe('API keys', { tag: ['@regression', '@area-keys-connect-and-headless', '@journey-agent'] }, () => {
   test.skip(!holderRole, 'No test account is configured. See tests/env.template.');
 
   // Keys this test made (by name token) — revoked afterwards, whatever happened.

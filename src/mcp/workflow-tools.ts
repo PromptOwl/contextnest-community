@@ -23,7 +23,7 @@ import {
 } from "../shared/access.js";
 import { resolveCallerEmail } from "../governance/access-guard.js";
 import { assertSafeNodeId } from "../shared/node-id.js";
-import { ForbiddenError, ValidationError, NotFoundError } from "../shared/errors.js";
+import { ForbiddenError, ValidationError, NotFoundError, ConflictError } from "../shared/errors.js";
 import type { McpToolContext } from "./tools.js";
 import { parseIdempotencyKey } from "../workflow/agent-event-schema.js";
 import { assertExternalWriteCredential, consumeAgentRate } from "../workflow/agent-events.js";
@@ -41,7 +41,9 @@ import {
   getRunTrace,
   listRuns,
   loadRun,
+  hidesServerRuns,
 } from "../workflow/run-service.js";
+import { isServerRun } from "../metacognition/store.js";
 import {
   validateCondition,
   assertNoFlowCycle,
@@ -266,7 +268,7 @@ function requireTier(perm: NestPermission, tier: "read" | "write"): void {
 }
 
 /** Load a run and assert it belongs to the MCP nest (scope guard). */
-async function loadNestRun(ctx: McpToolContext, runId: unknown) {
+async function loadNestRun(ctx: McpToolContext, runId: unknown, perm: NestPermission) {
   if (typeof runId !== "string" || !runId) {
     throw new ValidationError("run_id is required");
   }
@@ -274,6 +276,8 @@ async function loadNestRun(ctx: McpToolContext, runId: unknown) {
   // Same posture as REST's nestScope check: a run in another nest is simply
   // "not found" to a caller scoped to this one.
   if (!run || run.nest_id !== ctx.nestId) throw new NotFoundError("Run not found");
+  // Same as REST loadRunWithPermission: a metacognition run is owner/admin only.
+  if (isServerRun(run as { claimed_by?: string | null }) && hidesServerRuns(perm)) throw new NotFoundError("Run not found");
   return run;
 }
 
@@ -312,7 +316,11 @@ export async function runWorkflowTool(
     case "workflow_run_step": {
       requireTier(perm, "write");
       consumeAgentRate("events", { apiKeyId: ctx.apiKeyId ?? null, userId: ctx.userId });
-      const run = await loadNestRun(ctx, args.run_id);
+      const run = await loadNestRun(ctx, args.run_id, perm);
+      // As REST: the server writes a metacognition run's trace; nobody else adds to it.
+      if (isServerRun(run as { claimed_by?: string | null })) {
+        throw new ConflictError("This run is executed by the server; its steps are recorded by the server");
+      }
       if ((run as { source?: string }).source === "external") {
         await assertExternalWriteCredential({ nestId: ctx.nestId, apiKeyId: ctx.apiKeyId ?? null, requireKey: true });
       }
@@ -330,7 +338,10 @@ export async function runWorkflowTool(
     }
     case "workflow_run_close": {
       requireTier(perm, "write");
-      const run = await loadNestRun(ctx, args.run_id);
+      const run = await loadNestRun(ctx, args.run_id, perm);
+      if (isServerRun(run as { claimed_by?: string | null }) && args.status !== "cancelled") {
+        throw new ConflictError("This run is executed by the server — it can be cancelled, not closed");
+      }
       if ((run as { source?: string }).source === "external") {
         await assertExternalWriteCredential({ nestId: ctx.nestId, apiKeyId: ctx.apiKeyId ?? null, requireKey: true });
       }
@@ -342,7 +353,7 @@ export async function runWorkflowTool(
     }
     case "workflow_run_get": {
       requireTier(perm, "read");
-      const run = await loadNestRun(ctx, args.run_id);
+      const run = await loadNestRun(ctx, args.run_id, perm);
       const canSeeDetail = permissionLevel(perm) >= permissionLevel("write");
       return json(await getRunTrace(run, { canSeeDetail }));
     }
@@ -356,6 +367,7 @@ export async function runWorkflowTool(
           status: typeof args.status === "string" ? args.status : undefined,
           limit: typeof args.limit === "number" ? args.limit : undefined,
           canSeeDetail,
+          hideServerRuns: hidesServerRuns(perm),
         }),
       );
     }

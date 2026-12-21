@@ -4,6 +4,8 @@ import {
   HARNESS_CHOICES,
   appliedSummary,
   orderedRecipes,
+  pickerOrder,
+  recipeGroups,
   recipeParam,
   recipeSummary,
   stageLabel,
@@ -46,6 +48,29 @@ describe("recipeSummary (AC8, AC9: what you get on the card)", () => {
     });
     expect(recipeSummary(r)).toEqual(["Build pipeline board, 3 stages", "3 starter documents", "1 channel", "1 agent to hire"]);
   });
+  it("PO-1618 EX-14: counts tables, dashboards and apps (a view with an html block is an app)", () => {
+    const r = recipe({
+      id: "lib:team-tracker",
+      source: "library",
+      gets: {
+        folders: ["work/"],
+        documents: [],
+        instructions: false,
+        definitions: 0,
+        boards: [],
+        channels: [],
+        agents: [],
+        distill: false,
+        tables: ["Requests"],
+        views: [
+          { title: "Dashboard", app: true },
+          { title: "Overview", app: false },
+        ],
+        artifacts: ["Requests app"],
+      },
+    });
+    expect(recipeSummary(r)).toEqual(["1 table", "1 dashboard", "1 app"]);
+  });
   it("Blank says it adds nothing", () => {
     expect(recipeSummary(recipe({ id: BLANK_RECIPE_ID }))).toEqual(["Nothing added. Start from an empty nest."]);
   });
@@ -61,6 +86,39 @@ describe("ordering and the create parameter", () => {
 });
 
 describe("appliedSummary", () => {
+  it("PO-1618: counts tables, dashboards and apps the template created", () => {
+    const s = appliedSummary(
+      {
+        id: "lib:team-tracker",
+        status: "applied",
+        items: [
+          { kind: "table", target: "nodes/work/requests", action: "created" },
+          { kind: "artifact", target: "nodes/work/requests-app", action: "created" },
+          { kind: "view", target: "nodes/work/dashboard", action: "created" },
+        ],
+        drafts: 0,
+        suggested_agents: [],
+      },
+      "Team tracker",
+    );
+    expect(s).toBe("Team tracker is set up: 1 table, 1 dashboard, 1 page.");
+  });
+  it("PO-1618: says which template items were skipped, and why", () => {
+    const s = appliedSummary(
+      {
+        id: "lib:team-tracker",
+        status: "applied",
+        items: [
+          { kind: "table", target: "nodes/work/requests", action: "skipped", note: "Tables are off on this server." },
+          { kind: "view", target: "nodes/work/dashboard", action: "created" },
+        ],
+        drafts: 0,
+        suggested_agents: [],
+      },
+      "Team tracker",
+    );
+    expect(s).toBe("Team tracker is set up: 1 dashboard. 1 item skipped: Tables are off on this server.");
+  });
   it("counts what was made and says when channels were skipped", () => {
     const s = appliedSummary(
       {
@@ -94,5 +152,22 @@ describe("HARNESS_CHOICES (AC8, AC9: the three harness options)", () => {
   it("Local, Central lite, Central durable; only Local is available until the deploy bundle ships", () => {
     expect(HARNESS_CHOICES.map((h) => h.id)).toEqual(["local", "central-lite", "central-durable"]);
     expect(HARNESS_CHOICES.filter((h) => h.available).map((h) => h.id)).toEqual(["local"]);
+  });
+});
+
+describe("recipeGroups (PO-1620)", () => {
+  const r = (id: string, source: Recipe["source"]): Recipe => ({ id, name: id, purpose: "", description: null, version: 2, source, gets: { folders: [], documents: [], instructions: false, definitions: 0, boards: [], channels: [], agents: [], distill: false } });
+  it("EX-9: groups Built-in, then Your organization, then a disabled Marketplace; Blank is in no group and walks last", () => {
+    const list = [r("lib:acme", "library"), r("product-factory", "bundled"), r("blank", "none")];
+    const g = recipeGroups(list);
+    expect(g.map((x) => [x.label, x.recipes.map((y) => y.id), x.disabled])).toEqual([
+      ["Built-in", ["product-factory"], false],
+      ["Your organization", ["lib:acme"], false],
+      ["Marketplace (coming)", [], true],
+    ]);
+    expect(pickerOrder(list).map((x) => x.id)).toEqual(["product-factory", "lib:acme", "blank"]);
+  });
+  it("leaves out an empty organization group", () => {
+    expect(recipeGroups([r("ideation", "bundled")]).map((x) => x.key)).toEqual(["built-in", "marketplace"]);
   });
 });

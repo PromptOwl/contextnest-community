@@ -12,7 +12,8 @@
  * the document itself (`canReadNode` / `filterAccessible`).
  *
  * Blocks are named by acceptance criterion (AC-ARG-*). AC-ARG-04 and
- * AC-ARG-05 pin what must not change: members read everything, and a caller
+ * AC-ARG-05 pin what must not change: members read everything (a read member
+ * not never-approved drafts, PO-1568), and a caller
  * whose only way in is a document share stays scoped by the nest middleware.
  * AC-ARG-06 is the task log, a slice of the same timeline.
  */
@@ -101,6 +102,9 @@ beforeAll(async () => {
     const id = (await doc(teamNest, title)).node.id as string;
     await comment(teamNest, id, note);
   }
+  // PO-1568: the shared document is approved, so its read share reaches it.
+  await must(jsonRequest(app, "POST", `/nests/${teamNest}/nodes/nodes/shared-doc/submit-review`, {}, writer.apiKey));
+  await must(jsonRequest(app, "POST", `/nests/${teamNest}/nodes/nodes/shared-doc/approve`, {}, owner.apiKey));
   await must(
     jsonRequest(app, "POST", `/nests/${teamNest}/stewards`, { scope: "document", nodePattern: "nodes/scoped-doc", email: scoped.email, role: "reviewer" }, owner.apiKey),
   );
@@ -193,12 +197,13 @@ describe("AC-ARG-03: a document proposed from chat stays unseen until a person a
     who: () => viewer,
     hidden: CHAT_DRAFT,
     hiddenNote: CHAT_NOTE,
-    open: DRAFT,
-    openNote: DRAFT_NOTE,
+    open: APPROVED,
+    openNote: APPROVED_NOTE,
   });
 
-  it("AC-ARG-03 a read-only collaborator still gets every other document's entries", async () => {
-    expect(nodesIn((await nestActivity(teamNest, viewer)).data).sort()).toEqual(EVERYTHING.filter((n) => !PENDING_FROM_CHAT.includes(n)));
+  it("AC-ARG-03 PO-1568 a read-only collaborator still gets every approved document's entries", async () => {
+    // Never-approved drafts (Secret Draft, Scoped Doc) are hidden from a viewer too.
+    expect(nodesIn((await nestActivity(teamNest, viewer)).data).sort()).toEqual([APPROVED, "nodes/shared-doc"]);
   });
 
   it("AC-ARG-03 a writer, who reviews it, still reads its trail", async () => {
@@ -210,8 +215,17 @@ describe("AC-ARG-03: a document proposed from chat stays unseen until a person a
 });
 
 describe("AC-ARG-04: people added to the nest read all of it, as before", () => {
-  it("AC-ARG-04 the owner and a read-only collaborator get the draft's activity and comments on a public nest", async () => {
-    for (const u of [owner, viewer]) {
+  it("AC-ARG-04 PO-1568 a read-only collaborator on a public nest gets the approved trail; the draft answers as missing", async () => {
+    const feed = await nestActivity(pubNest, viewer);
+    expect(feed.status).toBe(200);
+    expect(nodesIn(feed.data)).toEqual([APPROVED]);
+    expect(JSON.stringify(feed.data)).not.toContain(DRAFT_NOTE);
+    expect((await nodeComments(pubNest, DRAFT, viewer)).data).toEqual((await nodeComments(pubNest, "nodes/no-such-document", viewer)).data);
+    expect((await nodeActivity(pubNest, DRAFT, viewer)).data.activity).toEqual([]);
+  });
+
+  it("AC-ARG-04 the owner gets the draft's activity and comments on a public nest", async () => {
+    for (const u of [owner]) {
       const feed = await nestActivity(pubNest, u);
       expect(feed.status).toBe(200);
       expect(nodesIn(feed.data).sort(), u.email).toEqual([APPROVED, DRAFT]);

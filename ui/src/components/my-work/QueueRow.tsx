@@ -1,4 +1,6 @@
-/** One row of the review workspace's queue: title, path, who and when. */
+/** One row of the review workspace's queue: title, where, who and when. A
+ *  review row shows no document id: people know a document by its title
+ *  (#768 W-5). A request about a folder or document names where it is. */
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
@@ -14,7 +16,9 @@ export function QueueRow({
   onOpen,
 }: {
   title: string;
-  path: string;
+  /** Where a request points (a folder or document path). Omitted for reviews
+   *  and for a request about the nest itself, whose id means nothing. */
+  path?: string;
   who: string;
   when: string;
   badge?: ReactNode;
@@ -38,9 +42,11 @@ export function QueueRow({
           <span className={cn("truncate text-sm font-medium", selected && "text-primary")}>{title}</span>
           {badge}
         </span>
-        <span className="mt-0.5 block truncate font-mono text-[11px] text-muted-foreground" title={path}>
-          {path}
-        </span>
+        {path && (
+          <span className="mt-0.5 block truncate text-xs text-muted-foreground" title={path}>
+            {path}
+          </span>
+        )}
         <span className="mt-0.5 block truncate text-xs text-muted-foreground">
           <span className="font-medium text-foreground/80">{who}</span> · {when}
         </span>
@@ -48,9 +54,11 @@ export function QueueRow({
       {action && (
         <span
           className={cn(
-            "absolute right-2.5 top-2",
-            // Hover-only on desktop; touch screens below lg have no hover.
-            !selected && "lg:opacity-0 lg:focus-within:opacity-100 lg:group-hover:opacity-100",
+            // In the row's flow, so the title truncates before it, not under it.
+            "shrink-0 self-start",
+            // Desktop: only the hovered row, never the open one too (po-1809). Opacity, not display:
+            // the button stays clickable and reachable by Tab. Touch below lg has no hover.
+            "lg:opacity-0 lg:group-focus-within:opacity-100 lg:group-hover:opacity-100",
           )}
         >
           {action}

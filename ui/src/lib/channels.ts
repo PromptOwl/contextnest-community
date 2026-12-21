@@ -14,6 +14,7 @@ import type {
   ChannelTimeline,
   PostedMention,
 } from "./api";
+import { isEmailish } from "./utils";
 
 /** How often the channel list is re-read while the tab is visible. */
 export const CHANNEL_POLL_MS = 12_000;
@@ -26,6 +27,8 @@ export function channelPollInterval(lastErrorStatus: number | undefined): number
 export const TIMELINE_PAGE = 50;
 /** The most one timeline read may ask for. */
 export const TIMELINE_MAX = 200;
+/** Replies a timeline post carries while its thread is collapsed (the server's LATEST_REPLIES). */
+export const LATEST_REPLIES = 2;
 
 /** What the page holds for the open channel. */
 export interface TimelineState {
@@ -80,6 +83,7 @@ export function hasNewActivity(
  * it to the top. A message the timeline already reflects is skipped, so a
  * full re-read that raced this one cannot count a reply twice. `missing` says
  * a reply belonged to a post that is not loaded: the caller re-reads.
+ * A reply also joins its post's `latest_replies` (the newest two).
  */
 export function applyNewMessages(
   posts: ChannelPost[],
@@ -94,7 +98,7 @@ export function applyNewMessages(
       if (at !== -1) continue;
       const { thread_id, reply: _reply, ...message } = m;
       next = [
-        { ...message, id: thread_id, status: "open", reply_count: 0, last_reply_at: null, last_activity_at: m.created_at, promoted: [] },
+        { ...message, id: thread_id, status: "open", reply_count: 0, last_reply_at: null, last_activity_at: m.created_at, promoted: [], latest_replies: [] },
         ...next,
       ];
       added += 1;
@@ -106,11 +110,14 @@ export function applyNewMessages(
     }
     const post = next[at];
     if (m.created_at <= (post.last_activity_at ?? post.last_reply_at ?? post.created_at)) continue;
+    const { thread_id: _thread, reply: _reply, ...reply } = m;
     const bumped: ChannelPost = {
       ...post,
       reply_count: post.reply_count + 1,
       last_reply_at: m.created_at,
       last_activity_at: m.created_at,
+      // What shows under the post while its thread is collapsed (PO-1790).
+      latest_replies: [...(post.latest_replies ?? []), reply].slice(-LATEST_REPLIES),
     };
     next = [bumped, ...next.slice(0, at), ...next.slice(at + 1)];
     added += 1;
@@ -134,11 +141,13 @@ export function appendPage(posts: ChannelPost[], page: ChannelPost[]): ChannelPo
 
 /** Who wrote a message: the agent when one was declared (with the person it
  *  acts for), otherwise the person, by display name. */
-export function authorOf(m: Pick<ChannelMessage, "actor" | "author" | "author_name">): {
+export function authorOf(m: Pick<ChannelMessage, "actor" | "author" | "author_name"> & { nest_agent?: true }): {
   name: string;
   onBehalfOf: string | null;
   agent: boolean;
 } {
+  // The nest agent (PO-1549) writes for nobody: its own name, marked as an agent.
+  if (m.nest_agent) return { name: m.actor?.agent || m.author_name || "Nest agent", onBehalfOf: null, agent: true };
   const human = m.actor?.human || m.author_name || m.author;
   return m.actor?.agent
     ? { name: m.actor.agent, onBehalfOf: human, agent: true }
@@ -177,6 +186,7 @@ export function promoteTitle(body: string): string {
 const list = (names: string[]) =>
   names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 
+
 /**
  * One line for the toast after posting, or null when every mention landed.
  * Worth interrupting for: a name that matched nobody, an agent with no
@@ -190,7 +200,9 @@ export function mentionNotice(outcomes: PostedMention[] | undefined): string | n
     const seen = new Set<string>();
     return names.filter((n) => !seen.has(n.toLowerCase()) && seen.add(n.toLowerCase()));
   };
-  const nobody = uniq(outcomes.filter((o) => o.kind === "nobody").map((o) => `@${o.name}`));
+  // A full address outside the nest is not "nobody": the post came back with
+  // the offer to add them (PO-1853 EX-9), and that card says so.
+  const nobody = uniq(outcomes.filter((o) => o.kind === "nobody" && !isEmailish(o.name)).map((o) => `@${o.name}`));
   const asleep = uniq(outcomes.filter((o) => o.kind === "agent" && o.wake === "no_webhook").map((o) => `@${o.name}`));
   const parts: string[] = [];
   if (nobody.length) parts.push(`${list(nobody)} matched nobody in this nest.`);
@@ -232,4 +244,11 @@ export class PullGuard {
   running(key: string): boolean {
     return this.runs.has(key);
   }
+}
+
+/** How a channel is named in text: "#general" for an open channel, the bare
+ *  name for a private one, which the product marks with its lock icon instead
+ *  (PO-1639). */
+export function channelLabel(c: { name: string; private?: boolean | null }): string {
+  return c.private ? c.name : `#${c.name}`;
 }

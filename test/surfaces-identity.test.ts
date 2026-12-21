@@ -287,7 +287,9 @@ describe("one-time link", () => {
     expect(await activeLink("U_BOB4")).toBeUndefined();
   });
 
-  it("linking from a nest's card shares that nest as Viewer; the link page has a way back to the app", async () => {
+  it("linking from a nest's card shares that nest as Viewer when the nest is set to automatic; the link page has a way back to the app", async () => {
+    // PO-1624: a new nest defaults to ask_owner; automatic is the PO-1576 share.
+    await DB.getDb().run("UPDATE nests SET slack_link_access = 'automatic' WHERE id = ?", [homeNest]);
     const who = await person("Share Me");
     fake.profiles.set("U_SHARE", profile("U_SHARE", { email: who.email, email_confirmed: true }));
     const tok = await I.issueLinkToken({ installId, surfaceUserId: "U_SHARE", nestId: homeNest });
@@ -399,6 +401,40 @@ describe("admin revoke over REST and MCP", () => {
     expect(out.result?.isError).toBeFalsy();
     const r = await I.resolveActor({ installId, surfaceUserId: "U_R2", action: "approve" });
     expect(r.status).toBe("needs_link");
+  });
+
+  it("EX-30 context_surfaces_links_list returns the same names", async () => {
+    const p = await person("Names One");
+    await I.linkExplicit({ installId, surfaceUserId: "U_NAMES", communityUserId: p.userId });
+    await DB.getDb().run("UPDATE surface_installs SET team_name = 'Acme' WHERE id = ?", [installId]);
+    await DB.getDb().run(
+      "INSERT INTO surface_users_cache (install_id, surface_user_id, home_team_id, display_name, fetched_at) VALUES (?, 'U_NAMES', 'T1', 'names.one', ?)",
+      [installId, new Date().toISOString()],
+    );
+    const names = { community_email: p.email, community_name: "Names One", slack_name: "names.one", team_id: "T1", team_name: "Acme" };
+    const out = await mcp(`/nests/${homeNest}/mcp`, "tools/call", { name: "context_surfaces_links_list", arguments: {} }, root.apiKey);
+    expect(out.result?.isError).toBeFalsy();
+    const viaMcp = out.result.structuredContent.links.find((x: any) => x.surface_user_id === "U_NAMES");
+    expect(viaMcp).toMatchObject({ status: "active", ...names });
+    const rest = await jsonRequest(app, "GET", "/surfaces/links", undefined, root.apiKey);
+    expect(rest.data.links.find((x: any) => x.surface_user_id === "U_NAMES")).toMatchObject(names);
+  });
+
+  it("EX-33 over MCP, someone who is not a server admin can't list links or revoke another person's", async () => {
+    const p = await person("Other One");
+    await I.linkExplicit({ installId, surfaceUserId: "U_OTHER", communityUserId: p.userId });
+    const other = await activeLink("U_OTHER");
+    // admin owns this nest but is not a server admin. The MCP link tools are for server admins only.
+    for (const [name, args] of [
+      ["context_surfaces_links_list", {}],
+      ["context_surfaces_link_revoke", { link_id: other.id }],
+    ] as const) {
+      const out = await mcp(`/nests/${homeNest}/mcp`, "tools/call", { name, arguments: args }, admin.apiKey);
+      expect(out.result?.isError, name).toBe(true);
+      expect(out.result.structuredContent, name).toMatchObject({ code: "FORBIDDEN" });
+      expect(JSON.stringify(out), name).not.toContain(p.email);
+    }
+    expect((await activeLink("U_OTHER")).id).toBe(other.id);
   });
 
   it("link reviews: an admin decides a mismatched link (deny leaves it unlinked)", async () => {

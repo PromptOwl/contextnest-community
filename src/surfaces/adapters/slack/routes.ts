@@ -45,7 +45,7 @@ export const OAUTH_STATE_TTL_MS = 10 * 60_000;
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const iso = (ms: number) => new Date(ms).toISOString();
 
-function hostedCreds() {
+export function hostedCreds() {
   return {
     clientId: config.SURFACES_SLACK_HOSTED_CLIENT_ID,
     clientSecret: config.SURFACES_SLACK_HOSTED_CLIENT_SECRET,
@@ -329,7 +329,7 @@ slackAdminRoutes.get("/installs/:id/channels", async (c) => {
 });
 
 /** The state is bound to this browser session (or this credential) and single use. */
-function sessionBinding(c: C): string | null {
+export function sessionBinding(c: C): string | null {
   const sid = getSessionIdFromRequest(c);
   return sid ? sha(`session:${sid}`) : null;
 }
@@ -452,11 +452,11 @@ const REFUSED_NO_TOKEN = "Nest was not connected. No token was kept and nothing 
 /** Fixed same-origin links only; never built from request input. */
 const SETUP_LINK = { href: "/control-room?section=setup", label: "Back to Setup" };
 const SETTINGS_LINK = { href: "/settings", label: "Open Server settings" };
-type DoneOpts = { steps?: string[]; link?: { href: string; label: string } };
+export type DoneOpts = { steps?: string[]; link?: { href: string; label: string } };
 
 const escHtml = (s: string) => s.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]!);
 
-function done(c: C, status: number, message: string, extra: Record<string, unknown> = {}, opts: DoneOpts = {}) {
+export function done(c: C, status: number, message: string, extra: Record<string, unknown> = {}, opts: DoneOpts = {}) {
   if ((c.req.header("Accept") || "").includes("application/json")) {
     return c.json({ ok: status === 200, message, ...(opts.steps ? { steps: opts.steps } : {}), ...extra }, status as any);
   }
@@ -472,7 +472,7 @@ function done(c: C, status: number, message: string, extra: Record<string, unkno
  * po-1444: refuse before sending anyone to Slack when Slack can't reach this
  * server. Otherwise Slack shows its own redirect_uri error and never returns.
  */
-function urlRefusal(c: C, admin = true): Response | null {
+export function urlRefusal(c: C, admin = true): Response | null {
   // The address the browser used; a proxy's forwarded host wins. No header
   // (in-process calls) means we can't tell, so only the URL itself is checked.
   const host = c.req.header("x-forwarded-host")?.split(",")[0]?.trim() || c.req.header("host") || null;
@@ -524,12 +524,13 @@ slackAdminRoutes.get("/oauth/callback", async (c) => {
   const bindingHash = sessionBinding(c);
   if (!state || !code || !bindingHash) return done(c, 400, "This sign-in link isn't valid. Start again from Control room → Setup.", {}, { link: SETUP_LINK });
   const row = (await getDb().get("SELECT * FROM surface_oauth_states WHERE state_hash = ?", [sha(state)])) as
-    | { state_hash: string; install_id: string; user_id: string; session_hash: string; expires_at: string; used_at: string | null; return_to?: string | null }
+    | { state_hash: string; install_id: string; user_id: string; session_hash: string; expires_at: string; used_at: string | null; return_to?: string | null; purpose?: string | null }
     | undefined;
   const a = Buffer.from(row?.session_hash ?? "");
   const b = Buffer.from(bindingHash);
   const sameSession = !!row && a.length === b.length && timingSafeEqual(a, b) && row.user_id === c.get("userId");
-  if (!row || row.used_at || Date.parse(row.expires_at) <= Date.now() || !sameSession) {
+  // A person's Connect Slack sign-in (PO-1762) never completes an install.
+  if (!row || row.purpose || row.used_at || Date.parse(row.expires_at) <= Date.now() || !sameSession) {
     const where = config.PUBLIC_BASE_URL ? ` at the same address you started from (${config.PUBLIC_BASE_URL})` : "";
     return done(
       c,
@@ -595,9 +596,9 @@ slackAdminRoutes.get("/oauth/callback", async (c) => {
   if (owner) return refuse(409, "This Slack workspace is already connected to Nest.");
   try {
     const r = await getDb().run(
-      `UPDATE surface_installs SET tenant_key = ?, team_id = ?, enterprise_id = ?, bot_user_id = ?, status = 'active', updated_at = ?
+      `UPDATE surface_installs SET tenant_key = ?, team_id = ?, enterprise_id = ?, bot_user_id = ?, team_name = COALESCE(?, team_name), status = 'active', updated_at = ?
         WHERE id = ? AND status IN ('pending', 'active')`,
-      [tenantKey, team, enterprise, res.bot_user_id ? String(res.bot_user_id) : null, iso(Date.now()), install.id],
+      [tenantKey, team, enterprise, res.bot_user_id ? String(res.bot_user_id) : null, res.team?.name ? String(res.team.name).slice(0, 200) : null, iso(Date.now()), install.id],
     );
     if (r.changes === 0) return refuse(409, "This install changed while connecting.");
   } catch (err) {
