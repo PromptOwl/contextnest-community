@@ -6609,6 +6609,26 @@ export const disconnectSlack = (installId: string) =>
   request<{ ok: boolean; link_id: string }>(`/surfaces/slack/connection?install_id=${encodeURIComponent(installId)}`, { method: "DELETE" });
 /** A browser navigation: the server answers with a redirect to Sign in with Slack. */
 export const slackConnectStartUrl = (installId: string) => `/surfaces/slack/connect/start?install_id=${encodeURIComponent(installId)}`;
+/** Who a Slack user is in ContextNest. A server admin lists every link. */
+export interface SurfacesLink {
+  id: string;
+  install_id: string;
+  surface: string;
+  surface_user_id: string;
+  community_user_id: string;
+  method: string;
+  status: "active" | "revoked";
+  revoked_at: string | null;
+  created_at: string;
+  community_email: string | null;
+  community_name: string | null;
+  slack_name: string | null;
+  team_id: string | null;
+  team_name: string | null;
+}
+export const listSurfacesLinks = () => request<{ links: SurfacesLink[] }>("/surfaces/links").then((r) => r.links);
+export const revokeSurfacesLink = (id: string) =>
+  request<{ link: { id: string; status: "active" | "revoked" } }>(`/surfaces/links/${encodeURIComponent(id)}`, { method: "DELETE" });
 export const listSlackChannels = (installId: string) =>
   request<{ channels: SurfacesChannel[]; truncated: boolean }>(`/surfaces/slack/installs/${encodeURIComponent(installId)}/channels`);
 export const previewSurfacesBinding = (b: { install_id: string; conversation_id: string; nest_id: string; ext_capture_enabled?: boolean }) =>

@@ -61,6 +61,7 @@ import { AgentConnectPanel } from "./AgentConnectPanel";
 import { LicensePanel } from "./LicensePanel";
 import { NetworkStatusPanel } from "./NetworkStatusPanel";
 import { NavColorField } from "./NavColorField";
+import { SlackLinksPanel } from "./SlackLinksPanel";
 import hootieIcon from "../../../assets/hootie.svg";
 import { HootieInstructions } from "../../../components/HootieInstructions";
 import { toast } from "sonner";
@@ -2750,6 +2751,8 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
                 </div>
               </CardContent>
             </Card>
+            {/* The saved switch, not the draft: the route answers 404 until Surfaces is saved on. */}
+            {settings?.surfaces_enabled && <SlackLinksPanel />}
           </TabsContent>
 
           {/* Hootie */}
