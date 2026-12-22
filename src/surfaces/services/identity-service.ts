@@ -321,10 +321,10 @@ export async function evaluateAutoMatch(installId: string, surfaceUserId: string
  * The user an unlinked member would auto-match if Slack had confirmed their
  * email (an invited member, say). Capture presence only: never a link or a reader.
  */
-export async function unconfirmedEmailMatch(installId: string, surfaceUserId: string): Promise<string | null> {
-  const install = await getInstall(installId);
-  const p = install ? await getProfile(installId, surfaceUserId) : null;
-  if (!install || !p?.email || p.email_confirmed === true) return null;
+export async function unconfirmedEmailMatch(install: InstallRow, surfaceUserId: string): Promise<string | null> {
+  // Cached profile read; confirmed or email-less members stop here, before any match query.
+  const p = await getProfile(install.id, surfaceUserId);
+  if (!p?.email || p.email_confirmed === true) return null;
   const v = await verdictFor(install, surfaceUserId, { ...p, email_confirmed: true });
   return v.ok ? v.userId : null;
 }

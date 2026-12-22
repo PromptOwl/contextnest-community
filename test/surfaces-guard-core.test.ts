@@ -45,6 +45,10 @@ describe("guard: capture_ok (subset rule)", () => {
     expect(g.detail.members_not_readers).toBe(1);
     const guest = computeGuard(input(readers(["u1", "u2"]), [m("S1", "u1"), m("G2", null, { is_guest: true, present_as: "u2" })]));
     expect(guest.capture_ok).toBe(false);
+    const external = computeGuard(input(readers(["u1", "u2"]), [m("S1", "u1"), m("X2", null, { is_external: true, present_as: "u2" })]));
+    expect(external.capture_ok).toBe(false);
+    const bot = computeGuard(input(readers(["u1", "u2"]), [m("S1", "u1"), m("BOT", null, { is_bot: true, present_as: "u2" })]));
+    expect(bot.capture_ok).toBe(false);
   });
 
   it("AC-GRD-09: public, non-ext-shared, no guests, explicit_public_bind → capture_ok even with absent readers", () => {

@@ -173,7 +173,7 @@ async function evaluate(input: {
       const external = m.is_external || (m.is_bot && m.home_tenant !== home);
       const eligible = !m.is_guest && !external && !m.is_bot;
       const user = eligible ? await resolveIdentity(install.id, m.surface_user_id) : null;
-      const present_as = eligible && !user ? await unconfirmedEmailMatch(install.id, m.surface_user_id) : null;
+      const present_as = eligible && !user ? await unconfirmedEmailMatch(install, m.surface_user_id) : null;
       mapped.push({ ...m, community_user_id: user, present_as });
     }
     if (members.conversation.kind === "dm") {

@@ -1142,6 +1142,47 @@ describe("po-1432: the preview names who blocks a pair and who can't read the ne
     expect(p.people.absent_readers.find((a: any) => a.user_id === uma.userId)).toMatchObject({ reason: "not_linked", match_reason: "unverified" });
   });
 
+  it("a live binding with an invited same-email reader binds and stays active on re-check; it pauses once that member leaves", async () => {
+    const { profile } = await import("./surfaces-fake-connector.js");
+    const ivo = { userId: randomUUID(), email: "ivo@surf.test" };
+    await S.db
+      .getDb()
+      .run("INSERT INTO users (id, email, name, password_hash, email_verified_at) VALUES (?, ?, 'Ivo', 'x', ?)", [ivo.userId, ivo.email, new Date().toISOString()]);
+    fake.profiles.set("SIVO", profile("SIVO", { display_name: "Ivo", email: ivo.email, email_confirmed: false }));
+    await S.db.getDb().run("DELETE FROM surface_users_cache WHERE surface_user_id = 'SIVO'");
+    const n = await newNest(alice);
+    expect((await jsonRequest(app, "POST", `/nests/${n}/collaborators`, { email: ivo.email, permission: "read" }, alice.apiKey)).status).toBeLessThan(300);
+    setConv("C-INVITED-LIVE", ["SA", "SIVO"]);
+    const b = await bind({ conversation_id: "C-INVITED-LIVE", nest_id: n });
+    expect(b.status, JSON.stringify(b.data)).toBe(201);
+    const id = b.data.binding.id;
+    const re = await jsonRequest(app, "POST", `/surfaces/bindings/${id}/recheck`, {}, alice.apiKey);
+    expect(re.data.binding.status).toBe("active");
+    setConv("C-INVITED-LIVE", ["SA"]);
+    const gone = await jsonRequest(app, "POST", `/surfaces/bindings/${id}/recheck`, {}, alice.apiKey);
+    expect(gone.data.binding.status).toBe("paused_guard");
+  });
+
+  it("accepted risk (po-2023): a channel member whose unconfirmed Slack email is an absent reader's makes that reader count as present", async () => {
+    const { profile } = await import("./surfaces-fake-connector.js");
+    const rae = { userId: randomUUID(), email: "rae@surf.test" };
+    await S.db
+      .getDb()
+      .run("INSERT INTO users (id, email, name, password_hash, email_verified_at) VALUES (?, ?, 'Rae', 'x', ?)", [rae.userId, rae.email, new Date().toISOString()]);
+    // SIMP is not Rae: another member typed Rae's email into their profile; Slack has not confirmed it.
+    fake.profiles.set("SIMP", profile("SIMP", { display_name: "Not Rae", email: rae.email, email_confirmed: false }));
+    await S.db.getDb().run("DELETE FROM surface_users_cache WHERE surface_user_id = 'SIMP'");
+    const n = await newNest(alice);
+    expect((await jsonRequest(app, "POST", `/nests/${n}/collaborators`, { email: rae.email, permission: "read" }, alice.apiKey)).status).toBeLessThan(300);
+    setConv("C-IMPERSONATE", ["SA", "SIMP"]);
+    const p = await preview("C-IMPERSONATE", n);
+    // Pinned on purpose: change this test only together with the risk note on po-2023.
+    expect(p.guard.capture_ok).toBe(true);
+    expect(p.guard.surface_ok).toBe(false);
+    const links = await S.db.getDb().get("SELECT COUNT(*) AS n FROM surface_identity_links WHERE surface_user_id = 'SIMP'");
+    expect(Number((links as any).n)).toBe(0);
+  });
+
   it("shared server: a same-email reader is refused as org_domain until the connection's home nest lists the domain", async () => {
     const { profile } = await import("./surfaces-fake-connector.js");
     const ivy = { userId: randomUUID(), email: "ivy@surf.test" };

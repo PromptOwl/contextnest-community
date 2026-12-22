@@ -261,9 +261,6 @@ const TABS: {
   },
 ];
 
-// Nothing on this page is the admin's own credential: server secrets would save
-// a filled-in password as config on the next PATCH. See noAutofill.
-
 /** Controlled text input bound straight to the draft (no per-field Save). */
 /** Providers an Enterprise (byok) server can add its own key for. */
 const OWN_PROVIDERS = [
@@ -567,6 +564,7 @@ export function TextField({
         onChange={(e) => onChange(e.target.value)}
         aria-invalid={!!error}
         className={`flex-1 ${isPassword ? "pr-9" : ""} ${error ? "border-destructive focus-visible:ring-destructive" : ""}`}
+        // Server secrets, never the admin's own login: a filled-in password would save as config on the next PATCH.
         {...noAutofill(type)}
       />
       {isPassword && (
