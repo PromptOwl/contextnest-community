@@ -469,7 +469,7 @@ async function previewPeople(nestId: string, ev: Evaluation) {
     const u = users.get(id);
     const member = u?.email ? sameEmail.get(u.email.trim().toLowerCase()) : undefined;
     if (member) {
-      const v = await evaluateAutoMatch(install.id, member);
+      const v = await evaluateAutoMatch(install.id, member, { explain: true });
       absent_readers.push({ user_id: id, name: u?.name ?? null, email: u?.email ?? null, reason: "not_linked" as const, match_reason: v.ok ? null : v.reason });
       continue;
     }

@@ -307,9 +307,14 @@ async function verdictFor(install: InstallRow, surfaceUserId: string, profile: S
   return v;
 }
 
-export async function evaluateAutoMatch(installId: string, surfaceUserId: string): Promise<AutoMatchVerdict> {
+/** `explain`: when Slack only lacks email confirmation, report the next rule that fails instead. */
+export async function evaluateAutoMatch(installId: string, surfaceUserId: string, opts: { explain?: boolean } = {}): Promise<AutoMatchVerdict> {
   const install = await installOrThrow(installId);
-  return verdictFor(install, surfaceUserId, await getProfile(installId, surfaceUserId));
+  const p = await getProfile(installId, surfaceUserId);
+  const v = await verdictFor(install, surfaceUserId, p);
+  if (!opts.explain || v.ok || v.reason !== "email_unconfirmed" || !p?.email) return v;
+  const next = await verdictFor(install, surfaceUserId, { ...p, email_confirmed: true });
+  return next.ok ? v : next;
 }
 
 /**

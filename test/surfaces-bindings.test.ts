@@ -1128,7 +1128,7 @@ describe("po-1432: the preview names who blocks a pair and who can't read the ne
     expect(Number((links as any).n)).toBe(0);
   });
 
-  it("an unconfirmed Slack email still needs the account's own email verified: the reader stays absent", async () => {
+  it("an unconfirmed Slack email still needs the account's own email verified: the reader stays absent, and the preview names that real blocker", async () => {
     const { profile } = await import("./surfaces-fake-connector.js");
     const uma = { userId: randomUUID(), email: "uma@surf.test" };
     await S.db.getDb().run("INSERT INTO users (id, email, name, password_hash) VALUES (?, ?, 'Uma', 'x')", [uma.userId, uma.email]);
@@ -1139,7 +1139,7 @@ describe("po-1432: the preview names who blocks a pair and who can't read the ne
     setConv("C-UNVERIFIED", ["SA", "SUMA"]);
     const p = await preview("C-UNVERIFIED", n);
     expect(p.guard.capture_ok).toBe(false);
-    expect(p.people.absent_readers.find((a: any) => a.user_id === uma.userId)).toMatchObject({ reason: "not_linked" });
+    expect(p.people.absent_readers.find((a: any) => a.user_id === uma.userId)).toMatchObject({ reason: "not_linked", match_reason: "unverified" });
   });
 
   it("shared server: a same-email reader is refused as org_domain until the connection's home nest lists the domain", async () => {
