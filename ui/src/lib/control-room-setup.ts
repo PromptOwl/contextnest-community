@@ -195,7 +195,7 @@ function absentGroups(absent: AbsentReader[], members: Member[], ch: string): Pe
     add(
       `In ${ch} but not matched to an account here:`,
       members
-        .filter((m) => !m.community_user_id && !m.is_bot)
+        .filter((m) => !m.community_user_id && !m.is_bot && !m.email_pending)
         .map((m) => `${m.name ?? m.surface_user_id}: ${m.slack_email ? `Slack email ${m.slack_email}` : "Slack shares no confirmed email"}`),
     );
   }
@@ -212,8 +212,12 @@ function memberGroups(members: Member[]): { groups?: PeopleGroup[] } {
   const groups = [
     { heading: "Can be added to the nest:", people: members.filter((m) => m.community_user_id).map((m) => (m.email ? `${label(m)} (${m.email})` : label(m))) },
     {
+      heading: "Counted as present, but Slack has not confirmed their email. Nest cards here hide nest text from them until they accept their Slack invite or confirm their email:",
+      people: members.filter((m) => m.email_pending).map(label),
+    },
+    {
       heading: "No matching account on this server, so they can't be added:",
-      people: members.filter((m) => !m.community_user_id && !m.is_bot).map((m) => (m.slack_email ? `${label(m)}: Slack email ${m.slack_email}` : label(m))),
+      people: members.filter((m) => !m.community_user_id && !m.is_bot && !m.email_pending).map((m) => (m.slack_email ? `${label(m)}: Slack email ${m.slack_email}` : label(m))),
     },
     { heading: "Apps in the channel. They can't be given access; remove them in Slack:", people: members.filter((m) => m.is_bot).map(label) },
   ].filter((g) => g.people.length);

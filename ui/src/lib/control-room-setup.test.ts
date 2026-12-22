@@ -525,4 +525,29 @@ describe("a same-email member who can't be matched says why", () => {
     expect(view("brand_new")).toMatch(/could not be made \(brand_new\)/);
     expect(view("email_unconfirmed")).toMatch(/invited member, ask them to accept the invite/);
   });
+
+  it("a member counted present on an unconfirmed Slack email is information, not a refusal, and never 'no matching account'", async () => {
+    const { guardView } = await import("./control-room-setup");
+    const v = guardView(
+      {
+        would_bind: true,
+        is_ext_shared: false,
+        ext_capture_enabled: false,
+        guard: {
+          capture_ok: true,
+          surface_ok: false,
+          members_known: true,
+          detail: { readers_total: 2, readers_absent: 0, members_total: 2, members_not_readers: 1, guests: 0, externals: 0, non_user_principals: [], universe: false, org_wide: false, ext_shared: false },
+        },
+        people: {
+          absent_readers: [],
+          members_not_readers: [{ surface_user_id: "S2", name: "Ina", community_user_id: null, email: null, slack_email: null, email_pending: true }],
+          universe_cause: null,
+        },
+      } as never,
+      { channel: "qa", nest: "N" },
+    );
+    expect(v.state).toBe("proposals_only");
+    expect(v.groups).toEqual([{ heading: expect.stringMatching(/Counted as present, but Slack has not confirmed their email/), people: ["Ina"] }]);
+  });
 });

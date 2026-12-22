@@ -450,7 +450,9 @@ async function previewPeople(nestId: string, ev: Evaluation) {
     // po-1445: the email Slack has for someone with no account match, so the
     // admin can spot a mismatch. Only a confirmed one; preview only, never stored.
     const slack_email = !u && profile?.email_confirmed ? (profile.email ?? null) : null;
-    members_not_readers.push({ surface_user_id: m.surface_user_id, name, community_user_id: m.community_user_id, email: u?.email ?? null, slack_email, is_bot: m.is_bot });
+    // Same-email account found, but Slack has not confirmed the email: counted present for capture.
+    const email_pending = !!m.present_as;
+    members_not_readers.push({ surface_user_id: m.surface_user_id, name, community_user_id: m.community_user_id, email: u?.email ?? null, slack_email, is_bot: m.is_bot, email_pending });
     // po-1467: a reader with this email is in the channel; the identity rules refused the link.
     // An invited member's email is unconfirmed: still in the channel, so not "not in channel".
     if (!m.community_user_id && profile?.email) sameEmail.set(profile.email.trim().toLowerCase(), m.surface_user_id);

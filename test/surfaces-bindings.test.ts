@@ -1122,7 +1122,7 @@ describe("po-1432: the preview names who blocks a pair and who can't read the ne
     expect(p.guard.capture_ok).toBe(true);
     expect(p.guard.surface_ok).toBe(false);
     expect(p.people.absent_readers.find((a: any) => a.user_id === ina.userId)).toBeUndefined();
-    expect(p.people.members_not_readers.find((m: any) => m.surface_user_id === "SINA")).toMatchObject({ community_user_id: null, slack_email: null });
+    expect(p.people.members_not_readers.find((m: any) => m.surface_user_id === "SINA")).toMatchObject({ community_user_id: null, slack_email: null, email_pending: true });
     expect(JSON.stringify(p)).not.toContain(ina.email);
     const links = await S.db.getDb().get("SELECT COUNT(*) AS n FROM surface_identity_links WHERE surface_user_id = 'SINA'");
     expect(Number((links as any).n)).toBe(0);
