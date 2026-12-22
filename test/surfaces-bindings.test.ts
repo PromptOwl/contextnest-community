@@ -1107,6 +1107,23 @@ describe("po-1432: the preview names who blocks a pair and who can't read the ne
     expect(absent[hank.email]).toMatchObject({ user_id: hank.userId, reason: "not_linked", match_reason: "unverified" });
   });
 
+  it("a reader in the channel as a Slack invited member (email unconfirmed) is not_linked / email_unconfirmed; never not_in_channel, and the email stays out", async () => {
+    const { profile } = await import("./surfaces-fake-connector.js");
+    const ina = { userId: randomUUID(), email: "ina@surf.test" };
+    await S.db
+      .getDb()
+      .run("INSERT INTO users (id, email, name, password_hash, email_verified_at) VALUES (?, ?, 'Ina', 'x', ?)", [ina.userId, ina.email, new Date().toISOString()]);
+    fake.profiles.set("SINA", profile("SINA", { display_name: "Ina", email: ina.email, email_confirmed: false }));
+    await S.db.getDb().run("DELETE FROM surface_users_cache WHERE surface_user_id = 'SINA'");
+    const n = await newNest(alice);
+    expect((await jsonRequest(app, "POST", `/nests/${n}/collaborators`, { email: ina.email, permission: "read" }, alice.apiKey)).status).toBeLessThan(300);
+    setConv("C-INVITED", ["SA", "SINA"]);
+    const p = await preview("C-INVITED", n);
+    const absent = p.people.absent_readers.find((a: any) => a.user_id === ina.userId);
+    expect(absent).toMatchObject({ reason: "not_linked", match_reason: "email_unconfirmed" });
+    expect(p.people.members_not_readers.find((m: any) => m.surface_user_id === "SINA")).toMatchObject({ community_user_id: null, slack_email: null });
+  });
+
   it("shared server: a same-email reader is refused as org_domain until the connection's home nest lists the domain", async () => {
     const { profile } = await import("./surfaces-fake-connector.js");
     const ivy = { userId: randomUUID(), email: "ivy@surf.test" };

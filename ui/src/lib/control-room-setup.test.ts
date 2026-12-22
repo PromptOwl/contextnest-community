@@ -523,5 +523,6 @@ describe("a same-email member who can't be matched says why", () => {
     expect(view("org_domain")).toMatch(/several organizations.*Email domains/);
     expect(view(null)).toMatch(/they match now/);
     expect(view("brand_new")).toMatch(/could not be made \(brand_new\)/);
+    expect(view("email_unconfirmed")).toMatch(/invited member, ask them to accept the invite/);
   });
 });

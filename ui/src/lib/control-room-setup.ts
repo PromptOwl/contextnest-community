@@ -165,7 +165,7 @@ const MATCH_REASON: Record<string, string> = {
   no_match: "no account here has the email Slack has for them",
   no_profile: "Slack did not return their profile. Check again in a minute",
   ambiguous: "their account is already linked to another Slack user, or more than one account has this email",
-  email_unconfirmed: "Slack has not confirmed their email",
+  email_unconfirmed: "Slack has not confirmed their email. If Slack shows them as an invited member, ask them to accept the invite and join the workspace",
   home_team: "their Slack user is from another workspace",
   not_a_member: "their Slack user is a guest or deactivated",
   blocked: "automatic matching is turned off for their Slack user",

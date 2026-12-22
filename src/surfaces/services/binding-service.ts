@@ -434,6 +434,8 @@ async function previewPeople(nestId: string, ev: Evaluation) {
   );
 
   const members_not_readers = [];
+  // Unmatched members by Slack email, confirmed or not. Only picks the absent reason below; never sent out.
+  const sameEmail = new Map<string, string>();
   for (const m of outsiders) {
     const u = m.community_user_id ? users.get(m.community_user_id) : undefined;
     const profile = u?.name
@@ -447,12 +449,10 @@ async function previewPeople(nestId: string, ev: Evaluation) {
     // admin can spot a mismatch. Only a confirmed one; preview only, never stored.
     const slack_email = !u && profile?.email_confirmed ? (profile.email ?? null) : null;
     members_not_readers.push({ surface_user_id: m.surface_user_id, name, community_user_id: m.community_user_id, email: u?.email ?? null, slack_email, is_bot: m.is_bot });
+    // po-1467: a reader with this email is in the channel; the identity rules refused the link.
+    // An invited member's email is unconfirmed: still in the channel, so not "not in channel".
+    if (!m.community_user_id && profile?.email) sameEmail.set(profile.email.trim().toLowerCase(), m.surface_user_id);
   }
-  // po-1467: an unmatched member whose confirmed Slack email is a reader's is in
-  // the channel; the identity rules refused the link. Say why, not "not in channel".
-  const sameEmail = new Map(
-    members_not_readers.filter((m) => !m.community_user_id && m.slack_email).map((m) => [m.slack_email!.trim().toLowerCase(), m.surface_user_id]),
-  );
 
   const absent_readers = [];
   for (const id of absentIds) {
