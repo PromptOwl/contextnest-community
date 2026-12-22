@@ -46,6 +46,12 @@ Add a row here whenever you add a `data-testid` to the UI.
 | `pin-nest` | Pin nest button |
 | `nest-show-more` | Show more nests button |
 
+## Home rail (`ui/src/components/HomeRail.tsx`)
+
+| Test ID | Element |
+|---|---|
+| `home-rail-visit-promptowl` | "Visit PromptOwl", the rail's last item: a link that opens https://promptowl.ai in a new tab (PO-2033) |
+
 ## My Work (`ui/src/pages/app/my-work/page.tsx`)
 
 | Test ID | Element |

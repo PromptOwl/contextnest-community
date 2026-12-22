@@ -134,3 +134,72 @@ describe("PO-1634 EX-28: documents pinned to Home show under Pinned as list rows
     expect(html).not.toContain("home-rail-pinned-docs");
   });
 });
+
+describe("PO-2033: Visit PromptOwl closes the rail, whatever the state of its data", () => {
+  const TEST_ID = 'data-testid="home-rail-visit-promptowl"';
+
+  /** The link's opening tag, its name for a screen reader, and what is drawn after it. */
+  const visitLink = (html: string) => {
+    const found = [...html.matchAll(/<a\b[^>]*>/g)].find((m) => m[0].includes(TEST_ID));
+    expect(found, "the rail has no Visit PromptOwl link").toBeDefined();
+    const tag = found![0];
+    const start = found!.index!;
+    const end = html.indexOf("</a>", start);
+    const text = html.slice(start + tag.length, end).replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim();
+    const attr = (name: string) => tag.match(new RegExp(`\\s${name}="([^"]*)"`))?.[1];
+    return { start, attr, text, name: attr("aria-label") ?? text, after: html.slice(end + "</a>".length) };
+  };
+
+  const expectWorkingLink = (html: string) => {
+    const link = visitLink(html);
+    expect(link.attr("href")).toMatch(/^https:\/\/promptowl\.ai\/?$/);
+    expect(link.attr("target")).toBe("_blank");
+    expect(link.attr("rel")?.split(" ")).toContain("noopener");
+    expect(link.text).toContain("Visit PromptOwl");
+    expect(link.name).toBe("Visit PromptOwl (opens in a new tab)");
+    return link;
+  };
+
+  it("PO-2033 EX-1: Visit PromptOwl is the last item, below Pinned nests", () => {
+    const html = renderToStaticMarkup(
+      <HomeRailView
+        {...base}
+        tasks={[task("Redlines", "n1", "2026-12-04"), task("Kickoff deck", "n2", "2026-12-11"), task("Renewal", "n1", null)]}
+        pinnedDocs={[{ nest_id: "n1", nest_name: "Fernhill", node_id: "nodes/icp", title: "ICP", type: "document", pinned_at: "x" }]}
+        pinned={[
+          { id: "n1", name: "Fernhill", newCount: 0, decideCount: 0 },
+          { id: "n3", name: "Board pack", newCount: 0, decideCount: 0 },
+        ]}
+      />,
+    );
+    const link = visitLink(html);
+    expect(html.indexOf("Pinned nests")).toBeGreaterThan(-1);
+    expect(html.lastIndexOf("Board pack")).toBeGreaterThan(html.indexOf("Pinned nests"));
+    expect(link.start).toBeGreaterThan(html.lastIndexOf("Board pack"));
+    // Only closing tags are left: nothing is drawn below it.
+    expect(link.after).toMatch(/^(<\/\w+>)+$/);
+  });
+
+  it("PO-2033 EX-3: shows below the empty sections", () => {
+    const html = renderToStaticMarkup(<HomeRailView {...base} />);
+    const link = expectWorkingLink(html);
+    for (const line of [RAIL_EMPTY.tasks, RAIL_EMPTY.decisions, RAIL_EMPTY.apps, RAIL_EMPTY.pinned]) {
+      expect(html).toContain(line);
+      expect(link.start).toBeGreaterThan(html.lastIndexOf(line));
+    }
+  });
+
+  it("PO-2033 EX-4: shows with its link while tasks and decisions load", () => {
+    const html = renderToStaticMarkup(<HomeRailView {...base} loading />);
+    expect(html).not.toContain(RAIL_EMPTY.tasks); // still loading, not empty
+    expectWorkingLink(html);
+  });
+
+  it('PO-2033 EX-5: shows with its link when the read fails, beside "Couldn\'t load this." and Retry', () => {
+    const html = renderToStaticMarkup(<HomeRailView {...base} error />);
+    // My tasks and Needs your decision each say so.
+    expect(html.match(/Couldn&#x27;t load this\./g)).toHaveLength(2);
+    expect(html.match(/Retry/g)).toHaveLength(2);
+    expectWorkingLink(html);
+  });
+});

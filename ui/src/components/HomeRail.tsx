@@ -2,7 +2,8 @@
  * The Home rail (PO-1628, One nest shape story 4; mock frame 1), top to
  * bottom: My tasks, Needs your decision, Apps, Pinned nests. PO-1634 adds
  * Pinned (documents pinned to my Home, as list rows) between Apps and Pinned
- * nests, drawn only when there is one.
+ * nests, drawn only when there is one. PO-2033 ends the rail with a link to the
+ * PromptOwl website, whatever the state of the sections above it.
  *
  * My tasks and Needs your decision are one read, `GET /me/work?sections=
  * assigned,decisions` (MCP: context_my_work with the same sections), so
@@ -16,7 +17,7 @@
 import { useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { FileText, GitBranch, KeyRound, Trash2 } from "lucide-react";
+import { ExternalLink, FileText, GitBranch, KeyRound, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import * as api from "../lib/api";
 import { useAppNav } from "../lib/app-nav";
@@ -37,6 +38,7 @@ import {
 } from "../lib/home-rail";
 import { useChatSummary } from "./chat/ChatEntry";
 import { HomeApps } from "./HomeApps";
+import { Button } from "./ui/button";
 import { PinnedDocList } from "./nest/DocPins";
 
 export const DUE_TONE = {
@@ -202,6 +204,13 @@ export function HomeRailView(p: HomeRailViewProps) {
           </ul>
         )}
       </Section>
+
+      <Button asChild variant="outline" className="w-full">
+        <a href="https://promptowl.ai" target="_blank" rel="noopener noreferrer" aria-label="Visit PromptOwl (opens in a new tab)" data-testid="home-rail-visit-promptowl">
+          Visit PromptOwl
+          <ExternalLink className="ml-1.5 h-3.5 w-3.5" aria-hidden />
+        </a>
+      </Button>
     </div>
   );
 }

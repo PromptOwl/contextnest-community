@@ -168,7 +168,7 @@ test.describe('An invited person is not a first run', { tag: ['@regression', '@a
     }
   });
 
-  test('CN-ONBOARD-003 a person who was invited to nothing still gets the welcome screen', async ({ browser }) => {
+  test('CN-ONBOARD-003 a person who was invited to nothing still gets the welcome screen (PO-2033 EX-8: without Visit PromptOwl)', { tag: ['@po-2033'] }, async ({ browser }) => {
     const ctx = await signedOutContext(browser);
     try {
       const page = await ctx.newPage();
@@ -177,6 +177,8 @@ test.describe('An invited person is not a first run', { tag: ['@regression', '@a
       // They can read the org-visible nest, but nobody let them into one.
       await expect(page.getByTestId('welcome-screen')).toBeVisible(SLOW);
       await expect(page.getByTestId('getting-started')).toHaveCount(0);
+      // Getting started stands in place of Home, so Home's rail link is not there.
+      await expect(page.getByTestId('home-rail-visit-promptowl')).toHaveCount(0);
     } finally {
       await ctx.close();
     }

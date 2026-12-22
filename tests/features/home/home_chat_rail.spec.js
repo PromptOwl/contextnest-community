@@ -10,6 +10,9 @@
  * opens today's nest list, now its own page (/all-nests). The rows themselves
  * (what is listed, what is counted, what is denied) are pinned by the unit and
  * server tests: test/home-rail-access.test.ts, ui/src/components/HomeRail.test.tsx.
+ *
+ * CN-HOME-006/007 (PO-2033): Visit PromptOwl, the rail's last item, opens
+ * promptowl.ai in a new tab. The site is stubbed; no test reaches the live one.
  */
 
 import { test, expect } from '../../src/lib/base_test.js';
@@ -23,6 +26,32 @@ const cleanups = [];
 test.afterEach(async () => {
   while (cleanups.length) await cleanups.pop()().catch(() => {});
 });
+
+const PROMPTOWL = 'https://promptowl.ai/';
+
+/** The rail's link, found the way a screen reader names it. */
+const visitPromptOwl = (scope) =>
+  scope.getByTestId('home-rail-visit-promptowl').and(
+    scope.getByRole('link', { name: 'Visit PromptOwl (opens in a new tab)', exact: true })
+  );
+
+/** `act` opens promptowl.ai (stubbed) in a new tab that cannot reach this one; Home stays in the first. */
+async function expectOpensPromptOwl(page, act) {
+  const opened = page.context().waitForEvent('page', SLOW);
+  await Promise.all([opened, act()]);
+  const tab = await opened;
+  await expect(tab).toHaveURL(PROMPTOWL);
+  await expect(tab.getByRole('heading', { name: 'PromptOwl stub' })).toBeVisible();
+  expect(await tab.evaluate(() => window.opener)).toBeNull();
+  await tab.close();
+  await expect(page).toHaveURL((url) => url.pathname === '/');
+  await expect(page.getByTestId('home')).toBeVisible();
+}
+
+const stubPromptOwl = (page) =>
+  page.context().route('https://promptowl.ai/**', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<h1>PromptOwl stub</h1>' })
+  );
 
 test.describe('Home — Chat plus a rail', { tag: ['@regression', '@area-nest-home-and-information-architecture'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
@@ -137,5 +166,55 @@ test.describe('Home — Chat plus a rail', { tag: ['@regression', '@area-nest-ho
     await expect(page.getByRole('option', { name: other.name })).toHaveCount(0);
     await page.getByRole('option', { name: wanted.name }).click();
     await expect(page.getByTestId('one-chat-scope')).toContainText(wanted.name);
+  });
+
+  test('CN-HOME-006 (PO-2033 EX-2, EX-7): Visit PromptOwl opens promptowl.ai in a new tab, by click and by keyboard', { tag: ['@po-2033'] }, async ({ primary_user }) => {
+    await primary_user.initialize();
+    const page = primary_user.page;
+    await stubPromptOwl(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/');
+    const rail = page.getByTestId('home-rail');
+    await expect(rail).toBeVisible(SLOW);
+    const link = visitPromptOwl(rail);
+    await expect(link).toBeVisible();
+    await expect(link).toContainText('Visit PromptOwl');
+
+    // EX-2: by click.
+    await expectOpensPromptOwl(page, () => link.click());
+
+    // EX-7: Tab reaches it from the control before it, and Enter opens it.
+    await link.focus();
+    await page.keyboard.press('Shift+Tab');
+    await expect(link).not.toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(link).toBeFocused();
+    await expectOpensPromptOwl(page, () => page.keyboard.press('Enter'));
+  });
+
+  test('CN-HOME-007 (PO-2033 EX-6): on a 390 px phone the rail sheet has Visit PromptOwl, with no sideways scroll', { tag: ['@po-2033'] }, async ({ primary_user }) => {
+    await primary_user.initialize();
+    const page = primary_user.page;
+    await stubPromptOwl(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/');
+    await expect(page.getByTestId('home')).toBeVisible(SLOW);
+    await page.getByTestId('home-open-rail').click();
+    const sheet = page.getByTestId('home-rail-sheet');
+    await expect(sheet.getByTestId('home-rail-tasks')).toBeVisible();
+    const link = visitPromptOwl(sheet);
+    await expect(link).toBeVisible();
+
+    // Neither the page nor the sheet's scrolling body goes sideways.
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    const body = await link.evaluate((el) => {
+      let box = el.parentElement;
+      while (box && !['auto', 'scroll'].includes(getComputedStyle(box).overflowY)) box = box.parentElement;
+      return box && { scrollWidth: box.scrollWidth, clientWidth: box.clientWidth };
+    });
+    expect(body, 'the sheet has a scrolling body around the link').not.toBeNull();
+    expect(body.scrollWidth).toBeLessThanOrEqual(body.clientWidth);
+
+    await expectOpensPromptOwl(page, () => link.click());
   });
 });
