@@ -211,3 +211,158 @@ describe("MCP parity: context_onboarding_update apply_recipe", () => {
     expect(second.text).toMatch(/already has a recipe/);
   });
 });
+
+describe("PO-1977 the onboarding nest: which nest the recipe step can set up (EX-17)", () => {
+  it("EX-17 a nest made with New nest is not the onboarding nest: GET /onboarding and context_onboarding say so", async () => {
+    // Given Ned made his nest with New nest, not with Build my nest.
+    await resetAuthRateLimit();
+    const ned = await registerUser(app, "ned@firstrun.test", "Ned");
+    const made = await jsonRequest(app, "POST", "/nests", { name: "Ned by hand" }, ned.apiKey);
+    expect(made.status).toBe(201);
+    // When the screen reads the state (REST and MCP).
+    const r = await jsonRequest(app, "GET", "/onboarding", undefined, ned.apiKey);
+    const viaMcp = await mcp(app, ned.apiKey, "context_onboarding", {});
+    // Then the screen's nest is that nest, and it is not the onboarding nest.
+    expect(r.status).toBe(200);
+    expect(r.data.nest.id).toBe(made.data.id ?? made.data.nest?.id);
+    expect(r.data.nest.onboarding).toBe(false);
+    expect(viaMcp.data?.nest?.id).toBe(r.data.nest.id);
+    expect(viaMcp.data?.nest?.onboarding).toBe(false);
+  });
+
+  it("EX-17 after the onboarding nest is archived, the nest the screen falls back to is not the onboarding nest", async () => {
+    // Given Ora made her nest with Build my nest, then a second nest by hand, then archived the first.
+    await resetAuthRateLimit();
+    const ora = await registerUser(app, "ora@firstrun.test", "Ora");
+    const first = await jsonRequest(app, "POST", "/onboarding/nest", {}, ora.apiKey);
+    expect(first.status).toBe(201);
+    const byHand = await jsonRequest(app, "POST", "/nests", { name: "Ora by hand" }, ora.apiKey);
+    expect(byHand.status).toBe(201);
+    const archived = await jsonRequest(app, "POST", `/nests/${first.data.nest.id}/archive`, {}, ora.apiKey);
+    expect(archived.status).toBe(200);
+    // When the screen reads the state.
+    const r = await jsonRequest(app, "GET", "/onboarding", undefined, ora.apiKey);
+    // Then it works on the hand-made nest, which is not the onboarding nest.
+    expect(r.data.nest.id).toBe(byHand.data.id ?? byHand.data.nest?.id);
+    expect(r.data.nest.onboarding).toBe(false);
+    // Before the archive, the first nest was the onboarding nest.
+    expect(first.data.state.nest.onboarding).toBe(true);
+  });
+
+  it("EX-17 (route) POST /onboarding/recipe still answers 400 \"Create your nest first.\" for a hand-made nest and for the archived fallback", async () => {
+    const { getDb } = await import("../src/db/client.js");
+    // Given Hal made his only nest by hand.
+    await resetAuthRateLimit();
+    const hal = await registerUser(app, "hal@firstrun.test", "Hal");
+    const halNest = await jsonRequest(app, "POST", "/nests", { name: "Hal by hand" }, hal.apiKey);
+    const halNestId = halNest.data.id ?? halNest.data.nest?.id;
+    // When he picks a recipe. Then the route refuses, and nothing is applied to his nest.
+    const r = await jsonRequest(app, "POST", "/onboarding/recipe", { recipe: "gtm-factory" }, hal.apiKey);
+    expect(r.status).toBe(400);
+    expect(r.data.error).toBe("Create your nest first.");
+    expect(await getDb().get("SELECT 1 AS x FROM surface_seed_applications WHERE nest_id = ?", [halNestId])).toBeFalsy();
+
+    // Given Ivy archived her onboarding nest and kept a hand-made one.
+    const ivy = await registerUser(app, "ivy@firstrun.test", "Ivy");
+    const first = await jsonRequest(app, "POST", "/onboarding/nest", {}, ivy.apiKey);
+    const ivyHand = await jsonRequest(app, "POST", "/nests", { name: "Ivy by hand" }, ivy.apiKey);
+    const ivyHandId = ivyHand.data.id ?? ivyHand.data.nest?.id;
+    await jsonRequest(app, "POST", `/nests/${first.data.nest.id}/archive`, {}, ivy.apiKey);
+    // When she picks a recipe. Then the same refusal, and neither nest gets it.
+    const fallback = await jsonRequest(app, "POST", "/onboarding/recipe", { recipe: "gtm-factory" }, ivy.apiKey);
+    expect(fallback.status).toBe(400);
+    expect(fallback.data.error).toBe("Create your nest first.");
+    expect(await getDb().get("SELECT 1 AS x FROM surface_seed_applications WHERE nest_id = ?", [ivyHandId])).toBeFalsy();
+    expect(await getDb().get("SELECT 1 AS x FROM surface_seed_applications WHERE nest_id = ?", [first.data.nest.id])).toBeFalsy();
+  });
+
+  it("EX-17 (onboarding nest) a newer hand-made nest does not take the onboarding nest's place, and the recipe applies", async () => {
+    // Given Uma made her nest with Build my nest, and then a newer nest by hand.
+    await resetAuthRateLimit();
+    const uma = await registerUser(app, "uma@firstrun.test", "Uma");
+    const first = await jsonRequest(app, "POST", "/onboarding/nest", {}, uma.apiKey);
+    expect(first.status).toBe(201);
+    const umaNest = first.data.nest.id;
+    const byHand = await jsonRequest(app, "POST", "/nests", { name: "Uma by hand" }, uma.apiKey);
+    expect(byHand.status).toBe(201);
+    // When the screen reads the state and she picks a recipe.
+    const r = await jsonRequest(app, "GET", "/onboarding", undefined, uma.apiKey);
+    expect(r.data.nest.id).toBe(umaNest);
+    expect(r.data.nest.onboarding).toBe(true);
+    const viaMcp = await mcp(app, uma.apiKey, "context_onboarding", {});
+    expect(viaMcp.data?.nest?.onboarding).toBe(true);
+    const picked = await jsonRequest(app, "POST", "/onboarding/recipe", { recipe: "gtm-factory" }, uma.apiKey);
+    // Then the recipe applies to the onboarding nest (unchanged).
+    expect(picked.status).toBe(200);
+    expect(picked.data.nest.id).toBe(umaNest);
+    expect(picked.data.recipe.status).not.toBe("failed");
+    expect(picked.data.state.recipe_set).toBe(true);
+    expect(picked.data.state.nest.onboarding).toBe(true);
+    const after = await jsonRequest(app, "GET", "/onboarding", undefined, uma.apiKey);
+    expect(after.data.recipe_set).toBe(true);
+    expect(after.data.nest.id).toBe(umaNest);
+  });
+});
+
+// ─── PO-1977: QA recheck 2, a read of the state while Create my nest runs ────
+
+describe("PO-1977 GET /onboarding while Create my nest runs (QA recheck 2)", () => {
+  type Answer = { via: string; sent: number; status: number; show: unknown; nest: string | null; onboarding: unknown };
+  const getState = async (key: string, sent: number): Promise<Answer> => {
+    const r = await jsonRequest(app, "GET", "/onboarding", undefined, key);
+    return { via: "GET", sent, status: r.status, show: r.data?.show, nest: r.data?.nest?.id ?? null, onboarding: r.data?.nest?.onboarding };
+  };
+  const mcpState = async (key: string, sent: number): Promise<Answer> => {
+    const r = await mcp(app, key, "context_onboarding", {});
+    return { via: "MCP", sent, status: r.data ? 200 : 0, show: r.data?.show, nest: r.data?.nest?.id ?? null, onboarding: r.data?.nest?.onboarding };
+  };
+  /** A read is wrong when it fails, does not show the screen, or gives a nest that is not the onboarding nest. */
+  const halfMade = (a: Answer) => a.status !== 200 || a.show !== true || (a.nest !== null && a.onboarding !== true);
+
+  it("EX-16 (job) a GET /onboarding while Create my nest runs never answers show:false with a half-made nest", async () => {
+    const answers: Answer[] = [];
+    let sentWhileRunning = 0;
+    // Several new people, so the window between the nest row and the onboarding record is hit every run.
+    for (const name of ["tia", "tom", "tess", "theo", "tara"]) {
+      // Given a new person with no nest: the screen shows the first run (REST and MCP).
+      await resetAuthRateLimit();
+      const p = await registerUser(app, `${name}@firstrun.test`, name);
+      const start = await jsonRequest(app, "GET", "/onboarding", undefined, p.apiKey);
+      expect(start.status).toBe(200);
+      expect(start.data.show).toBe(true);
+      expect(start.data.nest).toBeNull();
+      const startMcp = await mcp(app, p.apiKey, "context_onboarding", {});
+      expect(startMcp.data?.show, "context_onboarding gives show").toBe(true);
+
+      // When they press Build my nest, and the screen reads the state while the POST runs
+      // (bounded: until the POST answers, at most 300 reads, at most 20 s).
+      let done = false;
+      const post = jsonRequest(app, "POST", "/onboarding/nest", {}, p.apiKey);
+      const stop = () => (done = true);
+      post.then(stop, stop);
+      const reads: Promise<Answer>[] = [];
+      const deadline = Date.now() + 20_000;
+      for (let i = 0; !done && i < 300 && Date.now() < deadline; i++) {
+        reads.push(i % 4 === 3 ? mcpState(p.apiKey, i) : getState(p.apiKey, i));
+        sentWhileRunning++;
+        await new Promise((r) => setTimeout(r, 1));
+      }
+      const made = await post;
+      expect(made.status).toBe(201);
+      const round = await Promise.all(reads);
+      // And one read after the POST answered.
+      const after = await getState(p.apiKey, -1);
+      round.push(after, await mcpState(p.apiKey, -1));
+      answers.push(...round);
+
+      // Then the read after the POST gives the new onboarding nest, and the screen still shows.
+      expect(after).toMatchObject({ status: 200, show: true, nest: made.data.nest.id, onboarding: true });
+      // And no answer gives a nest other than the one Create my nest made.
+      expect(round.filter((a) => a.nest !== null && a.nest !== made.data.nest.id), "answers with another nest").toEqual([]);
+    }
+    // Then reads were sent while Create my nest ran (the test probed the window; about 35 here).
+    expect(sentWhileRunning, "reads sent while Create my nest ran, all people").toBeGreaterThanOrEqual(10);
+    // And no answer, REST or MCP, said show:false or gave a nest that is not the onboarding nest.
+    expect(answers.filter(halfMade), "answers with show:false or a half-made nest (nest.onboarding not true)").toEqual([]);
+  }, 120_000);
+});

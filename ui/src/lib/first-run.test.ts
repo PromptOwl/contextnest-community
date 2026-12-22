@@ -1,16 +1,24 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import {
   CLAUDE_PLUGIN_STEPS,
+  FIRST_RUN_PROGRESS_KEY,
+  clearFirstRunProgress,
   FIRST_RUN_STEPS,
   FIRST_RUN_TOOLTIPS,
   claudeConnectorSteps,
   factPreview,
   factsSummary,
   factsToCheck,
+  firstRunStore,
   isEmail,
+  learnView,
+  nextScreenNest,
   nextStep,
   pluginFits,
+  readFirstRunProgress,
   recipeCards,
+  recipeOutcome,
+  recipeStepView,
   setupChecklist,
   slackSuggestionDue,
   sourceButtons,
@@ -18,7 +26,11 @@ import {
   uploadKind,
   uploadTitle,
   websiteUrl,
+  writeFirstRunProgress,
+  type FirstRunProgress,
 } from "./first-run";
+import { appliedSummary, type RecipeApplied } from "./recipes";
+import type { OnboardingNest } from "./onboarding";
 
 describe("the steps", () => {
   it("EX-1 run in the onboarding doc's order for a signed-in person", () => {
@@ -149,4 +161,311 @@ describe("the setup checklist", () => {
     expect(list.map((i) => i.label)).toEqual(["Add your website", "Add more sources", "Connect your AI tool", "Ask your first question"]);
     expect(list.map((i) => i.done)).toEqual([true, false, false, true]);
   });
+});
+
+// ─── PO-1977: fixes found by /tst (EX-16 to EX-19) ──────────────────────────
+
+/** A tab's sessionStorage, in memory. */
+function memStore() {
+  const map = new Map<string, string>();
+  return { map, getItem: (k: string) => map.get(k) ?? null, setItem: (k: string, v: string) => void map.set(k, String(v)) };
+}
+
+/** What the screen keeps after website, role Marketer, Build my nest (agent mode) and Ask Hootie. */
+const kept = (over: Partial<FirstRunProgress> = {}): FirstRunProgress => ({
+  who: "pia@firstrun.test",
+  nest: "n1",
+  step: "ask",
+  reached: ["website", "learn", "check", "ask"],
+  done: ["website", "learn"],
+  site: "acme.com",
+  role: "Marketer",
+  jobId: null,
+  agentPrompt: { reason: "This server has no model key.", prompt: "Read https://acme.com/ into the nest." },
+  verdicts: {},
+  asked: true,
+  pickedRecipe: null,
+  uploaded: 0,
+  invited: null,
+  connectSince: "2026-12-21T10:00:00.000Z",
+  ...over,
+});
+
+describe("PO-1977 the flow's progress in this tab (EX-16)", () => {
+  it("EX-16 keeps the step, the checklist progress and the role for this person and nest, and gives them back", () => {
+    // Given the person reached Ask it something with the website added and Marketer picked.
+    const store = memStore();
+    // When the screen keeps its progress and later opens again for the same person and nest.
+    writeFirstRunProgress(store, kept());
+    const back = readFirstRunProgress(store, "pia@firstrun.test", "n1");
+    // Then the step, the ticks and the role come back.
+    expect(back).not.toBeNull();
+    expect(back!.step).toBe("ask");
+    expect(back!.done).toEqual(expect.arrayContaining(["website"]));
+    expect(back!.agentPrompt).toEqual(kept().agentPrompt);
+    expect(back!.asked).toBe(true);
+    expect(back!.role).toBe("Marketer");
+    expect(back!.site).toBe("acme.com");
+    expect(suggestedRecipe(back!.role, recipeCards([{ id: "product-factory" }, { id: "gtm-factory" }, { id: "blank" }]))).toBe("gtm-factory");
+  });
+
+  it("EX-16 (other person) gives nothing back to another person or for another nest", () => {
+    // Given progress kept for Pia and nest n1 in this tab.
+    const store = memStore();
+    writeFirstRunProgress(store, kept());
+    // When Omar signs in in the same tab, or the screen works on nest n2.
+    // Then nothing comes back.
+    expect(readFirstRunProgress(store, "omar@firstrun.test", "n1")).toBeNull();
+    expect(readFirstRunProgress(store, "pia@firstrun.test", "n2")).toBeNull();
+    // And Pia on n1 still gets hers back, so the refusal above is about the person and the nest.
+    expect(readFirstRunProgress(store, "pia@firstrun.test", "n1")?.step).toBe("ask");
+  });
+
+  it("EX-16 (bad storage) gives nothing back and throws nothing when storage is missing, throws on access or holds unreadable data", () => {
+    // Missing.
+    expect(readFirstRunProgress(null, "pia@firstrun.test", "n1")).toBeNull();
+    vi.stubGlobal("sessionStorage", undefined);
+    try {
+      expect(firstRunStore() ?? null).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    // Throws on access: the property itself, then each call.
+    const had = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+    Object.defineProperty(globalThis, "sessionStorage", {
+      configurable: true,
+      get() {
+        throw new DOMException("The operation is insecure.", "SecurityError");
+      },
+    });
+    try {
+      expect(() => firstRunStore()).not.toThrow();
+      expect(firstRunStore() ?? null).toBeNull();
+    } finally {
+      if (had) Object.defineProperty(globalThis, "sessionStorage", had);
+      else delete (globalThis as { sessionStorage?: unknown }).sessionStorage;
+    }
+    const blocked = {
+      getItem: () => {
+        throw new DOMException("blocked", "SecurityError");
+      },
+      setItem: () => {
+        throw new DOMException("full", "QuotaExceededError");
+      },
+    };
+    expect(readFirstRunProgress(blocked, "pia@firstrun.test", "n1")).toBeNull();
+    expect(() => writeFirstRunProgress(blocked, kept())).not.toThrow();
+    // Unreadable data.
+    for (const raw of ["{not json", "42", "null", "[]", '"text"']) {
+      const store = memStore();
+      store.map.set(FIRST_RUN_PROGRESS_KEY, raw);
+      expect(readFirstRunProgress(store, "pia@firstrun.test", "n1"), raw).toBeNull();
+    }
+    // A record with fields the screen cannot use: those fields are dropped, the rest comes back.
+    const store = memStore();
+    writeFirstRunProgress(store, kept({ step: "nowhere" as unknown as FirstRunProgress["step"], role: "Pirate" as unknown as FirstRunProgress["role"], verdicts: { f1: "approved", f2: "maybe" as unknown as "approved" } }));
+    const back = readFirstRunProgress(store, "pia@firstrun.test", "n1");
+    expect(back).not.toBeNull();
+    expect(back!.step).not.toBe("nowhere");
+    expect(back!.role ?? null).toBeNull();
+    expect(back!.verdicts?.f2).toBeUndefined();
+    expect(back!.site).toBe("acme.com");
+  });
+});
+
+describe("PO-1977 Pick what this nest is for, Watch it learn, and the recipe outcome (EX-17 to EX-19)", () => {
+  const nestOf = (onboarding?: boolean): OnboardingNest => ({
+    id: "n1",
+    name: "Pia's nest",
+    mcp_url: "https://nest.promptowl.ai/nests/n1/mcp",
+    server_mcp_url: "https://nest.promptowl.ai/mcp",
+    ...(onboarding === undefined ? {} : { onboarding }),
+  });
+
+  it("EX-17 shows recipe cards only for the onboarding nest or before a nest exists", () => {
+    // A nest Build my nest did not make: no cards, whatever recipe_set says.
+    expect(recipeStepView(nestOf(false), false)).toBe("elsewhere");
+    expect(recipeStepView(nestOf(false), true)).toBe("elsewhere");
+    // The onboarding nest: the cards, or the line that it already has a recipe.
+    expect(recipeStepView(nestOf(true), false)).toBe("pick");
+    expect(recipeStepView(nestOf(true), true)).toBe("set");
+    // No nest yet (first run), and an older server that does not say: the cards, as today.
+    expect(recipeStepView(null, false)).toBe("pick");
+    expect(recipeStepView(nestOf(), false)).toBe("pick");
+  });
+
+  it("EX-18 Watch it learn has nothing to show when no job runs and no agent prompt was given, or the kept job is gone", () => {
+    expect(learnView({ agentPrompt: null, jobId: null, jobLost: false })).toBe("idle");
+    expect(learnView({ agentPrompt: null, jobId: "job-1", jobLost: true })).toBe("idle");
+    // A running job and an agent prompt still show, as today.
+    expect(learnView({ agentPrompt: null, jobId: "job-1", jobLost: false })).toBe("job");
+    expect(learnView({ agentPrompt: { reason: "No model key.", prompt: "Read acme.com" }, jobId: null, jobLost: false })).toBe("agent");
+  });
+
+  const result = (status: string, over: Partial<RecipeApplied> = {}): RecipeApplied => ({
+    id: "gtm-factory",
+    status,
+    items: [{ kind: "node", target: "nodes/plan", action: "created" }],
+    drafts: 0,
+    suggested_agents: [],
+    ...over,
+  });
+
+  it("EX-19 a failed apply leaves the cards usable and says the recipe was not set up, never that the nest was created", () => {
+    const out = recipeOutcome(result("failed", { items: [], error: "Another apply holds this nest." }), "Run go-to-market");
+    expect(out.locked).toBe(false);
+    expect(out.line).toContain("Another apply holds this nest.");
+    expect(out.line).not.toContain("The nest was created");
+  });
+
+  it("EX-19 (ok) an applied or partial apply locks the cards and shows what was added", () => {
+    for (const status of ["applied", "partial"]) {
+      const r = result(status);
+      const out = recipeOutcome(r, "Run go-to-market");
+      expect(out.locked, status).toBe(true);
+      expect(out.line, status).toBe(appliedSummary(r, "Run go-to-market"));
+    }
+  });
+});
+
+// ─── PO-1977: fixes after QA (B1 and the addendum items) ─────────────────────
+
+describe("PO-1977 fixes after QA: another nest, sign-out, kept connect time and a long recipe error", () => {
+  it("EX-16 (other nest) a different nest while the screen is open gives a clean screen, and the first nest after none keeps the open one", () => {
+    // Given the screen is open with no nest yet: Build my nest makes the first nest.
+    const none = { nest: null, key: 2 };
+    // Then the open screen stays (same key, no remount).
+    expect(nextScreenNest(none, "n1")).toEqual({ nest: "n1", key: 2 });
+    // And still no nest: nothing changes.
+    expect(nextScreenNest(none, null)).toBe(none);
+    // Given the screen works on nest n1.
+    const onN1 = { nest: "n1", key: 3 };
+    // When the same nest comes back from GET /onboarding: nothing changes.
+    expect(nextScreenNest(onN1, "n1")).toBe(onN1);
+    // When the screen now works on another nest (n1 archived in another tab), or on no nest:
+    // Then a new key gives a clean screen, so none of n1's progress shows.
+    expect(nextScreenNest(onN1, "n2")).toEqual({ nest: "n2", key: 4 });
+    expect(nextScreenNest(onN1, null)).toEqual({ nest: null, key: 4 });
+  });
+
+  it("EX-16 (sign-out) clearing this tab's progress removes the kept record, keeps the tab's other keys and never throws", () => {
+    // Given progress kept for Pia and nest n1 in this tab, next to a key of another feature.
+    const map = new Map<string, string>([["other.feature", "keep me"]]);
+    const store = { getItem: (k: string) => map.get(k) ?? null, setItem: (k: string, v: string) => void map.set(k, String(v)), removeItem: (k: string) => void map.delete(k) };
+    writeFirstRunProgress(store, kept());
+    expect(readFirstRunProgress(store, "pia@firstrun.test", "n1")?.step).toBe("ask");
+    // When the progress is cleared (sign-out).
+    clearFirstRunProgress(store);
+    // Then nothing comes back, the record is gone, and the other key stays.
+    expect(readFirstRunProgress(store, "pia@firstrun.test", "n1")).toBeNull();
+    expect(map.has(FIRST_RUN_PROGRESS_KEY)).toBe(false);
+    expect(map.get("other.feature")).toBe("keep me");
+    // And no storage, or storage that throws, gives no error.
+    expect(() => clearFirstRunProgress(null)).not.toThrow();
+    const blocked = {
+      removeItem: () => {
+        throw new DOMException("blocked", "SecurityError");
+      },
+    };
+    expect(() => clearFirstRunProgress(blocked)).not.toThrow();
+  });
+
+  it("EX-16 (bad storage) a kept connect time that is not a date comes back as a fresh time the screen can read", () => {
+    // A good kept time comes back as it was.
+    const good = memStore();
+    writeFirstRunProgress(good, kept());
+    expect(readFirstRunProgress(good, "pia@firstrun.test", "n1")?.connectSince).toBe("2026-12-21T10:00:00.000Z");
+    // Given a kept record whose connect time is a number, a list, junk text or missing.
+    for (const bad of [0, [], "not a date", null, undefined] as unknown[]) {
+      const store = memStore();
+      writeFirstRunProgress(store, kept({ connectSince: bad as string }));
+      const before = Date.now();
+      // When the screen opens and reads it.
+      const back = readFirstRunProgress(store, "pia@firstrun.test", "n1");
+      // Then the rest comes back, and the connect time is a time string from now.
+      expect(back, JSON.stringify(bad)).not.toBeNull();
+      expect(back!.step, JSON.stringify(bad)).toBe("ask");
+      expect(typeof back!.connectSince, JSON.stringify(bad)).toBe("string");
+      const at = Date.parse(back!.connectSince as string);
+      expect(Number.isNaN(at), JSON.stringify(bad)).toBe(false);
+      expect(Math.abs(at - before), JSON.stringify(bad)).toBeLessThan(60_000);
+    }
+  });
+
+  it("EX-19 a failed apply with a very long error still gives its line at once, and an error that ends with a period gives no double period", () => {
+    const failed = (error: string): RecipeApplied => ({ id: "gtm-factory", status: "failed", items: [], drafts: 0, suggested_agents: [], error });
+    // Given an error text of 200,000 dots and a "b".
+    const long = failed(".".repeat(200_000) + "b");
+    // When the screen builds the line under the cards.
+    const t0 = performance.now();
+    const out = recipeOutcome(long, "Run go-to-market");
+    const ms = performance.now() - t0;
+    // Then it comes back quickly (a quadratic regex takes about 20 s here), and the cards stay usable.
+    expect(ms).toBeLessThan(1_000);
+    expect(out.locked).toBe(false);
+    // And an error that ends with one period does not give "..".
+    const one = recipeOutcome(failed("Another apply holds this nest."), "Run go-to-market");
+    expect(one.line).toContain("Another apply holds this nest");
+    expect(one.line).not.toContain("..");
+  }, 120_000);
+});
+
+// ─── PO-1977: QA recheck, the recipe failure line ────────────────────────────
+
+describe("PO-1977 the recipe failure line after the QA recheck", () => {
+  const failed = (error?: string): RecipeApplied => ({ id: "gtm-factory", status: "failed", items: [], drafts: 0, suggested_agents: [], ...(error === undefined ? {} : { error }) });
+  /** A mark that ends a sentence: followed by a space or the end of the line. */
+  const sentences = (line: string) => (line.match(/[.!?](?=\s|$)/g) ?? []).length;
+
+  it("EX-19 the failure line reads as one sentence whatever the error text", () => {
+    // Given a failed apply with a plain error: the line it gives sets how many sentences a line has.
+    const plain = recipeOutcome(failed("Timeout"), "Run go-to-market").line;
+    // And each kind of error text, with how the error must end its sentence (null: only the rules below).
+    const rows: Array<[string | undefined, string | null]> = [
+      [undefined, "unknown error."],
+      ["", "unknown error."],
+      ["Timeout", "Timeout."],
+      ["Another apply holds this nest.", "Another apply holds this nest."],
+      ["The seed failed!", "The seed failed!"],
+      ["Is the nest locked?", "Is the nest locked?"],
+      // QA recheck 2: trailing space and trailing ".", ":", ";", ",", "…" are dropped first;
+      // nothing left is "unknown error"; a "!" or "?" left at the end stays; anything else gets one ".".
+      ["The seed failed. ", "The seed failed."],
+      ["   ", "unknown error."],
+      [".", "unknown error."],
+      ["…", "unknown error."],
+      [" .:;,… ", "unknown error."],
+      ["Error: .", "Error."],
+      ["Failed. .", "Failed."],
+      ["x:", "x."],
+      ["Timeout;", "Timeout."],
+      ["Timeout,", "Timeout."],
+      ["Disk full…", "Disk full."],
+      ["Disk full...", "Disk full."],
+      ["Nope!", "Nope!"],
+      ["Nope!.", "Nope!"],
+      ["Is the nest locked? ", "Is the nest locked?"],
+    ];
+    for (const [error, ends] of rows) {
+      const label = `error ${JSON.stringify(error)}`;
+      // When the screen builds the line under the cards.
+      const out = recipeOutcome(failed(error), "Run go-to-market");
+      // Then the cards stay usable, and the error ends its sentence with its own mark or one period.
+      expect(out.locked, label).toBe(false);
+      if (ends) expect(out.line.includes(`${ends} `) || out.line.endsWith(ends), `${label} ends "${ends}": ${out.line}`).toBe(true);
+      // And the line is the plain error's line with only the error part changed.
+      if (ends) expect(out.line, label).toBe(plain.replace("Timeout.", ends));
+      // And no join is broken, and the error text adds no sentence: the line has as many as with a plain error.
+      for (const bad of [": .", "!.", "?.", ". .", "..", ":.", "…."]) expect(out.line, `${label} has "${bad}"`).not.toContain(bad);
+      expect(sentences(out.line), `${label}: ${out.line}`).toBe(sentences(plain));
+      expect(out.line, label).toMatch(/[.!?]$/);
+      expect(out.line, label).not.toContain("The nest was created");
+    }
+    // And an error of 200,000 dots followed by "b" (no trailing mark to drop) still gives its line at once.
+    const t0 = performance.now();
+    const long = recipeOutcome(failed(".".repeat(200_000) + "b"), "Run go-to-market");
+    expect(performance.now() - t0, "200,000 dots and a b").toBeLessThan(1_000);
+    expect(long.line).toContain("b.");
+    expect(long.locked).toBe(false);
+  }, 120_000);
 });

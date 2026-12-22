@@ -27,7 +27,7 @@
  * poll is in flight, the progress bar moving as the distill job reports steps.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
@@ -70,10 +70,15 @@ import {
   factPreview,
   factsSummary,
   factsToCheck,
+  firstRunStore,
   isEmail,
+  learnView,
   nextStep,
   pluginFits,
+  readFirstRunProgress,
   recipeCards,
+  recipeOutcome,
+  recipeStepView,
   setupChecklist,
   slackSuggestionDue,
   sourceButtons,
@@ -82,7 +87,9 @@ import {
   uploadKind,
   uploadTitle,
   websiteUrl,
+  writeFirstRunProgress,
   type FactVerdict,
+  type FirstRunProgress,
   type FirstRunRole,
   type FirstRunStepId,
 } from "../lib/first-run";
@@ -98,16 +105,24 @@ import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useRecipes } from "./recipes/RecipePicker";
 import { HarnessStep } from "./recipes/HarnessStep";
-import { appliedSummary, type HarnessKind, type RecipeApplied } from "../lib/recipes";
+import { type HarnessKind, type RecipeApplied } from "../lib/recipes";
 import { CopyButton } from "@/components/ui/copy-button";
 import { cn } from "@/lib/utils";
 
 export const ONBOARDING_QUERY_KEY = ["onboarding"] as const;
 
+/** Write the onboarding state after a change. A read already in flight is older: it is cancelled, so it cannot put that state back. */
+export async function putOnboardingState(qc: QueryClient, state: OnboardingState): Promise<void> {
+  await qc.cancelQueries({ queryKey: ONBOARDING_QUERY_KEY, exact: true });
+  qc.setQueryData(ONBOARDING_QUERY_KEY, state);
+}
+
 interface Props {
   state: OnboardingState;
   logoUrl: string;
   userName?: string | null;
+  /** The signed-in person's email: the flow's progress is kept in this tab for them. Absent: nothing is kept. */
+  userEmail?: string | null;
   onOpenNest: (nest: { id: string; name: string }) => void;
   /** Open one document of the nest (a fact's Edit). */
   onOpenDocument?: (nest: { id: string; name: string }, nodeId: string) => void;
@@ -483,40 +498,43 @@ function StepActions({ onNext, nextLabel = "Continue", busy, disabled, onSkip, s
   );
 }
 
-export function WelcomeScreen({ state, logoUrl, userName, onOpenNest, onOpenDocument, onManageKeys, onClosed }: Props) {
+export function WelcomeScreen({ state, logoUrl, userName, userEmail, onOpenNest, onOpenDocument, onManageKeys, onClosed }: Props) {
   const qc = useQueryClient();
   const nest = state.nest;
+  // Ask Hootie and a fact's Edit leave the screen: what the person did comes back in this tab.
+  const [kept] = useState(() => (userEmail && nest ? readFirstRunProgress(firstRunStore(), userEmail, nest.id) : null));
   // Reopened with a nest already made: every step can be opened, in any order.
-  const [step, setStep] = useState<FirstRunStepId>("website");
+  const [step, setStep] = useState<FirstRunStepId>(kept?.step ?? "website");
   const [reached, setReached] = useState<Set<FirstRunStepId>>(() => new Set(nest ? FIRST_RUN_STEPS.map((s) => s.id) : ["website"]));
-  const [done, setDone] = useState<Set<FirstRunStepId>>(() => new Set());
+  const [done, setDone] = useState<Set<FirstRunStepId>>(() => new Set(kept?.done));
   const [closing, setClosing] = useState(false);
 
   // 1. website
-  const [site, setSite] = useState("");
-  const [role, setRole] = useState<FirstRunRole | null>(null);
+  const [site, setSite] = useState(kept?.site ?? "");
+  const [role, setRole] = useState<FirstRunRole | null>(kept?.role ?? null);
   const [building, setBuilding] = useState(false);
   const [siteError, setSiteError] = useState<string | null>(null);
   // 2. learn
-  const [jobId, setJobId] = useState<string | null>(null);
-  const [agentPrompt, setAgentPrompt] = useState<{ reason: string; prompt: string } | null>(null);
-  const job = useDistillJob(jobId).data?.job;
+  const [jobId, setJobId] = useState<string | null>(kept?.jobId ?? null);
+  const [agentPrompt, setAgentPrompt] = useState<{ reason: string; prompt: string } | null>(kept?.agentPrompt ?? null);
+  const jobQuery = useDistillJob(jobId);
+  const job = jobQuery.data?.job;
   // 3. check
-  const [verdicts, setVerdicts] = useState<Record<string, FactVerdict>>({});
+  const [verdicts, setVerdicts] = useState<Record<string, FactVerdict>>(kept?.verdicts ?? {});
   // 4. ask
-  const [asked, setAsked] = useState(false);
+  const [asked, setAsked] = useState(kept?.asked ?? false);
   // 5. recipe
   const recipes = useRecipes();
   const cards = useMemo(() => recipeCards(recipes.data?.recipes), [recipes.data]);
   // The person's own pick; until they make one, the card for their role.
-  const [pickedRecipe, setRecipe] = useState<string | null>(null);
+  const [pickedRecipe, setRecipe] = useState<string | null>(kept?.pickedRecipe ?? null);
   const recipe = pickedRecipe ?? suggestedRecipe(role, cards);
   const [applying, setApplying] = useState(false);
   const [applied, setApplied] = useState<{ result: RecipeApplied; name: string } | null>(null);
   // 6. sources
   const fileInput = useRef<HTMLInputElement | null>(null);
   const [uploading, setUploading] = useState<string | null>(null);
-  const [uploaded, setUploaded] = useState(0);
+  const [uploaded, setUploaded] = useState(kept?.uploaded ?? 0);
   // 7. connect
   const [openTile, setOpenTile] = useState<string | null>(null);
   const [otherTool, setOtherTool] = useState<string | null>(null);
@@ -524,7 +542,7 @@ export function WelcomeScreen({ state, logoUrl, userName, onOpenNest, onOpenDocu
   // 8. invite
   const [reviewer, setReviewer] = useState("");
   const [inviting, setInviting] = useState(false);
-  const [invited, setInvited] = useState<string | null>(null);
+  const [invited, setInvited] = useState<string | null>(kept?.invited ?? null);
   const [inviteError, setInviteError] = useState<string | null>(null);
 
   const tiles = useMemo(
@@ -538,7 +556,7 @@ export function WelcomeScreen({ state, logoUrl, userName, onOpenNest, onOpenDocu
   const pluginFirst = pluginFits(state.server_url);
 
   // The connect proof for the checklist: any agent read of the nest counts.
-  const [connectSince] = useState(() => new Date(Date.now() - 5_000).toISOString());
+  const [connectSince] = useState(() => kept?.connectSince ?? new Date(Date.now() - 5_000).toISOString());
   const proof = useQuery({
     queryKey: ["onboarding", "connection", nest?.id ?? "", "checklist", connectSince],
     queryFn: () => api.getConnectionEvidence(nest!.id, connectSince),
@@ -556,6 +574,18 @@ export function WelcomeScreen({ state, logoUrl, userName, onOpenNest, onOpenDocu
     window.history.replaceState(null, "", `${window.location.pathname}${r.clean}`);
     void qc.invalidateQueries({ queryKey: ONBOARDING_QUERY_KEY });
   }, [qc]);
+
+  // Keep the progress for this nest (WelcomeGate remounts the screen when its nest changes: nextScreenNest).
+  const keep = (over: Partial<FirstRunProgress> = {}) => {
+    if (!userEmail || !nest) return;
+    writeFirstRunProgress(firstRunStore(), {
+      who: userEmail, nest: nest.id, step, reached: [...reached], done: [...done], site, role, jobId, agentPrompt,
+      verdicts, asked, pickedRecipe, uploaded, invited, connectSince, ...over,
+    });
+  };
+  // Write only when the progress changes: a write on every render (polls) would put the record back
+  // between a sign-out's clear and the page reload.
+  useEffect(() => keep(), [userEmail, nest?.id, step, done, site, role, jobId, agentPrompt, verdicts, asked, pickedRecipe, uploaded, invited, connectSince]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const goTo = (id: FirstRunStepId) => {
     setReached((r) => new Set(r).add(id));
@@ -582,7 +612,7 @@ export function WelcomeScreen({ state, logoUrl, userName, onOpenNest, onOpenDocu
   const ensureNest = async () => {
     if (nest) return nest;
     const out = await api.createMyNest();
-    qc.setQueryData(ONBOARDING_QUERY_KEY, out.state);
+    await putOnboardingState(qc, out.state);
     void qc.invalidateQueries({ queryKey: ["nests"] });
     return out.state.nest!;
   };
@@ -627,7 +657,7 @@ export function WelcomeScreen({ state, logoUrl, userName, onOpenNest, onOpenDocu
     setApplying(true);
     try {
       const out = await api.applyMyNestRecipe(id);
-      qc.setQueryData(ONBOARDING_QUERY_KEY, out.state);
+      await putOnboardingState(qc, out.state);
       // Stay on the step so the person reads what was added; Continue moves on.
       if (out.recipe) setApplied({ result: out.recipe, name: cards.find((c) => c.id === id)?.label ?? "The recipe" });
       else finish("recipe");
@@ -705,7 +735,7 @@ export function WelcomeScreen({ state, logoUrl, userName, onOpenNest, onOpenDocu
     setClosing(true);
     try {
       const next = await api.dismissOnboarding();
-      qc.setQueryData(ONBOARDING_QUERY_KEY, next);
+      await putOnboardingState(qc, next);
       onClosed();
       if (thenOpen && nest) onOpenNest(nest);
     } catch (err) {
@@ -718,6 +748,9 @@ export function WelcomeScreen({ state, logoUrl, userName, onOpenNest, onOpenDocu
   // ─── render ───────────────────────────────────────────────────────────────
 
   const first = (userName ?? "").trim().split(/\s+/)[0];
+  const recipeView = recipeStepView(nest, !!state.recipe_set && !applied);
+  // A failed apply leaves the cards usable, so Set up my nest can try again.
+  const outcome = applied ? recipeOutcome(applied.result, applied.name) : null;
   const active = tiles.find((t) => t.id === openTile) ?? null;
   const facts = factsToCheck(job?.nodes);
   const steps = FIRST_RUN_STEPS.map((s, i) => ({ ...s, n: i + 1 }));
@@ -796,7 +829,14 @@ export function WelcomeScreen({ state, logoUrl, userName, onOpenNest, onOpenDocu
           </Step>
 
           <Step {...stepProps("learn")}>
-            {agentPrompt ? (
+            {learnView({ agentPrompt, jobId, jobLost: jobQuery.isError && !jobQuery.data }) === "idle" ? (
+              <div className="space-y-3">
+                <p className="text-sm text-muted-foreground" role="status" data-testid="welcome-learn-idle">
+                  No website is being read right now. Go back to step 1 to read one.
+                </p>
+                <StepActions onNext={() => goTo("website")} nextLabel="Read my website" onSkip={() => finish("learn", "skipped", "ask")} />
+              </div>
+            ) : agentPrompt ? (
               <div className="space-y-3">
                 <DistillAgentPrompt reason={agentPrompt.reason} prompt={agentPrompt.prompt} />
                 <StepActions onNext={() => finish("learn", "done", "ask")} nextLabel="My agent has read it" onSkip={() => finish("learn", "skipped", "ask")} />
@@ -843,6 +883,8 @@ export function WelcomeScreen({ state, logoUrl, userName, onOpenNest, onOpenDocu
                   variant="outline"
                   onClick={() => {
                     setAsked(true);
+                    // The screen unmounts in this same event, before the effect sees asked: keep it now.
+                    keep({ asked: true });
                     onOpenNest(nest);
                     // The panel lives under the shell; open it once the nest page is up.
                     setTimeout(() => window.dispatchEvent(new Event(HOOTIE_OPEN_EVENT)), 0);
@@ -859,7 +901,14 @@ export function WelcomeScreen({ state, logoUrl, userName, onOpenNest, onOpenDocu
           </Step>
 
           <Step {...stepProps("recipe")}>
-            {state.recipe_set && !applied ? (
+            {recipeView === "elsewhere" ? (
+              <div className="space-y-3">
+                <p className="text-sm text-muted-foreground" role="status" data-testid="welcome-recipe-elsewhere">
+                  This screen adds a recipe only to the nest that it made for you. You made {nest?.name} in another place, so this step has nothing to set up.
+                </p>
+                <StepActions onNext={() => finish("recipe", "skipped")} testId="welcome-recipe-next" />
+              </div>
+            ) : recipeView === "set" ? (
               <div className="space-y-3">
                 <p className="text-sm text-muted-foreground" role="status" data-testid="welcome-recipe-set">
                   This nest already has a recipe, so its folders, starter pages and board are in place.
@@ -876,7 +925,7 @@ export function WelcomeScreen({ state, logoUrl, userName, onOpenNest, onOpenDocu
                     role="radio"
                     aria-checked={recipe === c.id}
                     onClick={() => setRecipe(c.id)}
-                    disabled={applying || !!applied}
+                    disabled={applying || !!outcome?.locked}
                     className={cn(
                       "rounded-lg border px-4 py-3 text-left transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                       recipe === c.id && "border-primary bg-muted/40",
@@ -888,16 +937,16 @@ export function WelcomeScreen({ state, logoUrl, userName, onOpenNest, onOpenDocu
                   </button>
                 ))}
               </div>
-              {applied && (
+              {outcome && (
                 <p
-                  className={cn("rounded-md border px-3 py-2 text-xs", applied.result.status === "failed" ? "border-destructive/40 text-destructive" : "text-muted-foreground")}
+                  className={cn("rounded-md border px-3 py-2 text-xs", outcome.locked ? "text-muted-foreground" : "border-destructive/40 text-destructive")}
                   role="status"
                   data-testid="recipe-applied"
                 >
-                  {appliedSummary(applied.result, applied.name)}
+                  {outcome.line}
                 </p>
               )}
-              <StepActions onNext={applied ? () => finish("recipe") : () => void pickRecipe()} nextLabel={applied ? "Continue" : "Set up my nest"} busy={applying} disabled={!nest} testId="welcome-recipe-next" />
+              <StepActions onNext={outcome?.locked ? () => finish("recipe") : () => void pickRecipe()} nextLabel={outcome?.locked ? "Continue" : "Set up my nest"} busy={applying} disabled={!nest} testId="welcome-recipe-next" />
             </div>
             )}
           </Step>

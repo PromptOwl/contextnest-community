@@ -484,6 +484,18 @@ describe("credentials that are not the person's own full credential", () => {
         body: JSON.stringify({ jsonrpc: "2.0", id: rpc++, method: "tools/call", params: { name: "context_onboarding_update", arguments: { action: "apply_recipe", recipe: "ideation" } } }),
       });
       expect(await pick.text()).not.toMatch(/Recipe ideation/);
+      // context_onboarding is refused too: no state, so no nest.onboarding field (PO-1977 access table).
+      const read = await app.request("/mcp", {
+        method: "POST",
+        headers: { ...MCP_HEADERS, ...authed(key) },
+        body: JSON.stringify({ jsonrpc: "2.0", id: rpc++, method: "tools/call", params: { name: "context_onboarding", arguments: {} } }),
+      });
+      const readText = await read.text();
+      expect(readText, `${capability} key: context_onboarding`).not.toMatch(/Welcome screen:/);
+      expect(readText, `${capability} key: context_onboarding`).not.toMatch(/\\?"onboarding\\?"\s*:/);
+      expect(readText, `${capability} key: context_onboarding`).not.toMatch(/mcp_url/);
+      // PO-1977 (QA): the reply is the refusal itself, not some other text that happens to lack the state.
+      expect(readText, `${capability} key: context_onboarding`).toContain("This credential is scoped to a single nest and has no onboarding.");
     }
     // Nothing changed for the person.
     expect((await jsonRequest(app, "GET", "/onboarding", undefined, newbie.apiKey)).data.dismissed).toBe(false);

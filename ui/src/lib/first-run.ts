@@ -18,6 +18,8 @@
  * The setup checklist sums up the four things a new nest needs.
  */
 
+import { appliedSummary, type RecipeApplied } from "./recipes";
+
 export type FirstRunStepId = "website" | "learn" | "check" | "ask" | "recipe" | "sources" | "connect" | "invite";
 
 export interface FirstRunStep {
@@ -321,4 +323,128 @@ export const FIRST_RUN_TOOLTIPS = {
 /** The analytics event each step sends when someone finishes or skips it. */
 export function stepEvent(id: FirstRunStepId, outcome: "done" | "skipped"): { event: string; props: { step: FirstRunStepId; outcome: string } } {
   return { event: "first_run_step", props: { step: id, outcome } };
+}
+
+// ─── The flow's progress in this tab (PO-1977) ──────────────────────────────
+//
+// Ask Hootie and a fact's Edit open the nest, and the screen unmounts. The
+// progress is kept in sessionStorage (one tab), for one person and one nest.
+
+export const FIRST_RUN_PROGRESS_KEY = "cn.first-run.progress";
+
+export interface FirstRunProgress {
+  /** The signed-in person's email, lower case. */
+  who: string;
+  nest: string;
+  step: FirstRunStepId;
+  reached: FirstRunStepId[];
+  done: FirstRunStepId[];
+  site: string;
+  role: FirstRunRole | null;
+  jobId: string | null;
+  agentPrompt: { reason: string; prompt: string } | null;
+  verdicts: Record<string, FactVerdict>;
+  asked: boolean;
+  pickedRecipe: string | null;
+  uploaded: number;
+  invited: string | null;
+  connectSince: string;
+}
+
+type TabStore = Pick<Storage, "getItem" | "setItem">;
+
+/** This tab's sessionStorage, or null when the browser has none or blocks it (the property itself can throw). */
+export function firstRunStore(): Storage | null {
+  try {
+    return globalThis.sessionStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+const isStep = (v: unknown): v is FirstRunStepId => typeof v === "string" && FIRST_RUN_STEPS.some((s) => s.id === v);
+const steps = (v: unknown): FirstRunStepId[] => (Array.isArray(v) ? v.filter(isStep) : []);
+const text = (v: unknown): string | null => (typeof v === "string" ? v : null);
+
+/** The kept progress for this person and nest, or null. Fields the screen cannot use fall back to their start values. Never throws. */
+export function readFirstRunProgress(store: TabStore | null, who: string, nestId: string): FirstRunProgress | null {
+  try {
+    const p = JSON.parse(store?.getItem(FIRST_RUN_PROGRESS_KEY) ?? "null");
+    if (!who || !p || typeof p !== "object" || p.who !== who.toLowerCase() || p.nest !== nestId) return null;
+    const ap = p.agentPrompt;
+    const verdicts = p.verdicts && typeof p.verdicts === "object" ? Object.entries(p.verdicts) : [];
+    return {
+      who: p.who,
+      nest: p.nest,
+      step: isStep(p.step) ? p.step : "website",
+      reached: steps(p.reached),
+      done: steps(p.done),
+      site: text(p.site) ?? "",
+      role: (FIRST_RUN_ROLES as readonly unknown[]).includes(p.role) ? p.role : null,
+      jobId: text(p.jobId),
+      agentPrompt: ap && typeof ap.reason === "string" && typeof ap.prompt === "string" ? { reason: ap.reason, prompt: ap.prompt } : null,
+      verdicts: Object.fromEntries(verdicts.filter(([, v]) => v === "approved" || v === "removed")) as Record<string, FactVerdict>,
+      asked: p.asked === true,
+      pickedRecipe: text(p.pickedRecipe),
+      uploaded: Number.isInteger(p.uploaded) && p.uploaded > 0 ? p.uploaded : 0,
+      invited: text(p.invited),
+      connectSince: typeof p.connectSince === "string" && !Number.isNaN(Date.parse(p.connectSince)) ? p.connectSince : new Date(Date.now() - 5_000).toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Keep the progress in this tab. A blocked or full storage is ignored: the flow goes on without it. */
+export function writeFirstRunProgress(store: TabStore | null, p: FirstRunProgress): void {
+  try {
+    store?.setItem(FIRST_RUN_PROGRESS_KEY, JSON.stringify({ ...p, who: p.who.toLowerCase() }));
+  } catch {
+    /* blocked or full */
+  }
+}
+
+/** Sign-out: the next person in this tab gets none of it. Never throws. */
+export function clearFirstRunProgress(store: Pick<Storage, "removeItem"> | null): void {
+  try {
+    store?.removeItem(FIRST_RUN_PROGRESS_KEY);
+  } catch {
+    /* blocked */
+  }
+}
+
+/**
+ * The welcome screen's nest, and the key that remounts the screen. A change
+ * from one nest to another (the onboarding nest was archived elsewhere) gives
+ * a clean screen; the first nest after none (Build my nest) keeps the open one.
+ */
+export function nextScreenNest(prev: { nest: string | null; key: number }, nestId: string | null): { nest: string | null; key: number } {
+  if (nestId === prev.nest) return prev;
+  return { nest: nestId, key: prev.nest === null ? prev.key : prev.key + 1 };
+}
+
+// ─── What Watch it learn and Pick what this nest is for show (PO-1977) ──────
+
+/** "idle" when no site is being read in this tab, or the kept job is gone. */
+export function learnView(v: { agentPrompt: unknown; jobId: string | null; jobLost: boolean }): "agent" | "job" | "idle" {
+  if (v.agentPrompt) return "agent";
+  return v.jobId && !v.jobLost ? "job" : "idle";
+}
+
+/** "elsewhere" when the screen's nest is not the one Create my nest made: POST /onboarding/recipe refuses any other nest. */
+export function recipeStepView(nest: { onboarding?: boolean } | null | undefined, recipeSet: boolean): "elsewhere" | "set" | "pick" {
+  if (nest?.onboarding === false) return "elsewhere";
+  return recipeSet ? "set" : "pick";
+}
+
+/** After Set up my nest: a failed apply leaves the cards usable for another try. */
+export function recipeOutcome(result: RecipeApplied, name: string): { locked: boolean; line: string } {
+  if (result.status !== "failed") return { locked: true, line: appliedSummary(result, name) ?? "" };
+  // Drop trailing space and . : ; , … (a loop, not a regex: no backtracking on long error text).
+  const err = result.error ?? "";
+  let n = err.length;
+  while (n > 0 && " \t\n\r.:;,\u2026".includes(err[n - 1])) n--;
+  const why = err.slice(0, n) || "unknown error";
+  const mark = "!?".includes(why[why.length - 1]) ? "" : ".";
+  return { locked: false, line: `${name} was not set up: ${why}${mark} Press Set up my nest again, or pick another recipe.` };
 }

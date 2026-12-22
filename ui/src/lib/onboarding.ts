@@ -26,6 +26,8 @@ export interface OnboardingNest {
   server_mcp_url: string;
   /** When the nest was made (the first run's "Later, not now" waits on it). Absent from an older server. */
   created_at?: string;
+  /** The nest Create my nest made: the only one the recipe step can set up. Absent from an older server. */
+  onboarding?: boolean;
 }
 
 export interface SlackConnectorState {

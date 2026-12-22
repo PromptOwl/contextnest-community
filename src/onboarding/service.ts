@@ -86,8 +86,11 @@ export interface OnboardingState {
    */
   shared_nests: number;
   dismissed: boolean;
-  /** The nest the screen works on: the one it created, else the newest owned. */
-  nest: (NestRef & { mcp_url: string; server_mcp_url: string; created_at: string }) | null;
+  /**
+   * The nest the screen works on: the one it created, else the newest owned.
+   * `onboarding`: this is the nest Create my nest made for the caller, the only nest `POST /onboarding/recipe` accepts.
+   */
+  nest: (NestRef & { mcp_url: string; server_mcp_url: string; created_at: string; onboarding: boolean }) | null;
   can_create_nest: boolean;
   suggested_nest_name: string;
   server_url: string;
@@ -233,6 +236,9 @@ export function isFirstRun(ownedNests: number, grantedNests: number): boolean {
 }
 
 export async function getOnboardingState(userId: string, baseUrl: string): Promise<OnboardingState> {
+  // Create my nest makes the nest before it records it as the onboarding nest: a read in between would
+  // answer show:false and drop the welcome screen mid-build. Wait for this person's pending run first.
+  await createMyNestChains.get(userId)?.catch(() => {});
   const enabled = config.ONBOARDING_ENABLED && config.AUTH_MODE !== "open" && userId !== ANON_USER_ID;
   const r = await row(userId);
   const owned = await ownedNests(userId);
@@ -256,7 +262,7 @@ export async function getOnboardingState(userId: string, baseUrl: string): Promi
     shared_nests: sharedNests,
     dismissed,
     nest: nest
-      ? { id: nest.id, name: nest.name, created_at: nest.created_at, mcp_url: nestMcpUrl(base, nest.id), server_mcp_url: `${base}/mcp` }
+      ? { id: nest.id, name: nest.name, created_at: nest.created_at, mcp_url: nestMcpUrl(base, nest.id), server_mcp_url: `${base}/mcp`, onboarding: nest.id === r?.nest_id }
       : null,
     can_create_nest: await canCreateNests(userId),
     suggested_nest_name: await suggestedNestName(userId),
@@ -289,8 +295,9 @@ export async function reopenOnboarding(userId: string): Promise<void> {
 /**
  * One "Create my nest" at a time per person. The check-then-create below spans
  * several awaits, so a double click (or two tabs) would otherwise both see no
- * nest and make two. In-process is enough: the server is single-process, the
- * same assumption as the node write lock.
+ * nest and make two. The chain is in-process, the same scope as the node write
+ * lock: it covers one server process. With several replicas (Helm
+ * replicaCount > 1) another replica does not see it (API.md, GET /onboarding).
  */
 const createMyNestChains = new Map<string, Promise<unknown>>();
 

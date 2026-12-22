@@ -28,6 +28,7 @@ import {
 import type { NestBranding } from "./branding";
 import { track } from "./analytics";
 import { markDistillStarted, reportDistillOutcomes } from "./distill-outcome";
+import { clearFirstRunProgress, firstRunStore } from "./first-run";
 import type { InstructionsRevision } from "./instructions";
 import type { OnboardingState, ConnectionEvidence } from "./onboarding";
 
@@ -267,6 +268,8 @@ export async function register(email: string, password: string, name?: string) {
 }
 
 export async function logout() {
+  // The next person in this tab gets none of this person's first-run progress.
+  clearFirstRunProgress(firstRunStore());
   return request<{ ok: boolean }>("/auth/logout", { method: "POST" });
 }
 

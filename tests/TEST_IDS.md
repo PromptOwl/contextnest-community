@@ -205,11 +205,13 @@ Many more test IDs already exist across `ui/src/` (governance dialogs, document 
 | `welcome-website` / `welcome-build` | The website box and Build my nest (Read my website once the nest exists) |
 | `welcome-role-{role}` | A role chip (`developer`, `marketer`, `product`, `strategy`, `operations`, `service`) |
 | `welcome-learn-next` | Check the facts, once the site has been read |
+| `welcome-learn-idle` | Watch it learn when no website is being read in this tab: one line, Read my website (opens step 1) and Skip |
 | `fact-{nodeId}` / `fact-approve-{nodeId}` / `fact-remove-{nodeId}` | One fact card, its Looks right and its Remove; `data-verdict` is `approved` or `removed` once decided |
 | `welcome-check-next` | Continue after the facts |
 | `welcome-ask` | Ask Hootie about the nest |
-| `welcome-recipe-{id}` / `welcome-recipe-next` | A recipe card (`product-factory`, `gtm-factory`, `operations`, `ideation`, `blank`) and Set up my nest |
-| `recipe-applied` | What the recipe added |
+| `welcome-recipe-{id}` / `welcome-recipe-next` | A recipe card (`product-factory`, `gtm-factory`, `operations`, `ideation`, `blank`) and the step's button: Set up my nest, or Continue once a recipe is set up or the step has nothing to set up |
+| `welcome-recipe-elsewhere` | Pick what this nest is for, when the screen's nest is not the one Create my nest made: one line and Continue, no cards |
+| `recipe-applied` | What the recipe added, or why it was not set up (the cards then stay usable for another try) |
 | `welcome-source-upload` / `welcome-upload-input` / `welcome-uploaded` | Upload files, its file input, and the count of files added |
 | `welcome-source-{github,gdrive}` | GitHub repo and Google Drive; shown only when the server switches them on |
 | `welcome-connect-claude` / `welcome-connect-fallback` | The Claude card and its custom connector fallback |

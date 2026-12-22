@@ -5,7 +5,8 @@
  * One case starts signed out and signs in; the other starts signed in and
  * walks every step: website and role, the website being read, the facts (when
  * the server reads it), Ask, the recipe pick, an upload, Connect, a reviewer
- * invite, Done. Each case records a video of the browser (tests/test-results,
+ * invite, Done. A third case leaves the screen for Ask Hootie and comes back
+ * in the same tab (PO-1977 EX-16). Each case records a video of the browser (tests/test-results,
  * uploaded with the run), so the flow can be watched end to end.
  *
  * Conventions
@@ -25,7 +26,7 @@ const primaryRole = samples.primary_user ?? null;
 const SLOW = { timeout: 30_000 };
 const VIDEO = { width: 1280, height: 860 };
 
-/** @type {{ signedOut: { id: string, email: string, password: string }, signedIn: { id: string, email: string, password: string }, reviewer: { id: string, email: string, password: string } } | null} */
+/** @type {{ signedOut: { id: string, email: string, password: string }, signedIn: { id: string, email: string, password: string }, reviewer: { id: string, email: string, password: string }, comesBack: { id: string, email: string, password: string } } | null} */
 let seeded = null;
 let skipReason = '';
 
@@ -73,7 +74,12 @@ test.describe('First-run onboarding: the final flow', { tag: ['@regression', '@a
       const made = await api.expectOk('POST', '/auth/invite', { email });
       return { id: made.user.id, email, password: made.temporary_password };
     };
-    seeded = { signedOut: await invite('firstrun-out'), signedIn: await invite('firstrun-in'), reviewer: await invite('firstrun-reviewer') };
+    seeded = {
+      signedOut: await invite('firstrun-out'),
+      signedIn: await invite('firstrun-in'),
+      reviewer: await invite('firstrun-reviewer'),
+      comesBack: await invite('firstrun-back'),
+    };
   });
 
   test.beforeEach(() => {
@@ -214,6 +220,74 @@ test.describe('First-run onboarding: the final flow', { tag: ['@regression', '@a
       // Done opens the nest.
       await page.getByTestId('welcome-done').click();
       await expect(page.getByTestId('welcome-screen')).toHaveCount(0, SLOW);
+    } finally {
+      // The nest is this suite's own: put it away with the account.
+      if (nestId) await ctx.request.post(`/nests/${nestId}/archive`).catch(() => {});
+      await ctx.close();
+    }
+  });
+
+  test('CN-ONBOARD-012 EX-16 after Ask Hootie and back to All nests, the checklist still ticks the website and the question, Ask it something is open and Run go-to-market is pre-selected', { tag: ['@po-1977'] }, async ({ browser }) => {
+    test.setTimeout(240_000);
+    const ctx = await recordedContext(browser);
+    let nestId = null;
+    try {
+      const login = await ctx.request.post('/auth/login', { data: { email: seeded.comesBack.email, password: seeded.comesBack.password } });
+      expect(login.ok(), await login.text()).toBe(true);
+      const before = await (await ctx.request.get('/onboarding')).json();
+      test.skip(before.hootie_enabled !== true, 'Hootie is off on the server under test, so the welcome screen has no Ask Hootie.');
+      const page = await ctx.newPage();
+      await page.goto('/');
+      await expect(page.getByTestId('welcome-screen')).toBeVisible(SLOW);
+
+      // Given: a website, the role Marketer and Build my nest, so "Add your website" is ticked.
+      await page.getByTestId('welcome-website').fill('example.com');
+      await page.getByTestId('welcome-role-marketer').click();
+      await page.getByTestId('welcome-build').click();
+      await expect(page.getByTestId('setup-checklist')).toBeVisible(SLOW);
+      nestId = (await (await ctx.request.get('/onboarding')).json()).nest?.id ?? null;
+      expect(nestId).toBeTruthy();
+
+      // Watch it learn: the prompt for your own agent, or a server read.
+      await isOpen(page, 'learn');
+      const learn = step(page, 'learn');
+      const agent = learn.getByTestId('distill-agent-prompt');
+      const progress = learn.getByTestId('distill-progress');
+      await expect(agent.or(progress)).toBeVisible(SLOW);
+      if (await agent.isVisible()) {
+        await learn.getByRole('button', { name: 'My agent has read it' }).click();
+      } else {
+        const next = learn.getByTestId('welcome-learn-next');
+        await expect(next, 'the server read of example.com did not finish').toBeVisible({ timeout: 120_000 });
+        await next.click();
+        await isOpen(page, 'check');
+        await step(page, 'check').getByRole('button', { name: /Continue|Check them later/ }).first().click();
+      }
+      await isOpen(page, 'ask');
+      await expect(page.getByTestId('checklist-website')).toHaveAttribute('data-done', 'true');
+
+      // When: Ask Hootie opens the nest (the welcome screen goes away) ...
+      await page.getByTestId('welcome-ask').click();
+      await expect(page.getByTestId('welcome-screen')).toHaveCount(0, SLOW);
+      await expect(page).toHaveURL(new RegExp(`/nest/${nestId}`), SLOW);
+      // ... and the person comes back through All nests, in the same tab.
+      await page.getByTestId('document-sidebar-all-nests').click();
+      await expect(page.getByTestId('welcome-screen')).toBeVisible(SLOW);
+
+      // Then: the checklist still ticks the website and the question, and Ask it something is open.
+      await expect(page.getByTestId('checklist-website')).toHaveAttribute('data-done', 'true', SLOW);
+      await expect(page.getByTestId('checklist-asked')).toHaveAttribute('data-done', 'true');
+      await isOpen(page, 'ask');
+      // And step 5 pre-selects Run go-to-market, the Marketer card.
+      await step(page, 'ask').getByRole('button', { name: 'Continue' }).click();
+      await isOpen(page, 'recipe');
+      await expect(page.getByTestId('welcome-recipe-gtm-factory')).toHaveAttribute('aria-checked', 'true', SLOW);
+
+      // The server still has the screen on the same nest, with no recipe applied.
+      const state = await (await ctx.request.get('/onboarding')).json();
+      expect(state.nest?.id).toBe(nestId);
+      expect(state.show).toBe(true);
+      expect(state.recipe_set).toBe(false);
     } finally {
       // The nest is this suite's own: put it away with the account.
       if (nestId) await ctx.request.post(`/nests/${nestId}/archive`).catch(() => {});
