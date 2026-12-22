@@ -12,6 +12,7 @@ import * as api from "../../lib/api";
 import { toast } from "sonner";
 import { reads } from "../../lib/queries";
 import { isChannelDoc } from "../../lib/channel-docs";
+import { listPlace, type DocListPlace } from "../../lib/doc-back";
 import { useHidesChannelDocs } from "../../lib/use-hides-channel-docs";
 import { selectionState, toggleMany } from "../../lib/bulk-select";
 import { matchesFilters } from "../../lib/node-filter";
@@ -131,7 +132,8 @@ interface Props {
   reviewableQueue: ReviewRequest[];
   deletionRequests: api.DeletionRequest[];
   stats: { total: number; pending: number; approved: number };
-  onOpenDocument: (nodeId: string, opts?: { folder?: string; thread?: string }) => void;
+  /** `list`: the folder, search and tags on screen, so Back returns there (PO-1696). */
+  onOpenDocument: (nodeId: string, opts?: { folder?: string; thread?: string; list?: DocListPlace }) => void;
   /** Open the review modal (shared with the Review tab). */
   onReview: (node: Node) => void;
   /** Re-read the nest after a write. */
@@ -143,6 +145,7 @@ interface Props {
    *  ⋯ menu (po-1213). */
   viewMode: "list" | "cards";
 }
+
 
 export function DocumentsTab({
   nestId,
@@ -178,7 +181,7 @@ export function DocumentsTab({
   reviewableQueue,
   deletionRequests,
   stats,
-  onOpenDocument,
+  onOpenDocument: openFromList,
   onReview,
   onRefresh,
   onWithdrawDeletion,
@@ -491,6 +494,9 @@ export function DocumentsTab({
     search: initialSearch ?? "",
     tags: initialTags ?? [],
   });
+  // Every open from this list carries where the list stood (PO-1696).
+  const onOpenDocument = (nodeId: string, opts?: { folder?: string; thread?: string }) =>
+    openFromList(nodeId, { ...opts, list: listPlace(folderFilter, filter.search, filter.tags) });
   const setFilter = <K extends keyof DocFilters>(key: K, value: DocFilters[K]) =>
     setFilters((prev) => ({ ...prev, [key]: value }));
   // Multi-tag AND filter; toggled by clicking tag chips on list rows.
@@ -1387,11 +1393,13 @@ export function DocumentsTab({
                       {!cards && selectBox}
                       {!cards && <NodeTypeIcon type={node.type} className="h-5 w-5" />}
                       <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-2">
+                        {/* po-1610: on a phone a list row's name takes the whole
+                            first line and the badges wrap under it. */}
+                        <div className={`flex items-center gap-2 ${cards ? "" : "flex-wrap gap-y-1 sm:flex-nowrap"}`}>
                           {cards && selectBox}
                           {cards && <NodeTypeIcon type={node.type} className="h-4 w-4" />}
                           <span
-                            className="font-medium truncate min-w-0 max-w-full"
+                            className={`font-medium truncate min-w-0 max-w-full ${cards ? "" : "basis-full sm:basis-auto"}`}
                             title={node.title}
                           >
                             {node.title}
@@ -1522,7 +1530,7 @@ export function DocumentsTab({
                                     line never ends on a separator. */}
                                 <span className="inline-flex min-w-0 max-w-full items-center gap-1" data-testid={`last-edit-${node.id}`}>
                                   <span aria-hidden className="mr-1">·</span>
-                                  <LastEditText edit={edit} />
+                                  <LastEditText edit={edit} wrap />
                                 </span>
                               </>
                             );
@@ -1975,8 +1983,8 @@ export function DocumentsTab({
                                 />
                               </div>
                             )}
-                            <FolderOpen className="h-4 w-4 text-blue-500" />
-                            <span className="text-sm font-medium">
+                            <FolderOpen className="h-4 w-4 shrink-0 text-blue-500" />
+                            <span className="min-w-0 truncate text-sm font-medium" title={node.label}>
                               {node.label}
                             </span>
                             {/* An empty folder shows delete without a hover,
@@ -1991,7 +1999,7 @@ export function DocumentsTab({
                             {node.total > 0 && (
                               <Badge
                                 variant="secondary"
-                                className="text-[10px] px-1.5 py-0 h-5"
+                                className="shrink-0 text-[10px] px-1.5 py-0 h-5"
                                 title={
                                   node.count !== node.total
                                     ? `${node.count} here · ${node.total} in this folder`

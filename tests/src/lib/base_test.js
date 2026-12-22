@@ -112,6 +112,10 @@ import AppPinsApi from './app_pins_api.js';
 import VersionHistoryPage from '../page_factory/app/version_history_page.js';
 // REST helper used to arrange Version History preconditions (versions, reviews, shares)
 import VersionHistoryApi from './version_history_api.js';
+// Plan in a document (PO-1854 make tasks, PO-1855 link embeds)
+import PlanInDocPage from '../page_factory/app/plan_in_doc_page.js';
+// REST helper used to arrange plan-in-a-document preconditions (plan, tasks, shares)
+import PlanInDocApi from './plan_in_doc_api.js';
 // Team chat (channels, inline replies, dms)
 import ChatPage from '../page_factory/app/chat_page.js';
 // REST helper used to arrange chat preconditions (channels, posts, replies)
@@ -577,6 +581,21 @@ const roleFixtures = roleAliases.reduce((acc, roleName) => {
       get versionHistoryApi() {
         if (!this._versionHistoryApi) this._versionHistoryApi = new VersionHistoryApi(this.page);
         return this._versionHistoryApi;
+      },
+
+      // Document page: selection menu, task lines, [[link]] embeds
+      get planInDocPage() {
+        return new PlanInDocPage(this.page, role.alias);
+      },
+
+      /**
+       * REST helper for the make-tasks and link-embeds suites. One instance
+       * per role and test, so the nests it remembers for cleanup belong to
+       * that test alone.
+       */
+      get planInDocApi() {
+        if (!this._planInDocApi) this._planInDocApi = new PlanInDocApi(this.page);
+        return this._planInDocApi;
       },
 
       // Nest → Chat: channels, posts and their inline replies

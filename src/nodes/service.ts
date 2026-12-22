@@ -41,6 +41,7 @@ import {
   LockedError,
   ValidationError,
   ConflictError,
+  CodedError,
   ForbiddenError,
   ReviewRequiredError,
   VaultBusyError,
@@ -61,6 +62,8 @@ import {
   nestAllowsSelfApprove,
   nestReviewsPrimeOnly,
   nestCreatorIsReviewer,
+  ensureNestConfig,
+  fillStageFlow,
 } from "../nests/service.js";
 import {
   isPrimeDocument,
@@ -129,6 +132,7 @@ import {
   readIndexedNodes,
   indexedFolderCounts,
   nodesWithSuggestions,
+  ARCHIVED_LIKE,
 } from "./node-index.js";
 import { config } from "../config.js";
 import { listNestPeople } from "../nests/people-service.js";
@@ -137,6 +141,7 @@ import { isSystemNest } from "../nests/system-nest-guard.js";
 import { validateInstructions, writeInstructions } from "../nests/instructions-service.js";
 import {
   applyExclusiveNamespaces,
+  leaveStageRefusal,
   bareTag,
   effectivePriorities,
   tagNamespace,
@@ -2088,6 +2093,12 @@ export interface WriteOptions {
    */
   expectHead?: number;
   /**
+   * The caller already holds this node's write lock and the nest's vault lock
+   * (bulk update), so updateNode takes neither. Not with `patch.pdf`: staging
+   * a PDF takes the vault lock itself.
+   */
+  locksHeld?: boolean;
+  /**
    * The chat services (src/chat) changing a container's membership tags
    * (#private, agent:<handle>) on a channel or conversation node. Anyone
    * else editing those tags is refused: they are the node's access rule.
@@ -2461,8 +2472,17 @@ async function createNodeOnce(
     // moveNode already refuses an occupied destination; create now agrees.
     let occupied = false;
     try {
-      await storage.readDocument(id);
+      const existing = await storage.readDocument(id);
       occupied = true;
+      // po-1814: an archived document is out of every list, so name it and offer the way back.
+      if (isArchived(existing)) {
+        throw new CodedError(
+          409,
+          `An archived document already uses the title "${existing.frontmatter.title ?? input.title}". Restore it, or pick another title.`,
+          "archived_title",
+          { node_id: id },
+        );
+      }
     } catch (err) {
       // Fail closed: only a missing document means the id is free. Any other
       // failure could be hiding a real one, so rethrow rather than overwrite.
@@ -2993,7 +3013,13 @@ async function registerImportedDocumentsInner(
   // Registration reconciles the governance DB against what is on disk, and the
   // files it is registering usually landed there without going through this
   // process (a folder sync, the CLI, another instance). Read past the cache.
-  (await engineCache.get(nestId)).invalidateDiscovery();
+  const engine = await engineCache.get(nestId);
+  engine.invalidateDiscovery();
+  // An import drops uploaded `.context/` settings, so the nest has no config
+  // yet. A config that fails to parse is left alone; registration goes on.
+  await ensureNestConfig(nestId, engine.storage).catch((err) =>
+    console.warn(`[import] could not write settings file for ${nestId}:`, err),
+  );
 
   let result: ImportOpResult & { documents?: ImportedDocRecord[] };
   try {
@@ -3096,6 +3122,10 @@ async function registerImportedDocumentsInner(
   for (const f of result.failed) {
     if (f.id && recordedIds.has(f.id)) problems.push(`${f.id}: kept as a draft — ${f.error}`);
   }
+  // Task stages like a created nest: the stages the import uses, else the default five.
+  await fillStageFlow(nestId, { orDefault: true }).catch((err) =>
+    console.warn(`[import] could not set task stages for ${nestId}:`, err),
+  );
   return { documents: kept.length, problems, warnings: result.warnings ?? [] };
 }
 
@@ -3200,6 +3230,20 @@ function channelRetireRefusal(node: { id: string; frontmatter?: { tags?: unknown
   );
 }
 
+/**
+ * The live document in `nodeId`'s folder that already has this title, case
+ * ignored, or null (po-1813). Archived documents do not count.
+ */
+export async function titleTakenInFolder(nestId: string, nodeId: string, title: string): Promise<string | null> {
+  const row = (await getDb().get(
+    `SELECT node_id FROM node_index
+      WHERE nest_id = ? AND folder = ? AND node_id != ? AND LOWER(TRIM(title)) = LOWER(TRIM(?))
+        AND frontmatter_json NOT LIKE '${ARCHIVED_LIKE}'`,
+    [nestId, folderOfId(nodeId), nodeId, title],
+  )) as { node_id: string } | undefined;
+  return row?.node_id ?? null;
+}
+
 export async function updateNode(
   nestId: string,
   nodeId: string,
@@ -3207,7 +3251,13 @@ export async function updateNode(
   userEmail: string,
   opts: WriteOptions = {},
 ): Promise<NodeMutationResult> {
-  return withWriteStats(nestId, "update", () => withNodeWriteLock(nodeWriteKey(nestId, nodeId), async () => {
+  const locked = <T>(fn: () => Promise<T>) =>
+    opts.locksHeld ? fn() : withNodeWriteLock(nodeWriteKey(nestId, nodeId), fn);
+  const writeContext = async () => ({
+    ...(await opContext(nestId, userEmail)),
+    ...(opts.locksHeld ? { vaultLockHeld: true } : {}),
+  });
+  return withWriteStats(nestId, "update", () => locked(async () => {
     try {
       await assertHead(nestId, nodeId, opts.expectHead);
       const { storage, versions: versionManager } = await engineCache.get(
@@ -3318,12 +3368,11 @@ export async function updateNode(
           }
         }
         if (node.frontmatter.type === TASK_NODE_TYPE) {
-          nextTags = enforceTaskTagRules(
-            priorTags,
-            nextTags,
-            await nestTaskRules(nestId),
-            opts.assignTicket === true,
-          );
+          const rules = await nestTaskRules(nestId);
+          nextTags = enforceTaskTagRules(priorTags, nextTags, rules, opts.assignTicket === true);
+          // A stage it may not leave yet (PO-1464): the body is the one this write leaves.
+          const refusal = leaveStageRefusal(priorTags, nextTags, node.body || "", rules);
+          if (refusal) throw new ValidationError(refusal);
         }
         node = { ...node, frontmatter: { ...node.frontmatter, tags: nextTags } };
         // The engine performs the write, so the new set has to reach it — the
@@ -3361,6 +3410,9 @@ export async function updateNode(
           // — it only has to be bounded and readable.
           assertTitleLength(patch.title);
           assertTitleReadable(patch.title);
+          if (await titleTakenInFolder(nestId, nodeId, patch.title)) {
+            throw new ConflictError(`Another document in this folder is already called "${patch.title.trim()}". Pick a different title.`);
+          }
         }
         node = {
           ...node,
@@ -3621,7 +3673,7 @@ export async function updateNode(
           await engineApi.run(
             "context_update",
             { id: nodeId, ...opInput, publish: false, version: newVersion },
-            await opContext(nestId, userEmail),
+            await writeContext(),
           );
         } catch (err) {
           if (pdfRollback) await pdfRollback();
@@ -3682,7 +3734,7 @@ export async function updateNode(
           const result = await engineApi.run<{ version: number }>(
             "context_update",
             { id: nodeId, ...opInput, publish: true, note: publishNote },
-            await opContext(nestId, userEmail),
+            await writeContext(),
           );
           publishedVersion = result.version;
         } catch (err) {
@@ -3968,8 +4020,10 @@ export function moveNode(
   nodeId: string,
   folder: string,
   userEmail: string,
+  /** A folder move carries archived documents along; a single move refuses them. */
+  opts: { archived?: boolean } = {},
 ): Promise<MoveNodeResult> {
-  return withWriteStats(nestId, "move", () => moveNodeInner(nestId, nodeId, folder, userEmail));
+  return withWriteStats(nestId, "move", () => moveNodeInner(nestId, nodeId, folder, userEmail, opts));
 }
 
 async function moveNodeInner(
@@ -3977,25 +4031,30 @@ async function moveNodeInner(
   nodeId: string,
   folder: string,
   userEmail: string,
+  opts: { archived?: boolean },
 ): Promise<MoveNodeResult> {
   const { storage } = await engineCache.get(nestId);
 
-  let node: ContextNode;
-  try {
-    node = await storage.readDocument(nodeId);
-  } catch {
-    throw new NotFoundError(`Node not found: ${nodeId}`);
-  }
-  const channelRefusal = channelRetireRefusal(node, "moving it");
-  if (channelRefusal) throw channelRefusal;
+  const readMovable = async (): Promise<ContextNode> => {
+    let doc: ContextNode;
+    try {
+      doc = await storage.readDocument(nodeId);
+    } catch {
+      throw new NotFoundError(`Node not found: ${nodeId}`);
+    }
+    const channelRefusal = channelRetireRefusal(doc, "moving it");
+    if (channelRefusal) throw channelRefusal;
 
-  if (isArchived(node)) {
-    throw new ValidationError("This document is archived. Restore it first.");
-  }
+    if (isArchived(doc) && !opts.archived) {
+      throw new ValidationError("This document is archived. Restore it first.");
+    }
 
-  // Same freeze as edit/delete: a node under open review is what the
-  // reviewer is looking at — its identity can't change mid-review.
-  await assertNotReviewLocked(nestId, nodeId, userEmail, "moving");
+    // Same freeze as edit/delete: a node under open review is what the
+    // reviewer is looking at — its identity can't change mid-review.
+    await assertNotReviewLocked(nestId, nodeId, userEmail, "moving");
+    return doc;
+  };
+  let node = await readMovable();
 
   const leaf = nodeId.split("/").pop()!;
   const segments = folderToSegments(folder);
@@ -4012,8 +4071,13 @@ async function moveNodeInner(
   // inside it is the one every engine write op takes: a move rewrites the doc,
   // its .versions chain and the index outside the catalog, so without it a
   // concurrent publish could checkpoint the nest mid-move. Node lock first,
-  // vault lock second — the order create and update take them in.
+  // vault lock second — the order create and update take them in. The source id
+  // is not locked: a submit for review waiting on it would run after the move
+  // and leave its review on the old id.
   return withNodeWriteLock(nodeWriteKey(nestId, newId), () => withVaultLock(storage.root, async () => {
+    // Read again: a write that finished while this waited would be undone by
+    // the metadata written back below (po-697).
+    node = await readMovable();
     try {
       await storage.readDocument(newId);
       throw new ConflictError(
@@ -4320,7 +4384,7 @@ export function unarchiveNode(
   nodeId: string,
   userEmail: string,
   opts: { client?: ClientMetadata } = {},
-): Promise<{ status: string }> {
+): Promise<{ status: string; title_clash?: { title: string } }> {
   return withNodeWriteLock(nodeWriteKey(nestId, nodeId), async () => {
     const result = await engineApi.run<{ status: string }>(
       "context_unarchive",
@@ -4328,7 +4392,13 @@ export function unarchiveNode(
       await opContext(nestId, userEmail),
     );
     await trackEvent("node.unarchive", { nestId, nodeId });
-    return result;
+    // po-1813: a live document took its title while it was archived. Say so, by title only:
+    // the caller may not be able to read the other document, so its id stays out.
+    const row = (await getDb().get("SELECT title FROM node_index WHERE nest_id = ? AND node_id = ?", [nestId, nodeId])) as
+      | { title: string }
+      | undefined;
+    const clash = row?.title ? await titleTakenInFolder(nestId, nodeId, row.title) : null;
+    return clash ? { ...result, title_clash: { title: row!.title } } : result;
   });
 }
 
@@ -4378,26 +4448,39 @@ export function deleteNode(
   });
 }
 
+/**
+ * Why `userEmail` can't delete `nodeId` now, or null: every check deleteNode
+ * makes before it writes, so a caller removing several nodes (Undo of a
+ * conversion) can ask for all of them before changing anything.
+ */
+export async function deleteRefusal(nestId: string, nodeId: string, userEmail: string): Promise<AppError | null> {
+  // A seed's admin-only folders: non-admins delete nothing there (S7-R3 R2-L3).
+  const adminOnly = await adminFolderRefusal(nestId, nodeId, userEmail);
+  if (adminOnly) return new ForbiddenError(adminOnly);
+  // A channel is archived, not deleted (see channelRetireRefusal).
+  const { storage } = await engineCache.get(nestId);
+  const live = await storage.readDocument(nodeId).catch(() => null);
+  const channelRefusal = live ? channelRetireRefusal(live, "deleting it") : null;
+  if (channelRefusal) return channelRefusal;
+  // Stewardship lock: a node under open review can't be deleted out from
+  // under the reviewer (423). Mirrors the edit lock in updateNode.
+  try {
+    await assertNotReviewLocked(nestId, nodeId, userEmail, "deleting");
+  } catch (err) {
+    if (err instanceof AppError) return err;
+    throw err;
+  }
+  return null;
+}
+
 async function deleteNodeInner(
   nestId: string,
   nodeId: string,
   userEmail: string,
   opts: { client?: ClientMetadata },
 ): Promise<void> {
-  const { storage } = await engineCache.get(nestId);
-
-  // A seed's admin-only folders: non-admins delete nothing there (S7-R3 R2-L3).
-  const adminOnly = await adminFolderRefusal(nestId, nodeId, userEmail);
-  if (adminOnly) throw new ForbiddenError(adminOnly);
-
-  // A channel is archived, not deleted (see channelRetireRefusal).
-  const live = await storage.readDocument(nodeId).catch(() => null);
-  const channelRefusal = live ? channelRetireRefusal(live, "deleting it") : null;
-  if (channelRefusal) throw channelRefusal;
-
-  // Stewardship lock: a node under open review can't be deleted out from
-  // under the reviewer (423). Mirrors the edit lock in updateNode.
-  await assertNotReviewLocked(nestId, nodeId, userEmail, "deleting");
+  const refusal = await deleteRefusal(nestId, nodeId, userEmail);
+  if (refusal) throw refusal;
 
   // Through the operation, which also regenerates the index — deleting the file
   // alone left context.yaml still listing the node, so graph-mode reads kept
@@ -4479,7 +4562,9 @@ export async function deleteFolder(
   if (adminOnly) throw new ForbiddenError(adminOnly);
 
   const { storage } = await engineCache.get(nestId);
-  const docs = await storage.discoverDocuments();
+  // Rejected documents too: the directory goes at the end, so one left out
+  // here would be erased with no tombstone (PO-2024).
+  const docs = await storage.discoverDocuments({ includeRetired: true });
   // Refused up front, so a folder holding a channel is not half deleted.
   for (const d of docs) {
     const refusal = isIdUnderFolder(d.id, rel) ? channelRetireRefusal(d, "deleting its folder") : null;
@@ -4551,7 +4636,8 @@ export async function moveFolder(
   if (adminOnly) throw new ForbiddenError(adminOnly);
 
   const { storage } = await engineCache.get(nestId);
-  const discovered = await storage.discoverDocuments();
+  // Rejected documents too, or the old directory's removal erases them (PO-2024).
+  const discovered = await storage.discoverDocuments({ includeRetired: true });
   for (const d of discovered) {
     const refusal = isIdUnderFolder(d.id, from) ? channelRetireRefusal(d, "moving its folder") : null;
     if (refusal) throw refusal;
@@ -4596,7 +4682,7 @@ export async function moveFolder(
   const moved: Array<{ id: string; previousId: string }> = [];
   for (const id of targets) {
     try {
-      const r = await moveNode(nestId, id, destOf(id), userEmail);
+      const r = await moveNode(nestId, id, destOf(id), userEmail, { archived: true });
       moved.push({ id: r.node.id, previousId: r.previousId });
     } catch (err) {
       const detail = moved.length > 0 ? ` (${moved.length} of ${targets.length} already moved)` : "";

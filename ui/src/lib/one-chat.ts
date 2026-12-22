@@ -53,3 +53,11 @@ export function chatRows(
   direct.sort((a, b) => Number(b.unread > 0) - Number(a.unread > 0) || a.label.localeCompare(b.label));
   return { direct, nests, elsewhere };
 }
+
+
+/** The Chat nest selector's nests whose name holds the query, any case (po-1590).
+ *  The chosen nest stays listed: the selector shows its name from the list. */
+export function nestsMatching<N extends { nest_id: string; nest_name: string }>(nests: N[], query: string, chosen?: string): N[] {
+  const q = query.trim().toLowerCase();
+  return q ? nests.filter((n) => n.nest_id === chosen || n.nest_name.toLowerCase().includes(q)) : nests;
+}

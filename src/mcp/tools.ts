@@ -6,17 +6,15 @@ import type {
   VersionManager,
   ContextNode,
 } from "@promptowl/contextnest-engine";
-import { agentPrincipalOf, parseAgentPrincipalEmail } from "../agents/principals.js";
 import { getDb } from "../db/client.js";
 import { isHidden as isSurfaceHidden } from "../surfaces/draft-visibility.js";
-import { approvedReadableBody, workingCopyIsPublished } from "../nodes/readable-body.js";
+import { approvedReadableBody } from "../nodes/readable-body.js";
 import { parseDocument } from "@promptowl/contextnest-engine";
 import * as stewardship from "../governance/stewardship-service.js";
 import * as reviews from "../governance/review-service.js";
 import * as teams from "../governance/teams-service.js";
 import { isLicenseAdminUserId } from "../auth/license.js";
 import * as versions from "../governance/version-service.js";
-import { reconstructApproved } from "../governance/approved-body.js";
 import { standingBlockFor } from "../governance/always-include-service.js";
 import { loadStewardsConfig } from "../governance/stewards-parser.js";
 import {
@@ -26,10 +24,8 @@ import {
   filterAccessible,
   chatContainerIds,
   readableDeletionRequests,
-  seesOwnDraft,
   versionHistoryScope,
   versionVisible,
-  approvedOnlyFor,
   approvedOnlyIdsFor,
 } from "../governance/access-guard.js";
 import {
@@ -93,6 +89,7 @@ import {
   setThreadStatus,
   syncAnnotationsNode,
 } from "../annotations/service.js";
+import { anchorForQuote } from "../annotations/projection.js";
 import {
   listUnsyncedFolders,
   syncUnsyncedFolder,
@@ -132,7 +129,7 @@ import {
   type FieldDefinition,
 } from "../nodes/custom-fields.js";
 import { readIndexedNodes } from "../nodes/node-index.js";
-import { AppError, BillingConfirmError } from "../shared/errors.js";
+import { AppError, BillingConfirmError, PlanLimitError } from "../shared/errors.js";
 import { billingConfirmed, confirmBillingToolField, BILLING_CONFIRM_TOOLS } from "../auth/seats.js";
 import { listThreads } from "../annotations/service.js";
 import { withNodeWriteLock, nodeWriteKey } from "../shared/node-write-lock.js";
@@ -171,6 +168,10 @@ import { isStreamTool, runStreamTool } from "./stream-tools.js";
 import { OPENS_ON_TOOL, runOpensOnTool } from "./opens-on-tool.js";
 import { isNestStreamTool, runNestStreamTool } from "./nest-stream-tool.js";
 import { NEST_SETUP_TOOL, runNestSetupTool } from "./nest-setup-tool.js";
+import { CONVERT_TOOL, CONVERT_TOOL_DEFINITION, runConvertTool } from "./convert-tool.js";
+import { linkedNodes, linkedNodesProse } from "../nodes/wiki-embeds.js";
+import { batchedBodyGate, linkedReader, resolveLlmBody, servedBodyFor } from "../nodes/served-body.js";
+import { maskUnopenableLinks } from "../site/markdown.js";
 import { isMessageTool, runMessageTool } from "./message-tools.js";
 import { messageHitsForDocumentSearch } from "../channels/message-search.js";
 import { isMemoryTool, runMemoryTool } from "./memory-tools.js";
@@ -277,6 +278,7 @@ export function toolError(
     | "VAULT_BUSY"
     | "PENDING_CONFIRMATION"
     | "BILLING_CONFIRMATION_REQUIRED"
+    | "PLAN_LIMIT"
     | "INTERNAL",
   /** Extra machine-readable fields beside {code, message} — e.g. the access
    *  request hint a refused write carries. */
@@ -858,6 +860,11 @@ export const TOOL_DEFINITIONS = [
       properties: {
         title: { type: "string", description: "Title of the node" },
         id: { type: "string", description: "ID of the node" },
+        include_links: {
+          type: "boolean",
+          description:
+            "Also return each node this document [[links]] to that you may read (title, type, status, assignee, due, text; one level deep), and hidden_count for the links you can't open, which are never named: the text shows them as \"1 item you can't open\", so don't write that text back with context_update.",
+        },
       },
     },
   },
@@ -960,7 +967,7 @@ export const TOOL_DEFINITIONS = [
   {
     name: "context_comment",
     description:
-      "Leave a comment on a document, or post in a channel — the same threads the web UI shows. Omit `thread` to open a new one; pass a thread id to reply (the document or channel is then found from the thread, so `thread` and `body` are enough). Anyone who can read a document may comment on it. In a channel (when the server has channels on) pass `channel`: its name, `#name` or node id; people added to the nest may post there. `@name` in the body notifies that person, or wakes that agent. The result carries `thread_id`, `comment_id` and `mentions`: for each @name, whether it reached a person, is a known agent (and whether a wake-up was sent), or matched nobody. To show as an agent rather than as the person behind the key, pass `client: { agent: \"<your name>\" }`.",
+      "Leave a comment on a document, or post in a channel — the same threads the web UI shows. Omit `thread` to open a new one; pass a thread id to reply (the document or channel is then found from the thread, so `thread` and `body` are enough). Anyone who can read a document may comment on it. In a channel (when the server has channels on) pass `channel`: its name, `#name` or node id; people added to the nest may post there. `@name` in the body notifies that person, or wakes that agent. The result carries `thread_id`, `comment_id` and `mentions`: for each @name, whether it reached a person, is a known agent (and whether a wake-up was sent), or matched nobody. To pin a new thread on a passage of a document, pass `quote`: text copied exactly from the document that occurs in it only once (refused when it is missing or repeats). To show as an agent rather than as the person behind the key, pass `client: { agent: \"<your name>\" }`.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -972,6 +979,11 @@ export const TOOL_DEFINITIONS = [
           type: "string",
           description:
             "Thread id to reply to (from context_comments or context_channel_read). Omit to open a new thread.",
+        },
+        quote: {
+          type: "string",
+          description:
+            "A new thread on a document only: pin it to this exact text, which must occur once in the document. Plain text within one paragraph, without markdown marks.",
         },
       },
       required: ["body"],
@@ -1671,7 +1683,7 @@ export const TOOL_DEFINITIONS = [
     // Only advertised while EXPERIMENTAL_DOC_STREAM is on (streamToolEnabled).
     name: "context_stream",
     description:
-      "Read the document stream: recent versions, newest first — who changed what (the person, and the agent they wrote through), the change note, an excerpt, open comment count, and whether you may review it. Reply to a post with context_comment (its id), approve or reject one in review with context_approve / context_reject. Pass `since` (the newest `at` you have seen) to get only what is new.",
+      "Read the document stream: recent versions, newest first — who changed what (the person, and the agent they wrote through), the change note, an excerpt, open comment count, and whether you may review it. Reply to a post with context_comment (pass the post's id as `id`), approve or reject one in review with context_approve / context_reject. Pass `since` (the newest `at` you have seen) to get only what is new.",
     // Generated from the shared zod schema: no inline literal (lint:mcp-schemas).
     inputSchema: mcpInputSchema(StreamToolInput),
   },
@@ -1944,86 +1956,9 @@ export const TOOL_DEFINITIONS = [
   ...PUBLIC_LINK_TOOL_DEFINITIONS,
   // The model route (po-1419), defined in model-route-tools.ts.
   ...MODEL_ROUTE_TOOL_DEFINITIONS,
+  // Make tasks / a document from part of a document (PO-1854), defined in convert-tool.ts.
+  CONVERT_TOOL_DEFINITION,
 ];
-
-// Resolve the LLM-visible body for a node. When the nest enforces
-// stewardship, the LLM must NEVER see post-approval edits — return the
-// reconstructed approved version. Without stewardship, the latest
-// on-disk body is fine (every save is auto-approved). Returns null
-// when stewardship is on but the node has no approved version yet, so
-// callers can skip it instead of leaking draft content.
-/**
- * What a caller that has ALREADY gated a whole list can hand resolveLlmBody so
- * it does no per-node lookups of its own. `filterAccessible` is the batched
- * form of `canReadNode` (same resolution, one query set for the list), so a
- * node that came out of it needs no second check; the nest's stewardship flag
- * and its approved-version map are one read each for the whole nest. Build
- * with `batchedBodyGate`.
- */
-interface BatchedBodyGate {
-  /** The node passed filterAccessible for this caller. */
-  accessChecked: true;
-  stewardshipEnabled: boolean;
-  /** node id → approved version; null when stewardship is off. */
-  approvedVersions: Map<string, number> | null;
-}
-
-async function batchedBodyGate(nestId: string): Promise<BatchedBodyGate> {
-  const stewardshipEnabled = await isStewardshipEnabled(nestId);
-  return {
-    accessChecked: true,
-    stewardshipEnabled,
-    approvedVersions: stewardshipEnabled
-      ? await versions.getApprovedVersions(nestId)
-      : null,
-  };
-}
-
-async function resolveLlmBody(
-  ctx: McpToolContext,
-  node: ContextNode,
-  gate?: BatchedBodyGate,
-): Promise<string | null> {
-  const body = await resolveLlmBodyGated(ctx, node, gate);
-  if (body !== null) ctx.servedBytes?.set(node.id, Buffer.byteLength(body, "utf8"));
-  return body;
-}
-
-/** Is `nodeId` under the calling agent principal's own memory folder? The
- *  address is checked first (pure), the identity only on a match. */
-async function isOwnAgentMemory(ctx: McpToolContext, nodeId: string): Promise<boolean> {
-  const who = parseAgentPrincipalEmail(ctx.userEmail);
-  if (!who || who.nestId !== String(ctx.nestId).toLowerCase()) return false;
-  if (!nodeId.startsWith(`nodes/agents/${who.handle}/memory/`)) return false;
-  const p = await agentPrincipalOf(ctx.userId);
-  if (!p || p.handle !== who.handle || p.nestId !== who.nestId) return false;
-  // The folder is writable by any editor: only text the agent wrote itself
-  // skips review. One version by anyone else (system stamps aside) withholds it.
-  const v = (await getDb().get(
-    `SELECT MAX(CASE WHEN LOWER(author) = ? THEN 1 ELSE 0 END) AS mine,
-            MAX(CASE WHEN LOWER(author) <> ? AND author NOT LIKE 'system:%' THEN 1 ELSE 0 END) AS other
-       FROM node_versions WHERE nest_id = ? AND node_id = ?`,
-    [p.email, p.email, ctx.nestId, nodeId],
-  )) as { mine: number | null; other: number | null } | undefined;
-  return Number(v?.mine) === 1 && Number(v?.other) !== 1;
-}
-
-/** A never-approved node's live draft, for whoever the UI shows it to (PO-1493):
- *  a member, or a visibility-only reader on their own draft. Never a headless
- *  key or a hired agent; a pending Surfaces edit stays hidden below write. */
-async function liveDraftForCaller(ctx: McpToolContext, node: ContextNode): Promise<string | null> {
-  const { nestId, userId, userEmail } = ctx;
-  if ((await versions.getApprovedVersion(nestId, node.id)) != null) return null;
-  if (!(await canReadNode(nestId, node.id, userId, userEmail))) return null;
-  if ((await isHeadlessIdentity(userId)) || (await agentPrincipalOf(userId))) return null;
-  if (await approvedOnlyFor(nestId, node.id, userId)) return null;
-  if ((await isPublicReader(nestId, userId)) && !(await seesOwnDraft(nestId, node.id, userId, userEmail))) {
-    return null;
-  }
-  const live = Number(node.frontmatter?.version);
-  if (Number.isInteger(live) && live > 0) ctx.servedVersions?.set(node.id, live);
-  return node.body || "";
-}
 
 /** context_update { status: "archived" }: the context_archive operation, same
  *  gate and result. Other changes in the same call are refused, not dropped. */
@@ -2068,70 +2003,6 @@ async function archiveOverUpdate(
     // context_archive's catalog shape: an archived node's engine status is rejected.
     data: { id: node.id, status: "rejected", archived },
   };
-}
-
-async function resolveLlmBodyGated(
-  ctx: McpToolContext,
-  node: ContextNode,
-  gate?: BatchedBodyGate,
-): Promise<string | null> {
-  // Enforce the SAME per-node access gate as the REST retrieval path. This was
-  // missing here — MCP callers bypassed canUserAccess and could read every
-  // approved node's body regardless of document/tag/steward scope. Route through
-  // canReadNode (the REST helper); deny → return null so callers skip the node
-  // instead of leaking it. Strictly more restrictive; can only remove access.
-  // A caller that already ran the list through filterAccessible (the batched
-  // form of the same check) says so with `gate`, and skips the per-node query.
-  if (
-    !gate?.accessChecked &&
-    !(await canReadNode(ctx.nestId, node.id, ctx.userId, ctx.userEmail))
-  ) {
-    return null;
-  }
-  const stewardship = gate
-    ? gate.stewardshipEnabled
-    : await isStewardshipEnabled(ctx.nestId);
-  if (!stewardship) {
-    // A pending Surfaces edit is a chat-derived draft: below write, the
-    // approved body only (security round 2, M1d).
-    // So is an unapproved version a writer that always drafts left on top
-    // (an org contributor's suggestion; rollup 6 red team F-1).
-    if ((await approvedOnlyFor(ctx.nestId, node.id, ctx.userId)) || !(await workingCopyIsPublished(ctx.nestId, node.id))) {
-      const approvedV = await versions.getApprovedVersion(ctx.nestId, node.id);
-      if (approvedV == null) return null;
-      try {
-        const raw = (await reconstructApproved(ctx.versionManager, ctx.nestId, node.id, approvedV)).raw;
-        ctx.servedVersions?.set(node.id, approvedV);
-        return raw;
-      } catch {
-        return null;
-      }
-    }
-    // Ungoverned: the live body, which is the document's current version.
-    const live = Number(node.frontmatter?.version);
-    if (Number.isInteger(live) && live > 0) ctx.servedVersions?.set(node.id, live);
-    return node.body || "";
-  }
-  // A hired agent's own memory (agents/principals.ts): the agent reads the
-  // whole working copy of what it was told, in review or not, under
-  // nodes/agents/<its handle>/memory/ — and nothing else unapproved.
-  if (await isOwnAgentMemory(ctx, node.id)) {
-    const live = Number(node.frontmatter?.version);
-    if (Number.isInteger(live) && live > 0) ctx.servedVersions?.set(node.id, live);
-    return node.body || "";
-  }
-  const approved = gate
-    ? (gate.approvedVersions?.get(node.id) ?? null)
-    : await versions.getApprovedVersion(ctx.nestId, node.id);
-  if (approved == null) return null;
-  try {
-    const raw = (await reconstructApproved(ctx.versionManager, ctx.nestId, node.id, approved)).raw;
-    ctx.servedVersions?.set(node.id, approved);
-    return raw;
-  } catch (err) {
-    console.error("reconstructVersion failed", node.id, approved, err);
-    return null;
-  }
 }
 
 /**
@@ -2375,6 +2246,11 @@ export async function handleToolCall(
     recordToolAccess(toolName, result, attributed);
     return result;
   } catch (err) {
+    // REST's 402 plan_limit: its own code, so an agent can tell a full plan from bad input (po-1885).
+    if (err instanceof PlanLimitError) {
+      status = 402;
+      return toolError(err.message, "PLAN_LIMIT", { limit: err.limit, max: err.max });
+    }
     if (err instanceof BillingConfirmError) {
       status = 409;
       // Same words as Settings → License and the UI dialog.
@@ -2728,7 +2604,7 @@ async function runNestTeamsTool(
     const refs = await teams.unshareTeamFromNest({ nestId: ctx.nestId, teamId });
     return { text: "Unshared the team from this nest.", data: { teams: refs } };
   } catch (err: any) {
-    if (err instanceof BillingConfirmError) throw err;
+    if (err instanceof BillingConfirmError || err instanceof PlanLimitError) throw err;
     const status = err instanceof AppError ? err.statusCode : undefined;
     const code =
       status === 404 ? "DOCUMENT_NOT_FOUND" : status === 403 ? "UNAUTHORIZED_ACTION" : "VALIDATION_FAILED";
@@ -3479,14 +3355,9 @@ async function runTool(
           "DOCUMENT_NOT_FOUND",
         );
       }
-      let body = await resolveLlmBody(ctx, node);
-      // Never approved: the caller's draft, by id only — search, query and
-      // resolve still skip it.
-      const draftBody = body === null ? await liveDraftForCaller(ctx, node) : null;
-      if (draftBody !== null) {
-        body = draftBody;
-        ctx.servedBytes?.set(node.id, Buffer.byteLength(body, "utf8"));
-      }
+      const served = await servedBodyFor(ctx, node);
+      let body = served?.raw ?? null;
+      const draftBody = served?.draft ? body : null;
       // Board fields describe the task as it stands now, not a body version —
       // tasks skip review, so the live frontmatter is the answer.
       const fields = settableTaskFields(node.frontmatter.metadata);
@@ -3588,8 +3459,12 @@ async function runTool(
         node.frontmatter.type === "view"
           ? await agentSummaryProse(nestId, node.id, ctx.userId).catch(() => "")
           : "";
+      // Open the links in place (PO-1855): the same answer as the page's embeds.
+      const linked = args.include_links === true ? await linkedNodes(nestId, body, ctx, linkedReader(ctx)) : null;
+      // A link to what the caller can't open says so, never its label.
+      if (linked?.hidden.size) body = maskUnopenableLinks(body, (t) => !linked.hidden.has(t));
       return {
-        text: `${meta}\n\n---\n\n${body || "(no content)"}${summaries && `\n\n---\n\n${summaries}`}`,
+        text: `${meta}\n\n---\n\n${body || "(no content)"}${summaries && `\n\n---\n\n${summaries}`}${linked ? `\n\n---\n\n${linkedNodesProse(linked)}` : ""}`,
         // `body` is the gated one, not node.body — under stewardship that is
         // the APPROVED snapshot, which can be older than the live draft this
         // frontmatter came from. So the payload carries only the fields the
@@ -3620,6 +3495,7 @@ async function runTool(
                 open_blockers: relations!.open_blockers,
               }
             : {}),
+          ...(linked ? { links: linked.links, hidden_count: linked.hidden_count } : {}),
         },
       };
     }
@@ -4082,10 +3958,19 @@ async function runTool(
       // for the reason below: it would report the thread's state.
       // The stored attribution names an agent only when the caller declared
       // one; a bare key label is kept beside it (channels/message-meta.ts).
+      // A quote pins a NEW thread on a document passage (PO-1899).
+      let anchor = null;
+      if (args.quote !== undefined && args.quote !== null && args.quote !== "") {
+        if (threadId) return toolError("quote pins a new thread — leave out `thread`, or leave out `quote` to reply.", "VALIDATION_FAILED");
+        if (isChannelDoc(node) || isConversationDoc(node)) return toolError("quote works on a document, not in a channel or conversation.", "VALIDATION_FAILED");
+        const built = anchorForQuote(String(node.body ?? ""), String(args.quote));
+        if (typeof built === "string") return toolError(built, "VALIDATION_FAILED");
+        anchor = built;
+      }
       const written = messageClient(ctx.client, args.client, ctx.apiKeyLabel);
       const thread = threadId
         ? await addComment(nestId, node.id, threadId, userEmail, body, written)
-        : await createThread(nestId, node.id, { body, anchor: null }, userEmail, written);
+        : await createThread(nestId, node.id, { body, anchor }, userEmail, written);
       // The confirmation deliberately doesn't report the thread's comment
       // count: writing is admitted on a node whose threads the caller may not
       // be allowed to READ (the approval gate applies to context_comments, not
@@ -4108,7 +3993,7 @@ async function runTool(
       });
       const said = threadId
         ? `Replied on "${label}", in thread ${thread.id}.`
-        : `Commented on "${label}" — opened thread ${thread.id}. Reply to it by passing that id as \`thread\`.`;
+        : `Commented on "${label}"${anchor ? `, pinned to "${anchor.quote.slice(0, 60)}"` : ""} — opened thread ${thread.id}. Reply to it by passing that id as \`thread\`.`;
       const reached = mentionsLine(posted.mentions);
       const invite = inviteOfferLine(posted.invite);
       const { invite: offer, ...rest } = posted;
@@ -4587,10 +4472,13 @@ async function runTool(
       // takes the same per-node check context_update does.
       const deleteCheck = await stewardship.canUserEdit(nestId, node.id, userEmail);
       if (!deleteCheck.allowed) {
-        // Dead end otherwise — point at the request path the UI offers here.
+        // Point at the request path only for someone who may take it: a
+        // viewer is refused there too (po-1761).
+        const canRequest = await canRequestDeletion({ nestId, userId, userEmail, nodeId: node.id });
         return writeRefusal(
           ctx,
-          `You don't have permission to delete "${node.frontmatter.title}": ${deleteCheck.reason}\n\nUse context_request_deletion to ask a nest owner/admin to delete it, with a reason.`,
+          `You don't have permission to delete "${node.frontmatter.title}": ${deleteCheck.reason}` +
+            (canRequest ? "\n\nUse context_request_deletion to ask a nest owner/admin to delete it, with a reason." : ""),
           { type: "node", id: node.id },
         );
       }
@@ -4618,8 +4506,11 @@ async function runTool(
         );
       }
       if (verb === "unarchive") {
-        const { status } = await unarchiveNode(nestId, node.id, userEmail, { client: ctx.client });
-        return { text: `Unarchived **${node.frontmatter.title}** (${node.id}), back as ${status}.`, data: { id: node.id, status } };
+        const { status, title_clash } = await unarchiveNode(nestId, node.id, userEmail, { client: ctx.client });
+        const clash = title_clash
+          ? `\n\nWarning: another document in the same folder is also called "${title_clash.title}". Rename this one with context_update { title }.`
+          : "";
+        return { text: `Unarchived **${node.frontmatter.title}** (${node.id}), back as ${status}.${clash}`, data: { id: node.id, status, ...(title_clash ? { title_clash } : {}) } };
       }
       const archived = await archiveNode(nestId, node.id, userEmail, {
         ...(typeof args.reason === "string" ? { reason: args.reason } : {}),
@@ -4898,7 +4789,8 @@ async function runTool(
           .trim()
           .replace(/^\/+|\/+$/g, "")
           .replace(/^nodes\//, "");
-        const docs = await storage.discoverDocuments();
+        // Rejected documents too: deleteFolder deletes them (PO-2024).
+        const docs = await storage.discoverDocuments({ includeRetired: true });
         const inside = docs.filter((d) => isIdUnderFolder(d.id, folder));
         if (inside.length === 0) {
           return `No folder "${folder}" — nothing is filed under it. Use context_list to see what exists.`;
@@ -5590,7 +5482,7 @@ async function runTool(
 
         return `Assigned **${args.email}** as ${args.role || "reviewer"} for ${targetDesc}.`;
       } catch (err: any) {
-        if (err instanceof BillingConfirmError) throw err;
+        if (err instanceof BillingConfirmError || err instanceof PlanLimitError) throw err;
         return toolError(`Failed to assign steward: ${err.message}`, "VALIDATION_FAILED");
       }
     }
@@ -5624,7 +5516,7 @@ async function runTool(
               : "viewer";
         return `Shared this nest with **${args.email}** as ${label}.`;
       } catch (err: any) {
-        if (err instanceof BillingConfirmError) throw err;
+        if (err instanceof BillingConfirmError || err instanceof PlanLimitError) throw err;
         return toolError(`Failed to share nest: ${err.message}`, "VALIDATION_FAILED");
       }
     }
@@ -5669,7 +5561,7 @@ async function runTool(
         });
         return `Shared ${targetType} \`${target}\` with **${args.email}** as ${role}.`;
       } catch (err: any) {
-        if (err instanceof BillingConfirmError) throw err;
+        if (err instanceof BillingConfirmError || err instanceof PlanLimitError) throw err;
         return toolError(`Failed to share: ${err.message}`, "VALIDATION_FAILED");
       }
     }
@@ -5761,6 +5653,12 @@ async function runTool(
       // The nest's Setup page, read (PO-1635): always registered.
       if (toolName === NEST_SETUP_TOOL) {
         return runNestSetupTool(args, ctx);
+      }
+      // Make tasks / a document from part of a document (PO-1854).
+      if (toolName === CONVERT_TOOL) {
+        const doc = await resolveTargetNode(ctx, args);
+        if (typeof doc === "string") return toolError(doc, "DOCUMENT_NOT_FOUND");
+        return runConvertTool(doc, args, ctx);
       }
       if (isModelRouteTool(toolName)) {
         return runModelRouteTool(toolName, args, ctx);

@@ -21,7 +21,7 @@
  */
 import { isChannelNode } from "../channels/channel-service.js";
 import { Hono } from "hono";
-import { renderMarkdown } from "../site/markdown.js";
+import { maskUnopenableTaskLines, renderMarkdown } from "../site/markdown.js";
 import { normalizeEmail } from "../shared/email.js";
 import { isEmailish } from "../config.js";
 import { applyArtifactSandboxHeaders, isHtmlBody } from "../shared/artifact-sandbox.js";
@@ -468,8 +468,11 @@ async function renderPublished(
   // web, so a document that has never been approved simply has nothing to show.
   if (artifact.version == null) return c.html(unavailablePage(), 404);
   const type = String(artifact.type ?? "document");
-  const body = artifact.html ?? "";
-  const isHtml = isHtmlBody(type, body);
+  const isHtml = isHtmlBody(type, artifact.html ?? "");
+  // Task lines linking what this public page can't open say so, never the
+  // task's title (PO-1855 EX-19) — before anything quotes the body.
+  const resolve = await publish.publicLinkResolver(row.nest_id);
+  const body = isHtml ? (artifact.html ?? "") : maskUnopenableTaskLines(artifact.html ?? "", (t) => !!resolve(t));
   // Branding wraps the markdown shell, and decides the strip and the preview
   // on /p/:slug. An HTML/artifact body served at /view needs none of it.
   // So: load it for every /p/:slug render (chrome), and for a markdown body
@@ -560,7 +563,6 @@ async function renderPublished(
   // `[[links]]` and document links resolve the way the app resolves them, but
   // only to documents that are themselves public in this nest; anything else
   // keeps just the label written in the source (PO-1641).
-  const resolve = await publish.publicLinkResolver(row.nest_id);
   let rendered = renderMarkdown(body, { resolve, keepH1: true }).html;
   // In the comment shell's frame a link would load the other page inside the
   // frame, under this page's comment button: open it in a new tab instead.
@@ -844,8 +846,10 @@ async function framedPreview(row: PublishRow): Promise<{ title: string; descript
     const title = artifact.title || row.node_id;
     // No approved version: /view will show nothing, so quote nothing.
     if (artifact.version == null) return { title };
-    const body = artifact.html ?? "";
-    const isHtml = isHtmlBody(String(artifact.type ?? "document"), body);
+    const raw = artifact.html ?? "";
+    const isHtml = isHtmlBody(String(artifact.type ?? "document"), raw);
+    const resolve = isHtml ? null : await publish.publicLinkResolver(row.nest_id);
+    const body = resolve ? maskUnopenableTaskLines(raw, (t) => !!resolve(t)) : raw;
     return { title, description: previewExcerpt(row, body, isHtml, title) };
   } catch {
     return { title: row.node_id };

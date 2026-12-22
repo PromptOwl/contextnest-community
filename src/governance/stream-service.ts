@@ -37,13 +37,14 @@ import type { SqlParam } from "../db/adapter.js";
 import { filterAccessible, wholeNestRead } from "./access-guard.js";
 import { jsonTextValues } from "../db/sql.js";
 import { isPublicReader } from "../shared/access.js";
-import { ensureNodeIndex } from "../nodes/node-index.js";
+import { ensureNodeIndex, ARCHIVED_LIKE } from "../nodes/node-index.js";
 import { normalizeTag } from "./tag-index-service.js";
 import { canUserApproveMany } from "./stewardship-service.js";
 import { deserializeClient } from "../shared/client-metadata.js";
 import { isAutoPublishStamp } from "../nodes/service.js";
 import { shownStatus, verdictKind } from "./version-service.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
+import { mapLimit } from "../shared/map-limit.js";
 import { taskFieldsOf } from "../nodes/task-fields.js";
 import type { StreamField, StreamFieldChange } from "./stream-phrase.js";
 
@@ -142,24 +143,14 @@ export interface StreamFilters {
   /** "agent": versions whose write named an agent (`client.agent`);
    *  "human": versions that named none (po-1214). */
   source?: "agent" | "human";
+  /** "In my name" (PO-1699): versions `email` wrote through an agent, plus
+   *  every version by the agent addresses given (the agents they hired).
+   *  `agent` narrows to one: a `client.agent` name or an agent's address. */
+  inMyName?: { email: string; agentAuthors: string[]; agent?: string };
 }
 
 const SUMMARY_CHARS = 200;
 const SUMMARY_CONCURRENCY = 8;
-
-/** `Promise.all(items.map(fn))` with at most `limit` in flight; order kept. */
-async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
-  const out = new Array<R>(items.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const i = next++;
-      out[i] = await fn(items[i]);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-  return out;
-}
 /** Facet lists are chips, not reports. */
 const FACET_CAP = 50;
 export const STREAM_MAX_LIMIT = 100;
@@ -220,6 +211,12 @@ export function summarize(body: string, title?: string): string {
  * unindexed scan over the filtered rows, bounded by the since-window and the
  * nest scope; revisit with a stored flag if node_versions grows large.
  */
+/** Not archived (the engine's `frontmatter.archived`): every list hides an
+ *  archived document, so a document count does too (po-1796). A text match on
+ *  the indexed frontmatter, as other node_index reads do; `v` is node_versions. */
+export const NOT_ARCHIVED_SQL = `NOT EXISTS (SELECT 1 FROM node_index arc
+  WHERE arc.nest_id = v.nest_id AND arc.node_id = v.node_id AND arc.frontmatter_json LIKE '${ARCHIVED_LIKE}')`;
+
 /** Not a chat container: a conversation, or a #channel-tagged direct child of
  *  nodes/channels/ (a plain document filed under channels/ stays). */
 export const DOCUMENTS_ONLY_SQL = `(v.node_id NOT LIKE 'nodes/conversations/%'
@@ -405,7 +402,7 @@ export async function getDocStream(params: {
   // `source` reads the write's attribution, which a public reader never sees
   // (no author, no client) — so, like the author facet, it runs over member
   // scopes only and is never an oracle for an agent's name.
-  const memberFacetFiltered = authors.length > 0 || tags.length > 0 || types.length > 0 || typesNot.length > 0 || !!f.source;
+  const memberFacetFiltered = authors.length > 0 || tags.length > 0 || types.length > 0 || typesNot.length > 0 || !!f.source || !!f.inMyName;
   const { where, params: whereParams } = visible(memberFacetFiltered ? memberScopes : scopes);
   if (f.nest?.length) {
     where.push(`v.nest_id IN (${f.nest.map(() => "?").join(",")})`);
@@ -424,6 +421,20 @@ export async function getDocStream(params: {
     // matching the (lowercased) chip it is counted under.
     where.push(`LOWER(v.author) IN (${authors.map(() => "?").join(",")})`);
     whereParams.push(...authors);
+  }
+  if (f.inMyName) {
+    const hired = f.inMyName.agentAuthors.map((a) => a.toLowerCase());
+    where.push(
+      `((LOWER(v.author) = ? AND ${AGENT_SQL})${hired.length ? ` OR LOWER(v.author) IN (${hired.map(() => "?").join(",")})` : ""})`,
+    );
+    whereParams.push(f.inMyName.email.toLowerCase(), ...hired);
+    if (f.inMyName.agent) {
+      const esc = (s: string) => s.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+      // LOWER on both sides: SQLite's LIKE ignores case and Postgres's does not.
+      const agent = f.inMyName.agent.toLowerCase();
+      where.push(`(LOWER(v.client_json) LIKE ? ESCAPE '\\' OR LOWER(v.author) = ?)`);
+      whereParams.push(`%${esc(`"agent":${JSON.stringify(agent)}`)}%`, agent);
+    }
   }
   if (f.source === "agent") where.push(AGENT_SQL);
   else if (f.source === "human") where.push(`(v.client_json IS NULL OR NOT ${AGENT_SQL})`);

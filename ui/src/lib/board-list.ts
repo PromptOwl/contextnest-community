@@ -125,6 +125,18 @@ export const LIST_COLUMNS: ListColumn[] = [
 ];
 
 /**
+ * The columns a list `width` px wide shows. Grouped by a field whose own
+ * column is shown (Assignee, Priority), the generic "column" one would repeat
+ * it, so it goes (po-1689).
+ */
+export function listColumns(extra: ListColumn[], width: number, dimension: string): ListColumn[] {
+  const shown = [...LIST_COLUMNS, ...extra].filter(
+    (c) => !(c.hideBelow === "lg" && width < 1080) && !(c.hideBelow === "md" && width < 760),
+  );
+  return shown.some((c) => c.id === dimension) ? shown.filter((c) => c.id !== "column") : shown;
+}
+
+/**
  * A column for a value the registry doesn't know — a nest custom field, say.
  * Renders as text and sorts like the others; `read` pulls the value off the
  * node however that field is carried.

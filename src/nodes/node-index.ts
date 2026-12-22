@@ -92,6 +92,10 @@ function safeParse(json: string): ContextNode["frontmatter"] {
   }
 }
 
+/** LIKE pattern for an archived row: the engine writes `archived` as an object and
+ *  removes the key on restore. One pattern, so every count and check agrees. */
+export const ARCHIVED_LIKE = `%"archived":{%`;
+
 /**
  * Mirror one written document, or drop its row when `node` is null (deleted).
  *
@@ -442,7 +446,7 @@ export async function indexedFolderCounts(
   const rows = (await db.all(
     `SELECT folder, COUNT(*) AS count FROM node_index
       WHERE nest_id = ? AND folder <> ''
-        AND frontmatter_json NOT LIKE '%"archived":{%'
+        AND frontmatter_json NOT LIKE '${ARCHIVED_LIKE}'
         ${exclude.size ? `AND node_id NOT IN (${jsonTextValues(db)})` : ""}
       GROUP BY folder`,
     exclude.size ? [nestId, JSON.stringify([...exclude])] : [nestId],

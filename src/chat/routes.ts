@@ -239,8 +239,7 @@ chatRoutes.post("/stop", async (c) => {
   const who = await caller(c);
   const body = await jsonObject(c);
   if (typeof body.thread !== "string" || !body.thread) throw new ValidationError("thread is required");
-  const name = (await displayNames([who.userEmail])).get(who.userEmail.toLowerCase()) ?? who.userEmail;
-  return c.json({ stopped: await agentRuns.stopThread(who, body.thread, name) });
+  return c.json({ stopped: await agentRuns.stopThread(who, body.thread) });
 });
 
 // ─── /me/chat ───────────────────────────────────────────────────────────

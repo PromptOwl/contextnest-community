@@ -15,6 +15,9 @@ import { ValidationError, NotFoundError } from "../shared/errors.js";
 // /nests/:nestId/nodes/:nodeId{.+} in app.ts — covers every node route across
 // this + the annotations + governance routers, so handlers here can trust nodeId.
 import { attributeRequest, readClient } from "../shared/client-metadata.js";
+import { convertSelection, undoConvert } from "./convert.js";
+import { linkedNode } from "./wiki-embeds.js";
+import { linkedReader } from "./served-body.js";
 import { trackEvent } from "../telemetry/tracker.js";
 import { getDb } from "../db/client.js";
 import * as versions from "../governance/version-service.js";
@@ -563,6 +566,52 @@ nodeRoutes.post("/:nodeId{.+}/move", async (c) => {
 
   const { node, previousId } = await moveNode(nestId, nodeId, body.folder, userEmail);
   return c.json({ ok: true, node: toNodeResponse(node), previousId });
+});
+
+// GET /nests/:nestId/nodes/:nodeId/embed — one linked node as the document
+// page opens it in place (PO-1855): the version this reader gets, its task
+// fields and whether they may edit it. 404 for a node they can't read, the
+// same as one that doesn't exist. MCP twin: context_get { include_links }.
+nodeRoutes.get("/:nodeId{.+}/embed", async (c) => {
+  const nestId = c.req.param("nestId")!;
+  const userId = c.get("userId");
+  const { versions: versionManager } = await engineCache.get(nestId);
+  const ctx = {
+    versionManager,
+    nestId,
+    userId,
+    userEmail: await resolveCallerEmail(userId),
+    capability: c.get("keyCapability"),
+  };
+  // context_get's read, plus the person's own working draft, as the page shows it.
+  const embed = await linkedNode(nestId, c.req.param("nodeId")!, ctx, linkedReader(ctx, { ownDraft: true }));
+  if (!embed) throw new NotFoundError("Not found");
+  return c.json({ embed });
+});
+
+// POST /nests/:nestId/nodes/:nodeId/convert — Make N tasks / Make document
+// (PO-1854): { to: "task", lines } or { to: "document", heading }, with
+// nth when the text repeats. Undo is the
+// same route with { undo: <made, as the convert returned it> }. The MCP twin
+// is context_convert; both call nodes/convert.ts.
+nodeRoutes.post("/:nodeId{.+}/convert", async (c) => {
+  const nestId = c.req.param("nestId")!;
+  const nodeId = c.req.param("nodeId")!;
+  const userId = c.get("userId");
+  const caller = {
+    userId,
+    userEmail: await resolveCallerEmail(userId),
+    capability: c.get("keyCapability"),
+    client: attributeRequest(c, undefined),
+    // An API key is an agent surface, as on POST /nodes; a person's session is not.
+    agent: c.get("apiKeyId") ? { keyId: c.get("apiKeyId") ?? null, keyLabel: c.get("apiKeyLabel") ?? null } : null,
+  };
+  const body = await c.req.json<Record<string, any>>().catch(() => ({}) as Record<string, any>);
+  if (Array.isArray(body.undo)) {
+    return c.json(await undoConvert(nestId, nodeId, body.undo, caller));
+  }
+  if (body.to !== "task" && body.to !== "document") throw new ValidationError('to must be "task" or "document"');
+  return c.json(await convertSelection(nestId, nodeId, { to: body.to, lines: body.lines, heading: body.heading, nth: body.nth }, caller));
 });
 
 // Watchers — "tag a person to this node". Watchers of an agent hear when its

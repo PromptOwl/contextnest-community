@@ -61,6 +61,7 @@ import { AgentConnectPanel } from "./AgentConnectPanel";
 import { LicensePanel } from "./LicensePanel";
 import { NetworkStatusPanel } from "./NetworkStatusPanel";
 import { NavColorField } from "./NavColorField";
+import { SlackLinksPanel } from "./SlackLinksPanel";
 import hootieIcon from "../../../assets/hootie.svg";
 import { HootieInstructions } from "../../../components/HootieInstructions";
 import { toast } from "sonner";
@@ -68,6 +69,7 @@ import { generateBufferKey } from "../../../lib/control-room-setup";
 import { SlackAppCard } from "../control-room/SlackAppCard";
 import { modelSourceLine } from "../../../lib/model-key-copy";
 import { useAppNav } from "../../../lib/app-nav";
+import { noAutofill } from "../../../lib/no-autofill";
 
 interface SettingsPageProps {
   settings: AdminSettings | null;
@@ -258,29 +260,6 @@ const TABS: {
     keys: [],
   },
 ];
-
-/**
- * Attributes that keep credential managers out of the settings fields.
- *
- * Nothing on this page is the admin's OWN credential — they're server-side
- * secrets (OIDC client secret, Anthropic key, SMTP URL). Left alone, Chrome
- * and the password-manager extensions read a `type="password"` box as a login
- * form and stuff the admin's saved password into it, which then SAVES as the
- * server's config on the next PATCH. Silent, and confusing to unpick.
- *
- * Three different opt-outs because they honour different things:
- *   - autoComplete="new-password" — the only value Chrome/Safari respect on a
- *     password input; plain "off" is ignored there by design.
- *   - data-1p-ignore / data-lpignore — 1Password and LastPass ignore the
- *     autocomplete attribute entirely and need their own vendor opt-out.
- */
-const noAutofill = (type: string) =>
-  ({
-    autoComplete: type === "password" ? "new-password" : "off",
-    "data-1p-ignore": true,
-    "data-lpignore": "true",
-    "data-form-type": "other",
-  }) as const;
 
 /** Controlled text input bound straight to the draft (no per-field Save). */
 /** Providers an Enterprise (byok) server can add its own key for. */
@@ -585,6 +564,7 @@ export function TextField({
         onChange={(e) => onChange(e.target.value)}
         aria-invalid={!!error}
         className={`flex-1 ${isPassword ? "pr-9" : ""} ${error ? "border-destructive focus-visible:ring-destructive" : ""}`}
+        // Server secrets, never the admin's own login: a filled-in password would save as config on the next PATCH.
         {...noAutofill(type)}
       />
       {isPassword && (
@@ -1104,14 +1084,17 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
             </Card>
 
             <Card>
-              <CardHeader>
-                <CardTitle className="text-base">Navigation color</CardTitle>
-                <CardDescription>
-                  The color of the left navigation, for everyone on this server.
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
+              {/* The heading sits in the field's first column, so the preview starts level with it (po-1586). */}
+              <CardContent className="pt-6">
                 <NavColorField
+                  heading={
+                    <div className="space-y-1.5">
+                      <CardTitle className="text-base">Navigation color</CardTitle>
+                      <CardDescription>
+                        The color of the left navigation, for everyone on this server.
+                      </CardDescription>
+                    </div>
+                  }
                   value={draft.nav_color ?? ""}
                   error={fieldErrors.nav_color}
                   logoUrl={draft.logo_url || hootieIcon}
@@ -2747,6 +2730,8 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
                 </div>
               </CardContent>
             </Card>
+            {/* The saved switch, not the draft: the route answers 404 until Surfaces is saved on. */}
+            {settings?.surfaces_enabled && <SlackLinksPanel />}
           </TabsContent>
 
           {/* Hootie */}

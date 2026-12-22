@@ -49,7 +49,7 @@ import * as api from "../../lib/api";
 import { UNCATEGORIZED, isPersonDimension, namespaceKey, type BoardColumn, type BoardNode, type DimensionKind } from "../../lib/board-dimensions";
 import {
   formatDue,
-  inDoneFolder,
+  isTaskDone,
   isPickedDue,
   localToday,
   moveNeedsReview,
@@ -57,7 +57,7 @@ import {
 } from "../../lib/board-tasks";
 import {
   BULK_REASON_LABELS,
-  LIST_COLUMNS,
+  listColumns,
   ROW_HEIGHT,
   SECTION_HEIGHT,
   bulkResultLine,
@@ -192,13 +192,7 @@ export function BoardListView({
   );
   // The list's own width, not the window's: the nest sidebar takes a share.
   const [width, setWidth] = useState(1080);
-  const columns = useMemo(
-    () =>
-      [...LIST_COLUMNS, ...extraColumns].filter(
-        (c) => !(c.hideBelow === "lg" && width < 1080) && !(c.hideBelow === "md" && width < 760),
-      ),
-    [extraColumns, width],
-  );
+  const columns = useMemo(() => listColumns(extraColumns, width, dimension), [extraColumns, width, dimension]);
   const grid = `36px ${columns.map((c) => c.width).join(" ")}`;
 
   // ── Sort, sections, selection ──
@@ -381,7 +375,7 @@ export function BoardListView({
           <span className="text-muted-foreground/50">—</span>
         );
       case "due":
-        return n.due && !n.completed_at && !inDoneFolder(n.id, doneTags) ? (
+        return n.due && !n.completed_at && !isTaskDone(n.id, n.tags, doneTags) ? (
           <DueChip due={n.due} today={today} editable={false} onChange={() => {}} />
         ) : n.due ? (
           <span className="text-xs text-muted-foreground/70 tabular-nums" title={`Due ${n.due}`}>

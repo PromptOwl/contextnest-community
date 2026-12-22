@@ -17,8 +17,8 @@ describe("describeTaskEntry", () => {
       describeTaskEntry({ actor: "misha@x.com", agent: "laptop", key: { label: "laptop", scoped: false } }, people),
     ).toBe("laptop on behalf of Misha");
   });
-  it("falls back to the person alone, by email when off-roster", () => {
-    expect(describeTaskEntry({ actor: "a@b.co" }, people)).toBe("a@b.co");
+  it("falls back to the person alone, by the part before the at sign when off-roster (po-1882)", () => {
+    expect(describeTaskEntry({ actor: "a@b.co" }, people)).toBe("a");
   });
 });
 

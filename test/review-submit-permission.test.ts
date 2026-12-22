@@ -87,6 +87,17 @@ describe("submit for review asks one edit question, before any file write (PO-17
     expect(await pendingReviews(nestId, nodeId)).toBe(1);
   });
 
+  it("EX-12 an editor's read-only key is refused and opens no review (PO-697)", async () => {
+    const { app, editor, nestId, nodeId } = await setup();
+    const ro = await jsonRequest(app, "POST", "/auth/keys", { label: "ro-submit", nest_id: nestId, capability: "read" }, editor.apiKey);
+    expect(ro.data.api_key, JSON.stringify(ro.data)).toBeTruthy();
+    const res = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${nodeId}/submit-review`, {}, ro.data.api_key);
+    expect(res.status).toBe(403);
+    expect(res.data.capability).toBe("read");
+    expect(await fileStatus(nestId, nodeId)).toBe("draft");
+    expect(await pendingReviews(nestId, nodeId)).toBe(0);
+  });
+
   it("EX-4 a document the caller cannot read answers like one that does not exist", async () => {
     const { app, owner, editor, viewer, nestId } = await setup();
     const dm = await jsonRequest(app, "POST", `/nests/${nestId}/conversations`, { members: [editor.email] }, owner.apiKey);

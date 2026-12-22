@@ -38,6 +38,7 @@ import { STREAM_TOOL_DEFINITIONS } from "./stream-tools.js";
 import { OPENS_ON_TOOL_DEFINITION } from "./opens-on-tool.js";
 import { NEST_STREAM_TOOL_DEFINITIONS } from "./nest-stream-tool.js";
 import { NEST_SETUP_TOOL_DEFINITION } from "./nest-setup-tool.js";
+import { CONVERT_TOOL, convertReadKeyRefusal } from "./convert-tool.js";
 import { MESSAGE_TOOL_DEFINITIONS } from "./message-tools.js";
 import { MEMORY_CHANNEL_TOOLS, MEMORY_TOOL_DEFINITIONS } from "./memory-tools.js";
 import { NEST_AGENT_TOOL_DEFINITIONS } from "./nest-agent-tools.js";
@@ -124,16 +125,27 @@ export function nestToolDefinitions() {
  * single tools/call naming a tool this endpoint really defines — an unknown
  * name stays unknown — and nothing is executed.
  */
-async function readOnlyKeyRefusal(req: Request): Promise<Response | null> {
+async function readOnlyKeyRefusal(
+  req: Request,
+  nestId: string,
+  userId: string,
+): Promise<Response | null> {
   const msg = await peekJsonRpc(req);
   if (!msg || msg.method !== "tools/call") return null;
-  const name = (msg.params as { name?: unknown } | undefined)?.name;
+  const params = msg.params as { name?: unknown; arguments?: Record<string, unknown> } | undefined;
+  const name = params?.name;
   if (typeof name !== "string" || MCP_READ_TOOLS.has(name)) return null;
   if (!nestToolDefinitions().some((t) => t.name === name)) return null;
+  // Converting names the document the key can't change (PO-1854 EX-18).
+  const named =
+    name === CONVERT_TOOL
+      ? await convertReadKeyRefusal(nestId, { userId, userEmail: (await getCaller(userId)).email }, params?.arguments ?? {})
+      : null;
+  const text = named ? `${named} ${READ_ONLY_KEY_REFUSAL}` : `${READ_ONLY_KEY_REFUSAL} ("${name}" writes.)`;
   return Response.json({
     jsonrpc: "2.0",
     id: msg.id ?? null,
-    result: { content: [{ type: "text", text: `${READ_ONLY_KEY_REFUSAL} ("${name}" writes.)` }], isError: true },
+    result: { content: [{ type: "text", text }], isError: true },
   });
 }
 
@@ -243,7 +255,7 @@ mcpRoutes.post("/", async (c) => {
   const nestId = c.req.param("nestId")!;
   const userId = c.get("userId");
   if (c.get("keyCapability") === "read") {
-    const refused = await readOnlyKeyRefusal(c.req.raw);
+    const refused = await readOnlyKeyRefusal(c.req.raw, nestId, userId);
     if (refused) return refused;
   }
   const caller = await getCaller(userId);
