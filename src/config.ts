@@ -1340,6 +1340,17 @@ export const config = {
    * Raise via VIDEO_MAX_MB only when the deployment can actually accept it
    * (e.g. not behind Cloud Run, or on HTTP/2 / direct-to-bucket upload).
    */
+  /**
+   * Memory kept for nest asset bytes (PO-2022), in MB; 0 turns it off. An
+   * asset's name is a uuid that never gets new content, so its bytes are kept
+   * after the first read and later reads skip the storage, which on a Cloud
+   * Storage mount costs seconds per file. Files over 8 MB are always streamed
+   * from storage. Least recently used go first.
+   */
+  get ASSET_CACHE_BYTES() {
+    const mb = parseInt(process.env.ASSET_CACHE_MB ?? "64", 10);
+    return (Number.isFinite(mb) && mb >= 0 ? mb : 64) * 1024 * 1024;
+  },
   get VIDEO_MAX_BYTES() {
     const mb = parseInt(process.env.VIDEO_MAX_MB || "30", 10);
     return (Number.isFinite(mb) && mb > 0 ? mb : 30) * 1024 * 1024;

@@ -40,6 +40,23 @@ export function parseByteRange(header: string | undefined, size: number): Range 
   return { start, end };
 }
 
+/** The same answers as serveFileWithRange, for bytes already in memory (PO-2022 asset cache). */
+export function serveBytesWithRange(c: Context, bytes: Uint8Array, headers: Record<string, string>): Response {
+  const size = bytes.length;
+  const base = { ...headers, "Accept-Ranges": "bytes" };
+  const range = parseByteRange(c.req.header("Range"), size);
+  if (range === "unsatisfiable") {
+    return c.body(null, 416, { ...base, "Cache-Control": "no-store", "Content-Range": `bytes */${size}` });
+  }
+  const { start, end } = range ?? { start: 0, end: size - 1 };
+  const out: Record<string, string> = { ...base, "Content-Length": String(end - start + 1) };
+  if (range) out["Content-Range"] = `bytes ${start}-${end}/${size}`;
+  const status = range ? 206 : 200;
+  if (c.req.method === "HEAD" || size === 0) return c.body(null, status, out);
+  // A copy of the slice: the kept buffer must never be handed to a stream that could detach it.
+  return c.body(new Uint8Array(bytes.subarray(start, end + 1)), status, out);
+}
+
 export async function serveFileWithRange(
   c: Context,
   path: string,

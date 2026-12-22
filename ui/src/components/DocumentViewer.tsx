@@ -402,7 +402,9 @@ export function DocumentViewer({
               typeof src === "string" && ASSET_VIDEO_RE.test(src) ? (
                 <AssetVideo src={src} />
               ) : (
-                <img src={src} {...props} />
+                // Lazy and async (PO-2022): a long document with many
+                // screenshots opens at once; pictures load as they scroll in.
+                <img src={src} loading="lazy" decoding="async" {...props} />
               ),
             // stopPropagation: block parent click-to-edit on link click.
             // Same-origin asset video links render as the player instead.

@@ -28,7 +28,8 @@ import { bodyLimit } from "hono/body-limit";
 import { join } from "node:path";
 import type { AuthEnv } from "../auth/middleware.js";
 import { resolveNestPath } from "../shared/paths.js";
-import { serveFileWithRange } from "../shared/file-range.js";
+import { serveBytesWithRange, serveFileWithRange } from "../shared/file-range.js";
+import { assetBytes } from "./asset-cache.js";
 import { config } from "../config.js";
 import { ValidationError, NotFoundError } from "../shared/errors.js";
 import {
@@ -97,7 +98,9 @@ assetRoutes.post(
   },
 );
 
-// GET /nests/:nestId/assets/:file
+// GET /nests/:nestId/assets/:file — the /nests access gate has already
+// decided the caller may read this nest (PO-2022: an OAuth access token too,
+// see app.ts), on every request, kept copy or not.
 assetRoutes.get("/:file", async (c) => {
   const nestId = c.req.param("nestId")!;
   const name = c.req.param("file")!;
@@ -105,15 +108,29 @@ assetRoutes.get("/:file", async (c) => {
     throw new ValidationError("invalid asset name");
   }
   const ext = name.split(".").pop()!;
-  // Streamed with byte-range support, so <video> can play and seek (PO-1995).
-  const res = await serveFileWithRange(c, join(resolveNestPath(nestId), "assets", name), {
+  const etag = `"${name}"`;
+  const headers = {
     "Content-Type": ASSET_CONTENT_TYPES[ext],
-    // uuid names never change content — cache hard.
-    "Cache-Control": "public, max-age=31536000, immutable",
+    // uuid names never change content — cache hard. Privately unless the nest
+    // is public: a shared cache must never keep a private nest's picture.
+    "Cache-Control": `${c.get("nestVisibility") === "public" ? "public" : "private"}, max-age=31536000, immutable`,
+    // The name is the version, so it is the ETag (PO-2022).
+    ETag: etag,
     // Never let the browser second-guess the declared type on direct
     // navigation (same posture as annotation attachments).
     "X-Content-Type-Options": "nosniff",
-  });
+  };
+  const asked = c.req.header("If-None-Match") ?? "";
+  if (asked.split(",").some((t) => t.trim().replace(/^W\//, "") === etag)) {
+    return c.body(null, 304, headers);
+  }
+  const path = join(resolveNestPath(nestId), "assets", name);
+  // Kept in memory after the first read (PO-2022): later reads skip the storage.
+  const bytes = await assetBytes(`${nestId}/${name}`, path);
+  if (bytes === undefined) throw new NotFoundError("Asset not found");
+  if (bytes) return serveBytesWithRange(c, bytes, headers);
+  // Too big to keep: streamed with byte-range support, so <video> can play and seek (PO-1995).
+  const res = await serveFileWithRange(c, path, headers);
   if (!res) throw new NotFoundError("Asset not found");
   return res;
 });

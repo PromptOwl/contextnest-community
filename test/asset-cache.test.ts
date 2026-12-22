@@ -63,11 +63,9 @@ beforeAll(async () => {
   reader = await registerUser(app, "reader@acme.com", "Reader");
   outsider = await registerUser(app, "outsider@acme.com", "Outsider");
   privateNest = (await jsonRequest(app, "POST", "/nests", { name: "Private pictures" }, owner.apiKey)).data.nest.id;
-  publicNest = (await jsonRequest(app, "POST", "/nests", { name: "Public pictures", visibility: "public" }, owner.apiKey)).data.nest.id;
-  const vis = await jsonRequest(app, "GET", `/nests/${publicNest}`, undefined, owner.apiKey);
-  if (vis.data?.nest?.visibility !== "public" && vis.data?.visibility !== "public") {
-    await jsonRequest(app, "PATCH", `/nests/${publicNest}`, { visibility: "public" }, owner.apiKey);
-  }
+  publicNest = (await jsonRequest(app, "POST", "/nests", { name: "Public pictures" }, owner.apiKey)).data.nest.id;
+  const made = await jsonRequest(app, "PATCH", `/nests/${publicNest}/visibility`, { visibility: "public", acknowledge_public: true }, owner.apiKey);
+  expect(made.status).toBe(200);
   await jsonRequest(app, "POST", `/nests/${privateNest}/collaborators`, { email: reader.email, permission: "read" }, owner.apiKey);
 }, 60_000);
 
@@ -143,7 +141,8 @@ describe("PO-2022 EX-7 no access, no bytes — cached or not", () => {
     expect(res.headers.get("content-type") ?? "").not.toContain("image");
     const cond = await get(url, outsider.apiKey, { "If-None-Match": `"${fileOf(url)}"` });
     expect([403, 404]).toContain(cond.status);
-    expect((await get(url)).status).toBe(401);
+    // Not signed in: the same no-bytes answer.
+    expect([401, 404]).toContain((await get(url)).status);
   });
 });
 

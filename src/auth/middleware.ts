@@ -36,6 +36,10 @@ export type AuthEnv = {
     /** Kind of principal behind the credential (see PrincipalKind). */
     principalKind?: PrincipalKind;
     nestPermission: NestPermission;
+    /** The nest's visibility ('public', 'private', …), set by the /nests
+     *  access gate (app.ts) for nest-scoped routes; the asset route uses it
+     *  to choose public or private caching (PO-2022). */
+    nestVisibility?: string | null;
     /** Set by the /nests access gate (app.ts) when THIS request is an org
      *  contributor's create or propose (CU-wdqcq05rz6). The permission stays
      *  'read'; only the node create/update handlers act on this. */

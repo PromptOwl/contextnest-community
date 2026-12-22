@@ -3139,6 +3139,14 @@ export function createApp(): Hono<AuthEnv> {
       ((c.req.method === "POST" && parts[1] === "context") ||
         (c.req.method === "GET" && parts[1] === "nodes") ||
         parts[1] === "mcp");
+    // Reading one asset (GET :id/assets/:file) also takes an OAuth access
+    // token this server issued (PO-2022): apps signed in with ContextNest
+    // (Proto) read a nest's pictures as the person, as they read its
+    // documents over /mcp. A read only — upload stays key/session. The
+    // permission gate below applies as to any caller.
+    if (parts.length === 3 && parts[1] === "assets" && (c.req.method === "GET" || c.req.method === "HEAD")) {
+      return mcpOAuthBearer(c, next);
+    }
     return ticketEligible
       ? flexAuthWithPromptowlTicket(c, next)
       : flexAuthMiddleware(c, next);
@@ -3502,6 +3510,7 @@ export function createApp(): Hono<AuthEnv> {
     // re-querying once per branch.
     const access = await nestAccess();
     const permission = access.permission;
+    c.set("nestVisibility", access.visibility);
 
     // An archived nest does not exist as far as agents are concerned. It is
     // already absent from every MCP listing (the list helpers skip archived
