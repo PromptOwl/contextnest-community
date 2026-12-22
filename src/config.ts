@@ -1401,4 +1401,12 @@ export const config = {
     const n = parseInt(process.env.IMPORT_IO_CONCURRENCY || "", 10);
     return Number.isFinite(n) && n > 0 ? n : undefined;
   },
+  /**
+   * How long a nest's document list stays cached (nodes/engine.ts), in ms. Raise it
+   * on a single instance on a network mount, where each refresh reads every file.
+   */
+  get DISCOVERY_TTL_MS(): number {
+    const n = Number(process.env.DISCOVERY_TTL_MS);
+    return Number.isFinite(n) && n > 0 ? n : 30_000;
+  },
 };

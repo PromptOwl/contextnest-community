@@ -135,6 +135,8 @@ describe("PO-1549 cold start 1: a new channel starts with something to say", () 
     expect(first.opener.docs).toEqual([]);
     expect(first.body).toContain("Nothing in Fernhill matches #random yet.");
     expect(first.body).toContain("link a document with [[ ]], paste a link, or ask a question");
+    // po-1858: the hint's blank [[ ]] is no link, so no "not available" card under it.
+    expect(first.cards ?? []).toEqual([]);
   });
 
   it("EX-4 (hidden): Vic is in the channel and cannot read Campaign → Campaign is named for nobody", async () => {

@@ -9,6 +9,7 @@ import { readFileSync, existsSync } from "fs";
 import { join } from "path";
 import { resolveNestPath } from "../shared/paths.js";
 import type { StewardsConfig, StewardEntry } from "./types.js";
+import { ValidationError } from "../shared/errors.js";
 
 /**
  * Parse a simple YAML-like stewards config.
@@ -38,9 +39,13 @@ export function parseStewardsYaml(content: string): StewardsConfig {
     currentEntries = [];
   };
 
+  // The two-line form's "role:" belongs only to the entry right above it.
+  let afterEntry = false;
   for (const rawLine of lines) {
     const line = rawLine.trimEnd();
     if (!line || line.startsWith("#")) continue;
+    const underEntry = afterEntry;
+    afterEntry = false;
 
     // Top-level sections (no indent)
     if (!line.startsWith(" ") && !line.startsWith("\t") && line.endsWith(":")) {
@@ -76,12 +81,27 @@ export function parseStewardsYaml(content: string): StewardsConfig {
       const entryStr = entryMatch[1].trim();
       const entry = parseEntry(entryStr);
       if (entry) currentEntries.push(entry);
+      afterEntry = !!entry && !entry.role;
+      continue;
     }
+
+    // The two-line form STEWARDSHIP.md shows: "role:" on the line under "- email:" (po-1888).
+    const roleLine = line.match(/^\s+role:\s*["']?([^\s"',]+)["']?\s*$/);
+    const last = currentEntries[currentEntries.length - 1];
+    if (roleLine && last && underEntry) last.role = roleLine[1] as any;
   }
 
   flushTarget();
+  for (const e of [...(result.nest ?? []), ...Object.values(result.tags ?? {}).flat(), ...Object.values(result.documents ?? {}).flat()]) {
+    if (e.role && !KNOWN_ROLES.has(e.role)) {
+      throw new ValidationError(`stewards.yaml: ${e.email} has role "${e.role}". Use editor, reviewer or viewer.`);
+    }
+  }
   return result;
 }
+
+// "admin" is the legacy name for reviewer (see syncFromConfig).
+const KNOWN_ROLES = new Set<string>(["editor", "reviewer", "viewer", "admin"]);
 
 function parseEntry(str: string): StewardEntry | null {
   // Could be inline object: { email: foo@bar.com, role: reviewer }
@@ -103,7 +123,8 @@ function parseEntry(str: string): StewardEntry | null {
 
 /**
  * Load stewards.yaml from a nest's vault directory.
- * Returns null if the file doesn't exist.
+ * Returns null if the file doesn't exist. Throws ValidationError on an
+ * unknown role (PO-1888): a caller must let that reach the person.
  */
 export function loadStewardsConfig(nestId: string): StewardsConfig | null {
   const nestPath = resolveNestPath(nestId);
@@ -126,7 +147,8 @@ export function loadStewardsConfig(nestId: string): StewardsConfig | null {
 }
 
 /**
- * Check if a nest has stewardship configured.
+ * Check if a nest has stewardship configured. Throws like loadStewardsConfig
+ * on a file with an unknown role.
  */
 export function hasStweardshipConfig(nestId: string): boolean {
   return loadStewardsConfig(nestId) !== null;

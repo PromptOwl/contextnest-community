@@ -7,12 +7,13 @@
 
 import { announceReviewChange } from "../me/work-events.js";
 import { v4 as uuid } from "uuid";
+import { DocumentNotFoundError, withVaultLock } from "@promptowl/contextnest-engine";
 import { getDb } from "../db/client.js";
 import type { Querier } from "../db/adapter.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
 import { personalNestRefusal, surfacesPersonalOwner } from "../surfaces/draft-visibility.js";
 import { adminFolderRefusal } from "../surfaces/admin-folders.js";
-import { CodedError, ConflictError, ReviewMoved, ReviewRefusal, ValidationError } from "../shared/errors.js";
+import { CodedError, ConflictError, NotFoundError, ReviewMoved, ReviewRefusal, ValidationError } from "../shared/errors.js";
 import { surfacesReviewEvent } from "../surfaces/review-dm-hook.js";
 import { assertDeletionRequestable } from "../structure/writes.js";
 import {
@@ -168,12 +169,18 @@ export async function submitForReview(params: {
   // is the exact drift `version-chain-graft.test.ts` exists to catch: an author
   // save landing between the read below and the seal would let the chain be
   // appended against a version that had already moved.
+  // The vault lock inside it keeps the append out of a running checkpoint, which
+  // would record this version with the previous one's hash, and out of a move.
+  const { storage: vault } = await engineCache.get(params.nestId);
   const { id, version } = await withNodeWriteLock(
     nodeWriteKey(params.nestId, params.nodeId),
-    async () => {
+    () => withVaultLock(vault.root, async () => {
       // Under the lock archiveNode takes, so an archive can't land between this and the seal.
-      const { storage: vault } = await engineCache.get(params.nestId);
-      const live = await vault.readDocument(params.nodeId).catch(() => null);
+      const live = await vault.readDocument(params.nodeId).catch((err) => {
+        // Moved or deleted while this waited: a review row here would have no document.
+        if (err instanceof DocumentNotFoundError) throw new NotFoundError(`Node not found: ${params.nodeId}`);
+        return null;
+      });
       if (live?.frontmatter.archived) {
         throw new ValidationError("This document is archived. Restore it first.");
       }
@@ -259,7 +266,7 @@ export async function submitForReview(params: {
       }
 
       return { id, version };
-    },
+    }),
   );
 
   // Notifications run OUTSIDE the lock: they are I/O against Slack, Teams and

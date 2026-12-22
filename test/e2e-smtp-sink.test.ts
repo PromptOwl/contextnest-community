@@ -62,4 +62,44 @@ describe("e2e mail sink (accepts every message, delivers none)", () => {
     expect(replies[1]).not.toMatch(/STARTTLS|AUTH/);
     expect(replies[2]).toMatch(/^502 /);
   });
+
+  // PO-1811: the mail specs read what a person was sent (GET /mail on the launcher).
+  describe("PO-1811 recorded mail", () => {
+    it("keeps each message's sender, recipients and raw text, dot-unstuffed, and which connection carried it", async () => {
+      const port = await listen();
+      await talk(port, [
+        "EHLO client\r\n",
+        "MAIL FROM:<nest@example.com> SIZE=120\r\n",
+        "RCPT TO:<one@example.com>\r\n",
+        "RCPT TO:<two@example.com>\r\n",
+        "DATA\r\n",
+        "Subject: hi\r\n\r\n..leading dot\r\nplain\r\n.\r\n",
+        "RSET\r\n",
+        "MAIL FROM:<nest@example.com>\r\n",
+        "RCPT TO:<three@example.com>\r\n",
+        "DATA\r\n",
+        "Subject: again\r\n\r\nbody\r\n.\r\n",
+        "QUIT\r\n",
+      ]);
+      const sink = server as Awaited<ReturnType<typeof startSmtpSink>>;
+      expect(sink.messages.map(({ id, connection, from, to }) => ({ id, connection, from, to }))).toEqual([
+        { id: 1, connection: 1, from: "nest@example.com", to: ["one@example.com", "two@example.com"] },
+        { id: 2, connection: 1, from: "nest@example.com", to: ["three@example.com"] },
+      ]);
+      expect(sink.messages[0].data).toBe("Subject: hi\r\n\r\n.leading dot\r\nplain\r\n");
+      await talk(port, ["EHLO client\r\n", "MAIL FROM:<a@example.com>\r\n", "RCPT TO:<b@example.com>\r\n", "DATA\r\n", "x\r\n.\r\n", "QUIT\r\n"]);
+      expect(sink.messages[2].connection).toBe(2);
+      sink.clearMessages();
+      expect(sink.messages).toEqual([]);
+    });
+
+    it("keeps only the newest messages, up to its limit", async () => {
+      server = await startSmtpSink(0, undefined, { limit: 2 });
+      const port = (server.address() as net.AddressInfo).port;
+      const one = (n: number) => ["MAIL FROM:<a@example.com>\r\n", `RCPT TO:<r${n}@example.com>\r\n`, "DATA\r\n", `m${n}\r\n.\r\n`];
+      await talk(port, ["EHLO client\r\n", ...one(1), ...one(2), ...one(3), "QUIT\r\n"]);
+      const sink = server as Awaited<ReturnType<typeof startSmtpSink>>;
+      expect(sink.messages.map((m) => m.id)).toEqual([2, 3]);
+    });
+  });
 });

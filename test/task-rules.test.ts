@@ -16,7 +16,59 @@ import {
   defaultTicketPrefix,
   ticketTag,
   ticketTagOf,
+  defaultTaskRules,
+  newNestTaskRules,
+  withStageFlowFrom,
 } from "../src/nodes/task-rules.js";
+
+describe("withStageFlowFrom (po-1427)", () => {
+  const base = defaultTaskRules("Older Nest");
+
+  it("orders the default five as a new nest does, starting in icebox", () => {
+    const r = withStageFlowFrom(base, ["done", "in-review", "icebox", "in-process", "prioritized"])!;
+    expect(r.stage_order).toEqual(["icebox", "prioritized", "in-process", "in-review", "done"]);
+    expect(r.default_stage_tag).toBe("stage:icebox");
+    expect(r.exclusive_namespaces).toEqual(["stage"]);
+  });
+
+  it("keeps every stage an Ops-style nest uses, early first, closing last, starting in backlog", () => {
+    const used = ["cancelled", "qa-staging", "done", "backlog", "ready-for-deployment", "in-review", "qa-production", "in-progress"];
+    const r = withStageFlowFrom(base, used)!;
+    expect(r.stage_order).toEqual([
+      "backlog", "in-progress", "in-review", "qa-production", "qa-staging", "ready-for-deployment", "done", "cancelled",
+    ]);
+    expect(r.default_stage_tag).toBe("stage:backlog");
+  });
+
+  it("with only closing stages in use, adds backlog for new tasks to start in", () => {
+    const r = withStageFlowFrom(base, ["done"])!;
+    expect(r.stage_order).toEqual(["backlog", "done"]);
+    expect(r.default_stage_tag).toBe("stage:backlog");
+  });
+
+  it("starts in the first open stage when neither icebox nor backlog is used", () => {
+    expect(withStageFlowFrom(base, ["shipped", "draft"])!.default_stage_tag).toBe("stage:draft");
+  });
+
+  it("keeps the nest's other rules", () => {
+    const r = withStageFlowFrom({ ...base, ticket_prefix: "ON", exclusive_namespaces: ["area"] }, ["backlog"])!;
+    expect(r.ticket_numbering).toBe(true);
+    expect(r.ticket_prefix).toBe("ON");
+    expect(r.exclusive_namespaces).toEqual(["area", "stage"]);
+  });
+
+  it("never touches rules that already have a stage flow", () => {
+    expect(withStageFlowFrom(newNestTaskRules("x"), ["backlog"])).toBeNull();
+    expect(withStageFlowFrom({ ...base, stage_order: ["a"] }, ["backlog"], { orDefault: true })).toBeNull();
+  });
+
+  it("leaves a nest with no stage tags alone, unless asked for the default five", () => {
+    expect(withStageFlowFrom(base, [])).toBeNull();
+    const r = withStageFlowFrom(base, [], { orDefault: true })!;
+    expect(r.stage_order).toEqual(newNestTaskRules("x").stage_order);
+    expect(r.default_stage_tag).toBe("stage:icebox");
+  });
+});
 
 describe("doneTagSet", () => {
   it("adds each bare done tag under every namespace", () => {

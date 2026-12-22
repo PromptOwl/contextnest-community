@@ -377,7 +377,7 @@ export async function createStewardRecord(params: {
     }
 
     const userRow = await db.get(
-      "SELECT id FROM users WHERE email = ?",
+      "SELECT id FROM users WHERE LOWER(email) = LOWER(?)",
       [email],
     ) as { id: string } | undefined;
     await assertCanGrant([{ userId: userRow?.id, next: stewardClass(user.role ?? "reviewer"), email }]);
@@ -1290,7 +1290,7 @@ export async function syncFromConfig(
     for (const entry of entries) {
       // Look up user by email
       const user = await db.get(
-        "SELECT id FROM users WHERE email = ?",
+        "SELECT id FROM users WHERE LOWER(email) = LOWER(?)",
         [entry.email],
       ) as { id: string } | undefined;
 

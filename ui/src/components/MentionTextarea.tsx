@@ -23,12 +23,14 @@ import {
   type MentionMember,
 } from "./MarkdownEditor/picker-match";
 import { applyMentionPick, mentionHandle, mentionSegments, type MentionRef } from "../lib/comment-mentions";
-import { applyFormat, compactLists, mentionsToLinks, type CommentFormat } from "../lib/comment-format";
+import { applyFormat, continueList, compactLists, mentionsToLinks, type CommentFormat } from "../lib/comment-format";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Bold, Bot, Heading, List, ListOrdered } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAuth } from "../auth/AuthContext";
+import { useQuery } from "@tanstack/react-query";
+import { reads } from "../lib/queries";
 import { pickerState } from "../lib/register-agent";
 import { COARSE_POINTER, enterAddsLine, enterSends } from "../lib/composer-keys";
 import { linkWikilinks, type MessageWikilink } from "../lib/message-wikilinks";
@@ -63,6 +65,9 @@ export interface MentionTextareaProps
    *  what was typed after @, the list offers to add an agent by that name
    *  instead of closing. Unset: nothing shows, as before. */
   onRegisterAgent?: (typed: string) => void;
+  /** Chat boxes (po-1801): also offer people from the server directory, when
+   *  the server lets a sent `@name` reach them. */
+  directory?: boolean;
 }
 
 /** One row of the `@` list: a person (inserted by address) or an agent
@@ -86,7 +91,7 @@ export const MentionTextarea = forwardRef<
   HTMLTextAreaElement,
   MentionTextareaProps
 >(function MentionTextarea(
-  { value, onValueChange, members, agents, extras, className, onKeyDown, formatting, onEnterSend, onRegisterAgent, ...rest },
+  { value, onValueChange, members, agents, extras, className, onKeyDown, formatting, onEnterSend, onRegisterAgent, directory, ...rest },
   forwardedRef,
 ) {
   const innerRef = useRef<HTMLTextAreaElement | null>(null);
@@ -116,6 +121,8 @@ export const MentionTextarea = forwardRef<
   // so picking it would only look delivered. `members` stays whole: someone
   // else's mention of the author still has to render as resolved.
   const me = useAuth().adminStatus?.me?.email?.toLowerCase();
+  const typed = trigger?.query ?? "";
+  const dir = useQuery({ ...reads.mentionDirectory(typed), enabled: !!directory && typed.length >= 2 }).data?.people;
   const results = useMemo<PickerItem[]>(() => {
     if (!trigger) return [];
     const agentHandles = (agents ?? []).map((a) => a.handle);
@@ -143,8 +150,14 @@ export const MentionTextarea = forwardRef<
     const more = (extras ?? [])
       .filter((x) => x.name.toLowerCase().startsWith(q))
       .map((x) => ({ key: `extra:${x.name}`, insert: x.name, title: `@${x.name}`, detail: x.detail, agent: false }));
-    return [...people, ...handles, ...more];
-  }, [trigger, members, agents, extras, me]);
+    // Off-nest people last, by address: that is what the send resolves (po-1801).
+    const known = new Set(members.map((m) => m.email.toLowerCase()));
+    const outside = (dir ?? [])
+      .filter((p) => !known.has(p.email.toLowerCase()) && p.email.toLowerCase() !== me)
+      .slice(0, 6)
+      .map((p) => ({ key: `dir:${p.email}`, insert: p.email, title: p.name || p.email.split("@")[0], detail: `${p.email} · not in this nest`, agent: false }));
+    return [...people, ...outside, ...handles, ...more];
+  }, [trigger, members, agents, extras, me, dir]);
 
   useEffect(() => setHighlight(0), [trigger?.query, results.length]);
 
@@ -304,6 +317,16 @@ export const MentionTextarea = forwardRef<
               // Dismiss the list without closing the dialog/panel around it.
               e.stopPropagation();
               setOpen(false);
+              return;
+            }
+          }
+          // Comment box only: Enter on a list line continues the list (po-1582).
+          if (formatting && !onEnterSend && e.key === "Enter" && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && !e.nativeEvent.isComposing) {
+            const el = e.currentTarget;
+            const next = continueList(value, el.selectionStart, el.selectionEnd);
+            if (next) {
+              e.preventDefault();
+              commit(next);
               return;
             }
           }

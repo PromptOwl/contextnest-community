@@ -158,6 +158,8 @@ export function NestVisibilityControl({
   };
 
   const choose = async (next: VisibilityPickerValue) => {
+    // A menu that is fading out still takes clicks: one save at a time.
+    if (saving) return;
     // Team sharing is not a tier: it opens the Teams tab and leaves the
     // nest's visibility as it is.
     if (next === "team") {
@@ -187,6 +189,8 @@ export function NestVisibilityControl({
     const tier = confirming;
     if (!tier) return;
     setConfirming(null);
+    // The description saves first; apply() clears this when both are done.
+    setSaving(true);
     const nextDescription = descriptionDraft.trim();
     if (nextDescription && nextDescription !== serverDescription.trim()) {
       try {
@@ -262,7 +266,11 @@ export function NestVisibilityControl({
     return (
       <>
         <DropdownMenu>
-          <DropdownMenuTrigger asChild>
+          {/* Disabled while a change saves. A disabled <button> still gets
+              pointerdown in Chromium, and the trigger reads only its own
+              disabled prop, so without this a press on the compact control
+              opened the menu mid-save (PO-1856 EX-3). */}
+          <DropdownMenuTrigger asChild disabled={saving}>
             {variant === "header" ? (
               // The nest header's outlined badge button (CU-wdqcpztgwk), now
               // a menu of all three tiers instead of a private <-> public flip.

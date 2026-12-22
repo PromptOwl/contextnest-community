@@ -271,14 +271,29 @@ describe("M2: key scope and read-only keys", () => {
 
   it("M2: a nest-scoped key can't reach the org-level link actions (REST)", async () => {
     const scoped = await mintKey(root, { nest_id: homeNest });
+    const linkId = async (sid: string) =>
+      ((await S.db.getDb().get("SELECT id FROM surface_identity_links WHERE surface_user_id = ? AND status = 'active'", [sid])) as any).id as string;
+    const [another, own] = [await linkId("SB"), await linkId("SR")];
     for (const [method, path, body] of [
       ["GET", "/surfaces/links", undefined],
+      ["DELETE", `/surfaces/links/${another}`, undefined],
+      ["DELETE", `/surfaces/links/${own}`, undefined],
       ["POST", "/surfaces/links/unblock", { install_id: installId, surface_user_id: "X" }],
       ["GET", "/surfaces/link-reviews", undefined],
     ] as const) {
       const r = await jsonRequest(app, method, path, body as any, scoped);
       expect(r.status, path).toBe(403);
     }
+    // PO-1762 EX-33: the refused revokes changed nothing.
+    expect([await linkId("SB"), await linkId("SR")]).toEqual([another, own]);
+  });
+
+  it("EX-33 a read-only key can't list or revoke links (REST)", async () => {
+    const readKey = await mintKey(root, { nest_id: homeNest, capability: "read" });
+    const link = (await S.db.getDb().get("SELECT id FROM surface_identity_links WHERE surface_user_id = 'SB' AND status = 'active'")) as any;
+    expect((await jsonRequest(app, "GET", "/surfaces/links", undefined, readKey)).status).toBe(403);
+    expect((await jsonRequest(app, "DELETE", `/surfaces/links/${link.id}`, undefined, readKey)).status).toBe(403);
+    expect(((await S.db.getDb().get("SELECT status FROM surface_identity_links WHERE id = ?", [link.id])) as any).status).toBe("active");
   });
 
   it("M2: a nest-scoped key can't revoke links, unblock or decide reviews over MCP", async () => {

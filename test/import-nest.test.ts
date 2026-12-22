@@ -662,6 +662,56 @@ describe("imported vault: discovery + registration", () => {
     expect(status).toBe(201);
     expect(data.documents).toBe(1);
     expect(data.rejected).toEqual([]);
+    // The dropped settings are replaced by this nest's own minimal config.
+    const cfg = await new NestStorage(join(env.dataDir, "nests", data.nest.id)).readConfig();
+    expect(cfg).toMatchObject({ version: 1, name: "Exported Settings" });
+  });
+
+  it("an imported nest gets a settings file named after it, so Structure can save", async () => {
+    const files = [mdFile("notes/a.md", "title: A\ntype: document", "a")];
+    const { data } = await jsonRequest(app, "POST", "/nests/import", { name: "Old Folder", files }, alice.apiKey);
+    const cfg = await new NestStorage(join(env.dataDir, "nests", data.nest.id)).readConfig();
+    expect(cfg).toMatchObject({ version: 1, name: "Old Folder" });
+    const saved = await jsonRequest(
+      app,
+      "PUT",
+      `/nests/${data.nest.id}/structure`,
+      { folders: { notes: { description: "Notes" } } },
+      alice.apiKey,
+    );
+    expect(saved.status).toBe(200);
+  });
+
+  it("an imported nest gets a task stage flow: its own stages, else the default five (po-1427)", async () => {
+    const { getDb } = await import("../src/db/client.js");
+    const rulesOf = async (id: string) =>
+      JSON.parse(((await getDb().get("SELECT task_rules FROM nests WHERE id = ?", [id])) as any).task_rules);
+
+    const withStages = [
+      mdFile("tasks/a.md", "title: A\ntype: task\ntags: ['#stage:backlog']", "a"),
+      mdFile("tasks/b.md", "title: B\ntype: task\ntags: ['#stage:done']", "b"),
+    ];
+    const one = await jsonRequest(app, "POST", "/nests/import", { name: "Staged Import", files: withStages }, alice.apiKey);
+    const r1 = await rulesOf(one.data.nest.id);
+    expect(r1.stage_order).toEqual(["backlog", "done"]);
+    expect(r1.default_stage_tag).toBe("stage:backlog");
+
+    const plain = [mdFile("notes/c.md", "title: C\ntype: document", "c")];
+    const two = await jsonRequest(app, "POST", "/nests/import", { name: "Plain Import", files: plain }, alice.apiKey);
+    const r2 = await rulesOf(two.data.nest.id);
+    expect(r2.stage_order).toEqual(["icebox", "prioritized", "in-process", "in-review", "done"]);
+    expect(r2.default_stage_tag).toBe("stage:icebox");
+  });
+
+  it("ensureNestConfig leaves an existing settings file byte-for-byte unchanged", async () => {
+    const files = [mdFile("notes/b.md", "title: B\ntype: document", "b")];
+    const { data } = await jsonRequest(app, "POST", "/nests/import", { name: "Has Config", files }, alice.apiKey);
+    const path = join(env.dataDir, "nests", data.nest.id, ".context", "config.yaml");
+    const custom = "# hand-edited\nversion: 1\nname: Custom Name\n";
+    writeFileSync(path, custom);
+    const { ensureNestConfig } = await import("../src/nests/service.js");
+    expect(await ensureNestConfig(data.nest.id, new NestStorage(join(env.dataDir, "nests", data.nest.id)))).toBe(false);
+    expect(readFileSync(path, "utf-8")).toBe(custom);
   });
 
   it("does not import a vault's _suggestions store (no phantom external edits)", async () => {

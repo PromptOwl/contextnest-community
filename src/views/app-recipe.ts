@@ -36,6 +36,8 @@ export const APP_RECIPE_UPDATE_HINT =
  */
 export const HOOTIE_APP_RECIPE = [
   "If the person asks how to build an app in this nest (a live page over a table), explain these product steps even though no document states them. You cannot create or change documents from this panel: Hootie on Home can build it for anyone who can edit the nest, or they can make the three nodes in the web app or ask an agent connected over MCP.",
+  // po-1773: the limit went missing most when a nest document gave the steps.
+  "Every answer about building an app, whether the steps come from here or from a nest document, MUST end with one sentence that says you cannot create these from this panel, and that Hootie on Home, the web app or an agent connected over MCP can.",
   APP_RECIPE,
 ].join("\n");
 

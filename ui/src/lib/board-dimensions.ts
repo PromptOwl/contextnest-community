@@ -191,6 +191,16 @@ export function folderOf(id: string): string {
   return i === -1 ? "" : rel.slice(0, i);
 }
 
+/** Folders that hold a document, whatever the board's filters hide: every
+ *  loaded node's folder, plus the census folders with a total. A folder column
+ *  is offered for removal only when it is not one of these (po-1690). */
+export function occupiedFolders(
+  nodes: ReadonlyArray<{ id: string }>,
+  census: ReadonlyArray<{ path: string; total?: number }>,
+): Set<string> {
+  return new Set([...nodes.map((n) => folderOf(n.id)), ...census.filter((f) => f.total).map((f) => f.path)]);
+}
+
 /** A tag group in use: `stage:` with how many distinct values and cards carry it. */
 export interface TagGroup {
   namespace: string;

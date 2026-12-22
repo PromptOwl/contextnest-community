@@ -96,12 +96,12 @@ beforeAll(async () => {
 afterAll(() => env.cleanup());
 
 describe("MCP: deletion requests", () => {
-  it("points a refused delete at the request tool", async () => {
+  it("po-1761: a viewer's refused delete does not point at the request tool, which refuses them too", async () => {
     const out = await callTool(reader.apiKey, "context_delete", {
       title: "Stale Doc",
     });
     expect(out).toContain("don't have permission");
-    expect(out).toContain("context_request_deletion");
+    expect(out).not.toContain("context_request_deletion");
   });
 
   it("refuses a viewer's flag — document, folder and nest alike", async () => {

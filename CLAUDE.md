@@ -60,6 +60,8 @@ Scope resolution: document → tag → nest → owner
 
 Every code change follows the `dev-workflow` skill (`.claude/skills/dev-workflow/SKILL.md`): ticket and examples → design by the `architect` agent → failing regression tests from the examples by the `regression-test-writer` agent → implementation → local regression run → `qa-adversary` → PR. The agents work in separate contexts; do not hand one another's conclusions to the next.
 
+A project hook in `.claude/settings.json` (UserPromptSubmit) adds this rule to Claude's context on every request, so a session is told to load the skill before a code change even when nobody types `/dev-workflow`. The hook runs `node -e` with no shell-specific syntax. `.claude/settings.local.json` stays personal and ignored.
+
 - E2E tests carry regression tags (`@area-*`, `@journey-*`, `@smoke`, `@po-<n>`) from `tests/regression/registry.json`. Never hand-edit them: run `npm run regression:tag` after adding a suite, spec or test. `npm run regression:check` (and `npm test`) fails when they are stale or a test title has no id.
 - `npm run regression:local` runs the static gates, the unit tests and the e2e suites for the areas your change touches, against a fresh build on a throwaway server. `npm run regression:plan` shows what it would run; `--tier full` runs everything. Details: `tests/regression/README.md`.
 

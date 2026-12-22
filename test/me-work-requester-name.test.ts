@@ -71,3 +71,30 @@ describe("PO-1640 the review queue names people", () => {
     expect(by).toEqual({ "Vendor list": "Dana Ortiz", "Refund policy": null });
   });
 });
+
+// po-1794: an agent's submission is named by the agent, never its persona
+// address. Seeded as a persona user (is_service) owning a pending request.
+describe("po-1794 an agent requester is named", () => {
+  const persona = "persona-aa486852-92f5-4c8a-bb38-e8d9cfd62564@agents.invalid";
+  beforeAll(async () => {
+    const db = (await import("../src/db/client.js")).getDb();
+    await db.run("INSERT INTO users (id, email, name, password_hash, is_service) VALUES (?, ?, ?, ?, 1)", ["persona-po1794", persona, "Competitor watch", "!"]);
+    await submit(dana, "Globex pricing");
+    await db.run(
+      "UPDATE review_requests SET requested_by = ? WHERE nest_id = ? AND status = 'pending' AND node_id LIKE '%globex-pricing%'",
+      [persona, nestId],
+    );
+  });
+
+  it("My Work's review row carries the agent's name", async () => {
+    const w = await jsonRequest(app, "GET", "/me/work", undefined, priya.apiKey);
+    const row = w.data.items.find((i: { title: string }) => i.title === "Globex pricing");
+    expect(row).toMatchObject({ requested_by: persona, requested_by_name: "Competitor watch" });
+  });
+
+  it("the review queue (Submitted by) carries the agent's name", async () => {
+    const q = await jsonRequest(app, "GET", `/nests/${nestId}/review-queue?status=pending`, undefined, priya.apiKey);
+    const r = q.data.requests.find((x: { title: string }) => x.title === "Globex pricing");
+    expect(r.requestedByName).toBe("Competitor watch");
+  });
+});

@@ -14,6 +14,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { cn } from "@/lib/utils";
 import { getSlackApp, updateAdminSettings } from "../../../lib/api";
 import { SLACK_BOT_EVENTS, SLACK_BOT_SCOPES } from "../../../lib/control-room-setup";
+import { noAutofill } from "../../../lib/no-autofill";
 
 type Key = "client_id" | "client_secret" | "signing_secret";
 const FIELDS: ReadonlyArray<{ key: Key; label: string }> = [
@@ -186,7 +187,7 @@ export function SlackAppCard({ onReady, heading = true }: { onReady?: (ready: bo
             <Input
               id={`slack-app-${f.key}`}
               type="password"
-              autoComplete="off"
+              {...noAutofill("password")}
               spellCheck={false}
               className="mt-1 h-9"
               placeholder={saved?.[f.key] ? "Replace the saved value" : ""}

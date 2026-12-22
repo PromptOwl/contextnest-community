@@ -6,7 +6,7 @@
  * same tokens (navRail), so what the admin sees here is what everyone gets
  * after Save, and the preview can't drift from the rail.
  */
-import { useRef } from "react";
+import { useRef, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { BookOpen, Check, LayoutGrid } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -28,11 +28,14 @@ import {
 import { DEFAULT_NAV_COLOR, NAV_PALETTE, navColorError, navRail, navRailStyle } from "../../../lib/nav-color";
 
 export function NavColorField({
+  heading,
   value,
   error,
   logoUrl,
   onChange,
 }: {
+  /** The section's title, at the top of the first column, level with the preview. */
+  heading?: ReactNode;
   /** The draft: a hex, or "" for the default. */
   value: string;
   /** The server's reason the last save was refused. */
@@ -61,6 +64,7 @@ export function NavColorField({
   return (
     <div className="grid gap-5 sm:grid-cols-[1fr_16rem]" data-testid="settings-nav-color">
       <div className="space-y-4">
+        {heading}
         <div className="space-y-2">
           <Label id="nav-color-palette-label">Color</Label>
           <div
