@@ -38,6 +38,15 @@ describe("guard: capture_ok (subset rule)", () => {
     expect(g.detail.readers_absent).toBe(0);
   });
 
+  it("present_as (unconfirmed Slack email) counts for capture only: surface stays off; a guest's present_as never counts", () => {
+    const g = computeGuard(input(readers(["u1", "u2"]), [m("S1", "u1"), m("S2", null, { present_as: "u2" })]));
+    expect(g.capture_ok).toBe(true);
+    expect(g.surface_ok).toBe(false);
+    expect(g.detail.members_not_readers).toBe(1);
+    const guest = computeGuard(input(readers(["u1", "u2"]), [m("S1", "u1"), m("G2", null, { is_guest: true, present_as: "u2" })]));
+    expect(guest.capture_ok).toBe(false);
+  });
+
   it("AC-GRD-09: public, non-ext-shared, no guests, explicit_public_bind → capture_ok even with absent readers", () => {
     const c = conv({ kind: "public_channel", is_private: false });
     const g = computeGuard(input(readers(["u1", "u2", "u3"]), [m("S1", "u1")], c, { explicit_public_bind: true }));

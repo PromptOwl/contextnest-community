@@ -24,7 +24,7 @@ import { ORG_ID } from "../flags.js";
 import { getInstall, homeTenant, installRef, type InstallRow } from "./install-store.js";
 import { safeMembers } from "./members.js";
 import { effectiveReaders } from "./readers.js";
-import { evaluateAutoMatch, getProfile, profilesWarming, resolveIdentity } from "./identity-service.js";
+import { evaluateAutoMatch, getProfile, profilesWarming, resolveIdentity, unconfirmedEmailMatch } from "./identity-service.js";
 import { runPauseHooks, runSurfaceOkLostHooks, type PauseReason } from "./pause-hooks.js";
 import { recordNotice } from "./notices.js";
 import { logCaught } from "../log.js";
@@ -171,8 +171,10 @@ async function evaluate(input: {
         continue;
       }
       const external = m.is_external || (m.is_bot && m.home_tenant !== home);
-      const user = m.is_guest || external || m.is_bot ? null : await resolveIdentity(install.id, m.surface_user_id);
-      mapped.push({ ...m, community_user_id: user });
+      const eligible = !m.is_guest && !external && !m.is_bot;
+      const user = eligible ? await resolveIdentity(install.id, m.surface_user_id) : null;
+      const present_as = eligible && !user ? await unconfirmedEmailMatch(install.id, m.surface_user_id) : null;
+      mapped.push({ ...m, community_user_id: user, present_as });
     }
     if (members.conversation.kind === "dm") {
       dmOwner = mapped.find((m) => !m.is_bot)?.community_user_id ?? null;
@@ -413,7 +415,7 @@ async function previewPeople(nestId: string, ev: Evaluation) {
   if (!ev.members.known) return { absent_readers: [], members_not_readers: [], server_admins: [], universe_cause };
 
   const people = ev.mapped.filter((m) => !m.is_bot && !m.is_guest && !m.is_external);
-  const present = new Set(people.map((m) => m.community_user_id).filter(Boolean));
+  const present = new Set(people.map((m) => m.community_user_id ?? m.present_as).filter(Boolean));
   // At most PEOPLE_CAP names per list; guard.detail keeps the full counts.
   const absentIds = readers.users.filter((u) => !present.has(u)).slice(0, PEOPLE_CAP);
   // Other apps' bots in this workspace count against surface_ok too, so name them (they can't be added).

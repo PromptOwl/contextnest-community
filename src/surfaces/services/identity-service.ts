@@ -313,6 +313,18 @@ export async function evaluateAutoMatch(installId: string, surfaceUserId: string
 }
 
 /**
+ * The user an unlinked member would auto-match if Slack had confirmed their
+ * email (an invited member, say). Capture presence only: never a link or a reader.
+ */
+export async function unconfirmedEmailMatch(installId: string, surfaceUserId: string): Promise<string | null> {
+  const install = await getInstall(installId);
+  const p = install ? await getProfile(installId, surfaceUserId) : null;
+  if (!install || !p?.email || p.email_confirmed === true) return null;
+  const v = await verdictFor(install, surfaceUserId, { ...p, email_confirmed: true });
+  return v.ok ? v.userId : null;
+}
+
+/**
  * The Community user a surface user maps to, for the guard and the
  * connector contract's resolveIdentity: active link, else a passing
  * auto-match. Creates nothing.
