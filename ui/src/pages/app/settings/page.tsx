@@ -69,6 +69,7 @@ import { generateBufferKey } from "../../../lib/control-room-setup";
 import { SlackAppCard } from "../control-room/SlackAppCard";
 import { modelSourceLine } from "../../../lib/model-key-copy";
 import { useAppNav } from "../../../lib/app-nav";
+import { noAutofill } from "../../../lib/no-autofill";
 
 interface SettingsPageProps {
   settings: AdminSettings | null;
@@ -260,28 +261,8 @@ const TABS: {
   },
 ];
 
-/**
- * Attributes that keep credential managers out of the settings fields.
- *
- * Nothing on this page is the admin's OWN credential — they're server-side
- * secrets (OIDC client secret, Anthropic key, SMTP URL). Left alone, Chrome
- * and the password-manager extensions read a `type="password"` box as a login
- * form and stuff the admin's saved password into it, which then SAVES as the
- * server's config on the next PATCH. Silent, and confusing to unpick.
- *
- * Three different opt-outs because they honour different things:
- *   - autoComplete="new-password" — the only value Chrome/Safari respect on a
- *     password input; plain "off" is ignored there by design.
- *   - data-1p-ignore / data-lpignore — 1Password and LastPass ignore the
- *     autocomplete attribute entirely and need their own vendor opt-out.
- */
-const noAutofill = (type: string) =>
-  ({
-    autoComplete: type === "password" ? "new-password" : "off",
-    "data-1p-ignore": true,
-    "data-lpignore": "true",
-    "data-form-type": "other",
-  }) as const;
+// Nothing on this page is the admin's own credential: server secrets would save
+// a filled-in password as config on the next PATCH. See noAutofill.
 
 /** Controlled text input bound straight to the draft (no per-field Save). */
 /** Providers an Enterprise (byok) server can add its own key for. */
