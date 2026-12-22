@@ -27,6 +27,7 @@ import {
 } from "./access-requests";
 import type { NestBranding } from "./branding";
 import { track } from "./analytics";
+import { markDistillStarted, reportDistillOutcomes } from "./distill-outcome";
 import type { InstructionsRevision } from "./instructions";
 import type { OnboardingState, ConnectionEvidence } from "./onboarding";
 
@@ -141,6 +142,11 @@ async function request<T = any>(
     // A role grant past the pricing plan: the dialog shows the message; the
     // license banner offers admins the way to change plans (one listener).
     if (res.status === 402 && data.code === "plan_limit" && typeof window !== "undefined") {
+      // The paywall step of the funnel: the free plan's limit was reached.
+      track("plan_limit_hit", {
+        limit: typeof data.limit === "string" ? data.limit : null,
+        max: typeof data.max === "number" ? data.max : null,
+      });
       window.dispatchEvent(new CustomEvent("license:plan-limit", { detail: data }));
     }
     // A write refused for someone who could ask for the access instead
@@ -2465,6 +2471,53 @@ export async function updateNode(
     headers,
     body: JSON.stringify(data),
   });
+}
+
+/** One node a conversion made (src/nodes/convert.ts), as Undo hands it back. */
+export interface ConvertMade { id: string; title: string; version: number; source: string; link: string }
+
+/** Make tasks / a document from part of a document (PO-1854). */
+export async function convertNode(
+  nestId: string,
+  nodeId: string,
+  req: { to: "task"; lines: string[]; nth: number[] } | { to: "document"; heading: string; nth: number[] },
+) {
+  return request<{ made: ConvertMade[]; version: number; content: string; status?: string }>(
+    `/nests/${nestId}/nodes/${nodeId}/convert`,
+    { method: "POST", body: JSON.stringify(req) },
+  );
+}
+
+/** Undo a conversion: the lines go back; a node someone changed is kept. */
+export async function undoConvert(nestId: string, nodeId: string, made: ConvertMade[]) {
+  return request<{ kept: Array<{ id: string; title: string; by: string }>; version: number; content: string }>(
+    `/nests/${nestId}/nodes/${nodeId}/convert`,
+    { method: "POST", body: JSON.stringify({ undo: made }) },
+  );
+}
+
+/** A linked node as the document page opens it in place (PO-1855, src/nodes/wiki-embeds.ts). */
+export interface LinkedNode {
+  id: string;
+  title: string;
+  type: string;
+  status: string;
+  version: number;
+  published_version: number | null;
+  body: string;
+  draft: "own" | null;
+  tags: string[];
+  assignee?: string;
+  assignee_name?: string;
+  due?: string;
+  completed_at?: string;
+  can_edit: boolean;
+  /** Someone else's draft is on top: a save from here would be refused. */
+  newer_draft?: true;
+}
+
+export async function getEmbed(nestId: string, nodeId: string) {
+  return request<{ embed: LinkedNode }>(`/nests/${nestId}/nodes/${nodeId}/embed`);
 }
 
 export async function deleteNode(nestId: string, nodeId: string) {
@@ -6551,7 +6604,7 @@ export interface SurfacesBindingPreview {
       match_reason?: string | null;
     }>;
     /** `slack_email`: the confirmed email Slack has, for a member with no account match (po-1445). `is_bot`: another app's bot. */
-    members_not_readers: Array<{ surface_user_id: string; name: string | null; community_user_id: string | null; email: string | null; slack_email?: string | null; is_bot?: boolean }>;
+    members_not_readers: Array<{ surface_user_id: string; name: string | null; community_user_id: string | null; email: string | null; slack_email?: string | null; is_bot?: boolean; email_pending?: boolean }>;
     /** Channel members who read the nest only as server admins (by link); never listed to add. */
     server_admins?: Array<{ user_id: string; name: string | null; email: string | null }>;
     universe_cause: "public" | "link" | "shared_deployment" | null;
@@ -6660,6 +6713,26 @@ export const disconnectSlack = (installId: string) =>
   request<{ ok: boolean; link_id: string }>(`/surfaces/slack/connection?install_id=${encodeURIComponent(installId)}`, { method: "DELETE" });
 /** A browser navigation: the server answers with a redirect to Sign in with Slack. */
 export const slackConnectStartUrl = (installId: string) => `/surfaces/slack/connect/start?install_id=${encodeURIComponent(installId)}`;
+/** Who a Slack user is in ContextNest. A server admin lists every link. */
+export interface SurfacesLink {
+  id: string;
+  install_id: string;
+  surface: string;
+  surface_user_id: string;
+  community_user_id: string;
+  method: string;
+  status: "active" | "revoked";
+  revoked_at: string | null;
+  created_at: string;
+  community_email: string | null;
+  community_name: string | null;
+  slack_name: string | null;
+  team_id: string | null;
+  team_name: string | null;
+}
+export const listSurfacesLinks = () => request<{ links: SurfacesLink[] }>("/surfaces/links").then((r) => r.links);
+export const revokeSurfacesLink = (id: string) =>
+  request<{ link: { id: string; status: "active" | "revoked" } }>(`/surfaces/links/${encodeURIComponent(id)}`, { method: "DELETE" });
 export const listSlackChannels = (installId: string) =>
   request<{ channels: SurfacesChannel[]; truncated: boolean }>(`/surfaces/slack/installs/${encodeURIComponent(installId)}/channels`);
 export const previewSurfacesBinding = (b: { install_id: string; conversation_id: string; nest_id: string; ext_capture_enabled?: boolean }) =>
@@ -6861,6 +6934,37 @@ export type DistillStart =
   | { mode: "server"; job: DistillJobView }
   | { mode: "agent"; reason: string; prompt: string; ontology_id: string };
 
+/** `distill_started` once the server accepted the start, with the mode it
+ *  chose: "server" runs here and later sends distill_completed or
+ *  distill_failed (from any screen that reads the job); "agent" hands a prompt to the person's own agent, which this
+ *  page never hears back from. A refused start (plan limit, bad source) is not
+ *  counted here: it shows up as plan_limit_hit or as the form's error, so the
+ *  started-to-finished step only measures runs that actually began. */
+function distillTracked(call: Promise<DistillStart>, props: Record<string, unknown>): Promise<DistillStart> {
+  return call.then((out) => {
+    // A server run names the adapter that read the source; trust it over the guess.
+    const source_kind = out.mode === "server" && out.job.source_kind ? out.job.source_kind : props.source_kind;
+    track("distill_started", { ...props, source_kind, mode: out.mode });
+    // Its result is reported by whichever job read sees it finish (distill-outcome.ts).
+    if (out.mode === "server") markDistillStarted(out.job.id, String(props.from ?? ""));
+    return out;
+  });
+}
+
+/** The Distill adapter a pasted URL will most likely go to, for analytics
+ *  only: the server decides, and a server run reports its own kind. */
+export function guessSourceKind(url: string): string {
+  let host: string;
+  try {
+    host = new URL(url.trim()).hostname.toLowerCase();
+  } catch {
+    return "url";
+  }
+  if (host === "github.com" || host.endsWith(".github.com")) return "github";
+  if (host === "drive.google.com" || host === "docs.google.com") return "gdrive";
+  return "site";
+}
+
 export const getOnboarding = () => request<OnboardingState>("/onboarding");
 export const dismissOnboarding = () => request<OnboardingState>("/onboarding/dismiss", { method: "POST", body: "{}" });
 export const reopenOnboarding = () => request<OnboardingState>("/onboarding/reopen", { method: "POST", body: "{}" });
@@ -6871,14 +6975,29 @@ export const createMyNest = (name?: string, recipe?: string) =>
   });
 export const getConnectionEvidence = (nestId: string, since: string) =>
   request<ConnectionEvidence>(`/onboarding/connection?nest_id=${encodeURIComponent(nestId)}&since=${encodeURIComponent(since)}`);
-/** A distill of one URL (a site, a GitHub repository or a Google Drive link) into a nest: POST /onboarding/distill. */
+/** A distill of one URL (a site, a GitHub repository or a Google Drive link) from nest Setup: POST /onboarding/distill. */
 export const startDistill = (nestId: string, url: string) =>
-  request<DistillStart>("/onboarding/distill", { method: "POST", body: JSON.stringify({ nest_id: nestId, url }) });
-export const getDistillJob = (jobId: string) => request<{ job: DistillJobView }>(`/onboarding/distill/${encodeURIComponent(jobId)}`);
-/** The Distill page: a typed source, and the last runs of the caller. */
-export const startDistillSource = (nestId: string, source: { kind: string } & Record<string, unknown>) =>
-  request<DistillStart>("/distill/jobs", { method: "POST", body: JSON.stringify({ nest_id: nestId, source }) });
-export const listDistillJobs = () => request<{ jobs: DistillJobView[] }>("/distill/jobs");
+  distillTracked(
+    request<DistillStart>("/onboarding/distill", { method: "POST", body: JSON.stringify({ nest_id: nestId, url }) }),
+    { source_kind: guessSourceKind(url), from: "nest_setup" },
+  );
+export const getDistillJob = (jobId: string) =>
+  request<{ job: DistillJobView }>(`/onboarding/distill/${encodeURIComponent(jobId)}`).then((r) => {
+    reportDistillOutcomes([r.job]);
+    return r;
+  });
+/** The distill form (Distill page and welcome screen): a typed source, and the last runs of the caller. */
+export type DistillFormOrigin = "distill_form" | "onboarding";
+export const startDistillSource = (nestId: string, source: { kind: string } & Record<string, unknown>, from: DistillFormOrigin = "distill_form") =>
+  distillTracked(
+    request<DistillStart>("/distill/jobs", { method: "POST", body: JSON.stringify({ nest_id: nestId, source }) }),
+    { source_kind: source.kind, from },
+  );
+export const listDistillJobs = () =>
+  request<{ jobs: DistillJobView[] }>("/distill/jobs").then((r) => {
+    reportDistillOutcomes(r.jobs ?? []);
+    return r;
+  });
 /** A saved distill with a schedule (src/distill/schedules.ts). */
 export interface DistillScheduleView {
   id: string;
@@ -6936,7 +7055,11 @@ export const listNestDistillSchedules = (nestId: string) =>
 /** The last 20 runs of one of your schedules, newest first. */
 export const listDistillScheduleRuns = (id: string) => request<{ jobs: DistillJobView[] }>(`/distill/schedules/${encodeURIComponent(id)}/runs`);
 export const restoreDistillSchedule = (id: string) => request<{ schedule: DistillScheduleView }>(`/distill/schedules/${encodeURIComponent(id)}/restore`, { method: "POST", body: "{}" });
-export const runDistillSchedule = (id: string) => request<DistillStart>(`/distill/schedules/${encodeURIComponent(id)}/run`, { method: "POST", body: "{}" });
+export const runDistillSchedule = (id: string, sourceKind: string) =>
+  distillTracked(
+    request<DistillStart>(`/distill/schedules/${encodeURIComponent(id)}/run`, { method: "POST", body: "{}" }),
+    { source_kind: sourceKind, from: "schedule" },
+  );
 /** One source provider and the connection of the caller to it. */
 export interface ConnectionView {
   id: string;

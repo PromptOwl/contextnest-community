@@ -24,7 +24,7 @@ import { ORG_ID } from "../flags.js";
 import { getInstall, homeTenant, installRef, type InstallRow } from "./install-store.js";
 import { safeMembers } from "./members.js";
 import { effectiveReaders } from "./readers.js";
-import { evaluateAutoMatch, getProfile, profilesWarming, resolveIdentity } from "./identity-service.js";
+import { evaluateAutoMatch, getProfile, profilesWarming, resolveIdentity, unconfirmedEmailMatch } from "./identity-service.js";
 import { runPauseHooks, runSurfaceOkLostHooks, type PauseReason } from "./pause-hooks.js";
 import { recordNotice } from "./notices.js";
 import { logCaught } from "../log.js";
@@ -171,8 +171,10 @@ async function evaluate(input: {
         continue;
       }
       const external = m.is_external || (m.is_bot && m.home_tenant !== home);
-      const user = m.is_guest || external || m.is_bot ? null : await resolveIdentity(install.id, m.surface_user_id);
-      mapped.push({ ...m, community_user_id: user });
+      const eligible = !m.is_guest && !external && !m.is_bot;
+      const user = eligible ? await resolveIdentity(install.id, m.surface_user_id) : null;
+      const present_as = eligible && !user ? await unconfirmedEmailMatch(install, m.surface_user_id) : null;
+      mapped.push({ ...m, community_user_id: user, present_as });
     }
     if (members.conversation.kind === "dm") {
       dmOwner = mapped.find((m) => !m.is_bot)?.community_user_id ?? null;
@@ -413,7 +415,7 @@ async function previewPeople(nestId: string, ev: Evaluation) {
   if (!ev.members.known) return { absent_readers: [], members_not_readers: [], server_admins: [], universe_cause };
 
   const people = ev.mapped.filter((m) => !m.is_bot && !m.is_guest && !m.is_external);
-  const present = new Set(people.map((m) => m.community_user_id).filter(Boolean));
+  const present = new Set(people.map((m) => m.community_user_id ?? m.present_as).filter(Boolean));
   // At most PEOPLE_CAP names per list; guard.detail keeps the full counts.
   const absentIds = readers.users.filter((u) => !present.has(u)).slice(0, PEOPLE_CAP);
   // Other apps' bots in this workspace count against surface_ok too, so name them (they can't be added).
@@ -434,6 +436,8 @@ async function previewPeople(nestId: string, ev: Evaluation) {
   );
 
   const members_not_readers = [];
+  // Unmatched members by Slack email, confirmed or not. Only picks the absent reason below; never sent out.
+  const sameEmail = new Map<string, string>();
   for (const m of outsiders) {
     const u = m.community_user_id ? users.get(m.community_user_id) : undefined;
     const profile = u?.name
@@ -446,13 +450,13 @@ async function previewPeople(nestId: string, ev: Evaluation) {
     // po-1445: the email Slack has for someone with no account match, so the
     // admin can spot a mismatch. Only a confirmed one; preview only, never stored.
     const slack_email = !u && profile?.email_confirmed ? (profile.email ?? null) : null;
-    members_not_readers.push({ surface_user_id: m.surface_user_id, name, community_user_id: m.community_user_id, email: u?.email ?? null, slack_email, is_bot: m.is_bot });
+    // Same-email account found, but Slack has not confirmed the email: counted present for capture.
+    const email_pending = !!m.present_as;
+    members_not_readers.push({ surface_user_id: m.surface_user_id, name, community_user_id: m.community_user_id, email: u?.email ?? null, slack_email, is_bot: m.is_bot, email_pending });
+    // po-1467: a reader with this email is in the channel; the identity rules refused the link.
+    // An invited member's email is unconfirmed: still in the channel, so not "not in channel".
+    if (!m.community_user_id && profile?.email) sameEmail.set(profile.email.trim().toLowerCase(), m.surface_user_id);
   }
-  // po-1467: an unmatched member whose confirmed Slack email is a reader's is in
-  // the channel; the identity rules refused the link. Say why, not "not in channel".
-  const sameEmail = new Map(
-    members_not_readers.filter((m) => !m.community_user_id && m.slack_email).map((m) => [m.slack_email!.trim().toLowerCase(), m.surface_user_id]),
-  );
 
   const absent_readers = [];
   for (const id of absentIds) {
@@ -465,7 +469,7 @@ async function previewPeople(nestId: string, ev: Evaluation) {
     const u = users.get(id);
     const member = u?.email ? sameEmail.get(u.email.trim().toLowerCase()) : undefined;
     if (member) {
-      const v = await evaluateAutoMatch(install.id, member);
+      const v = await evaluateAutoMatch(install.id, member, { explain: true });
       absent_readers.push({ user_id: id, name: u?.name ?? null, email: u?.email ?? null, reason: "not_linked" as const, match_reason: v.ok ? null : v.reason });
       continue;
     }
