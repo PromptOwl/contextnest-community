@@ -4789,7 +4789,8 @@ async function runTool(
           .trim()
           .replace(/^\/+|\/+$/g, "")
           .replace(/^nodes\//, "");
-        const docs = await storage.discoverDocuments();
+        // Rejected documents too: deleteFolder deletes them (PO-2024).
+        const docs = await storage.discoverDocuments({ includeRetired: true });
         const inside = docs.filter((d) => isIdUnderFolder(d.id, folder));
         if (inside.length === 0) {
           return `No folder "${folder}" — nothing is filed under it. Use context_list to see what exists.`;

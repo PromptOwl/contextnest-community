@@ -4020,8 +4020,10 @@ export function moveNode(
   nodeId: string,
   folder: string,
   userEmail: string,
+  /** A folder move carries archived documents along; a single move refuses them. */
+  opts: { archived?: boolean } = {},
 ): Promise<MoveNodeResult> {
-  return withWriteStats(nestId, "move", () => moveNodeInner(nestId, nodeId, folder, userEmail));
+  return withWriteStats(nestId, "move", () => moveNodeInner(nestId, nodeId, folder, userEmail, opts));
 }
 
 async function moveNodeInner(
@@ -4029,6 +4031,7 @@ async function moveNodeInner(
   nodeId: string,
   folder: string,
   userEmail: string,
+  opts: { archived?: boolean },
 ): Promise<MoveNodeResult> {
   const { storage } = await engineCache.get(nestId);
 
@@ -4042,7 +4045,7 @@ async function moveNodeInner(
     const channelRefusal = channelRetireRefusal(doc, "moving it");
     if (channelRefusal) throw channelRefusal;
 
-    if (isArchived(doc)) {
+    if (isArchived(doc) && !opts.archived) {
       throw new ValidationError("This document is archived. Restore it first.");
     }
 
@@ -4559,7 +4562,9 @@ export async function deleteFolder(
   if (adminOnly) throw new ForbiddenError(adminOnly);
 
   const { storage } = await engineCache.get(nestId);
-  const docs = await storage.discoverDocuments();
+  // Rejected documents too: the directory goes at the end, so one left out
+  // here would be erased with no tombstone (PO-2024).
+  const docs = await storage.discoverDocuments({ includeRetired: true });
   // Refused up front, so a folder holding a channel is not half deleted.
   for (const d of docs) {
     const refusal = isIdUnderFolder(d.id, rel) ? channelRetireRefusal(d, "deleting its folder") : null;
@@ -4631,7 +4636,8 @@ export async function moveFolder(
   if (adminOnly) throw new ForbiddenError(adminOnly);
 
   const { storage } = await engineCache.get(nestId);
-  const discovered = await storage.discoverDocuments();
+  // Rejected documents too, or the old directory's removal erases them (PO-2024).
+  const discovered = await storage.discoverDocuments({ includeRetired: true });
   for (const d of discovered) {
     const refusal = isIdUnderFolder(d.id, from) ? channelRetireRefusal(d, "moving its folder") : null;
     if (refusal) throw refusal;
@@ -4676,7 +4682,7 @@ export async function moveFolder(
   const moved: Array<{ id: string; previousId: string }> = [];
   for (const id of targets) {
     try {
-      const r = await moveNode(nestId, id, destOf(id), userEmail);
+      const r = await moveNode(nestId, id, destOf(id), userEmail, { archived: true });
       moved.push({ id: r.node.id, previousId: r.previousId });
     } catch (err) {
       const detail = moved.length > 0 ? ` (${moved.length} of ${targets.length} already moved)` : "";
