@@ -279,7 +279,7 @@ async function login(email: string): Promise<string> {
   const r = await app.request("/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password: "testpass" }) });
   return (r.headers.get("set-cookie") || "").split(";")[0];
 }
-async function connectTeams(email: string, as: SignInAs) {
+async function connectTeams(email: string, as: SignInAs, accept = "application/json") {
   const cookie = await login(email);
   const start = await app.request("/surfaces/teams/connect/start", { headers: { Cookie: cookie } });
   expect(start.status, "Connect Teams didn't send the browser to Microsoft").toBe(302);
@@ -293,10 +293,15 @@ async function connectTeams(email: string, as: SignInAs) {
   dm.nonce = to.searchParams.get("nonce");
   redirect.searchParams.set("code", `code-${Date.now()}`);
   redirect.searchParams.set("state", state);
-  const res = await app.request(`${redirect.pathname}${redirect.search}`, { headers: { Cookie: cookie, Accept: "application/json" } });
-  return { res, body: (await res.json().catch(() => ({}))) as Record<string, any> };
+  const res = await app.request(`${redirect.pathname}${redirect.search}`, { headers: { Cookie: cookie, Accept: accept } });
+  if (!accept.includes("application/json")) return { res, body: {} as Record<string, any>, html: await res.text() };
+  return { res, body: (await res.json().catch(() => ({}))) as Record<string, any>, html: "" };
 }
 const teamsLinks = (userId: string) => all("SELECT * FROM surface_identity_links WHERE community_user_id = ? AND install_id = ? AND status = 'active'", [userId, teamsInstall]);
+/** Start a connect test from "not connected", whatever an earlier test left behind. */
+async function unlinkTeams(u: User) {
+  for (const l of await teamsLinks(u.userId)) await S.identity.revokeLink({ linkId: l.id, byUserId: u.userId, reason: "test reset" });
+}
 
 beforeAll(async () => {
   process.env.FEATURE_WORKFLOW_PLANE = "true";
@@ -756,6 +761,39 @@ describe("EX-13, EX-22: when Teams can't take the message", () => {
     }
   });
 
+  it.each([
+    ["a 503", 503],
+    ["a 429", 429],
+  ])("a delivery error that isn't \"bot not installed\" (%s from Bot Connector) doesn't make the Account card ask Alex to install the app", async (_what, status) => {
+    for (let i = 0; i < 40; i++) fake.failNext.push({ match: /^https:\/\/smba\.trafficmanager\.net\//, status });
+    try {
+      const { review: r } = await submitted();
+      expect((await teamsRow(r.id, alex.userId))?.state).toBe("failed");
+    } finally {
+      fake.failNext.length = 0;
+    }
+    const con = await jsonRequest(app, "GET", "/surfaces/teams/connection", undefined, alex.apiKey);
+    expect(con.status).toBe(200);
+    expect(con.data.state).toBe("connected");
+    expect(con.data.needs_install).toBe(false);
+  });
+
+  it("only Teams' bot-not-installed error makes the Account card ask to install the app", async () => {
+    dm.notInstalled.add(T.alex.aadObjectId);
+    try {
+      const { review: r } = await submitted();
+      expect((await teamsRow(r.id, alex.userId))?.state).toBe("failed");
+    } finally {
+      dm.notInstalled.clear();
+    }
+    const con = await jsonRequest(app, "GET", "/surfaces/teams/connection", undefined, alex.apiKey);
+    expect(con.data.needs_install).toBe(true);
+    // Delivered again once the app is installed: the prompt goes away.
+    await submitted();
+    expect(reviewCards(T.alex).length).toBeGreaterThan(0);
+    expect((await jsonRequest(app, "GET", "/surfaces/teams/connection", undefined, alex.apiKey)).data.needs_install).toBe(false);
+  });
+
   it("EX-22: Microsoft returns errors for every call: the submit succeeds with no added delay, and the message log records each failure", async () => {
     for (let i = 0; i < 40; i++) fake.failNext.push({ match: /^https:\/\/smba\.trafficmanager\.net\//, status: 503 });
     const nodeId = await draft();
@@ -819,6 +857,56 @@ describe("EX-14 to EX-17: Connect Teams on the Account page", () => {
     expect(String(body.message ?? body.error ?? "")).toMatch(/ask an administrator/i);
     expect(await teamsLinks(rita.userId)).toHaveLength(0);
     expect((await teamsLinks(alex.userId))[0]?.surface_user_id).toBe("aad-alex");
+  });
+
+  // Review round (2026-12-23): Entra sends `acct` only as an optional claim, so a
+  // B2B guest's ID token can lack it. The server asks Graph /me for userType.
+  it("a B2B guest whose ID token has no acct claim (same tenant, own oid) is refused: Graph /me says Guest", async () => {
+    await unlinkTeams(sal);
+    const guest = addPerson("aad-b2b-guest", "Bea Guest", "bea@partner.test", { userRole: "user" });
+    dm.meAnswers.set(guest.aadObjectId, "Guest");
+    const reads = dm.meReads.length;
+    const { res, body } = await connectTeams(sal.email, { person: guest, tenant: TENANT, guest: false, acct: false });
+    expect(res.status).toBe(403);
+    expect(String(body.message ?? body.error ?? "")).toMatch(/guest/i);
+    expect(await teamsLinks(sal.userId)).toHaveLength(0);
+    // It asked Microsoft Graph, with the sign-in's own user token, for the account's type.
+    const read = dm.meReads.slice(reads).find((r) => /\$select=[^&]*userType/i.test(decodeURIComponent(r.url)));
+    expect(read, "no GET /me?$select=userType").toBeTruthy();
+    expect(dm.userTokens).toContain(read!.token);
+  });
+
+  it("no acct claim and Graph /me fails: refused, nothing linked", async () => {
+    await unlinkTeams(sal);
+    const who = addPerson("aad-me-fails", "Mo Unknown", "mo@tapr.test");
+    dm.meAnswers.set(who.aadObjectId, 503);
+    const { res } = await connectTeams(sal.email, { person: who, tenant: TENANT, acct: false });
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(res.status).not.toBe(200);
+    expect(await teamsLinks(sal.userId)).toHaveLength(0);
+  });
+
+  it("no acct claim and Graph /me says Member: linked", async () => {
+    await unlinkTeams(sal);
+    dm.meAnswers.set(T.sal.aadObjectId, "Member");
+    const reads = dm.meReads.length;
+    const { res } = await connectTeams(sal.email, { person: T.sal, tenant: TENANT, acct: false });
+    expect(res.status).toBe(200);
+    expect((await teamsLinks(sal.userId))[0]?.surface_user_id).toBe("aad-sal");
+    expect(dm.meReads.length).toBeGreaterThan(reads);
+    for (const l of await teamsLinks(sal.userId)) await S.identity.revokeLink({ linkId: l.id, byUserId: sal.userId, reason: "test cleanup" });
+  });
+
+  it("the sign-in result page, in a browser, is titled for Teams (never Slack) and shows the refusal with a link back to Account", async () => {
+    await unlinkTeams(sal);
+    const { res, html } = await connectTeams(sal.email, { person: T.stranger, tenant: OTHER_TENANT }, "text/html");
+    expect(res.status).toBe(403);
+    const title = /<title>([^<]*)<\/title>/i.exec(html)?.[1] ?? "";
+    expect(title).not.toMatch(/slack/i);
+    expect(title).toMatch(/teams|contextnest/i);
+    expect(html).not.toMatch(/slack/i);
+    expect(html).toMatch(/organization (is not|isn&#39;t|isn't) connected to ContextNest/i);
+    expect(html).toContain('href="/account"');
   });
 });
 

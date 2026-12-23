@@ -32,6 +32,8 @@ export interface SignInAs {
   tenant?: string;
   /** A guest account in that tenant (`acct: 1`, Graph userType Guest). Default: person.userRole === "guest". */
   guest?: boolean;
+  /** Put the optional `acct` claim in the ID token (Entra sends it only when the app asks). Default true. */
+  acct?: boolean;
 }
 
 export interface TeamsDmFake {
@@ -49,6 +51,10 @@ export interface TeamsDmFake {
   tenantNames: Map<string, string>;
   /** The nonce the server put on the /authorize URL; the next ID token carries it. */
   nonce: string | null;
+  /** Graph GET /me answer per aadObjectId: a userType, or an HTTP status to fail with. Default: from the sign-in's guest flag. */
+  meAnswers: Map<string, "Member" | "Guest" | number>;
+  /** Every Graph GET /me: the full URL and the bearer token it carried. */
+  meReads: Array<{ url: string; token: string }>;
 }
 
 function b64url(input: Buffer | string): string {
@@ -80,12 +86,14 @@ export function createTeamsDmFake(base: TeamsFake): TeamsDmFake {
     userTokens: [],
     tenantNames: new Map([[TENANT, "Acme"]]),
     nonce: null,
+    meAnswers: new Map(),
+    meReads: [],
   };
   /** user access token → who */
-  const byToken = new Map<string, { person: TeamsPerson; tenant: string; guest: boolean }>();
+  const byToken = new Map<string, { person: TeamsPerson; tenant: string; guest: boolean; acct: boolean }>();
   const json = (o: unknown, status = 200) => new Response(JSON.stringify(o), { status, headers: { "content-type": "application/json" } });
 
-  const idToken = (who: { person: TeamsPerson; tenant: string; guest: boolean }, nonce: string | null) => {
+  const idToken = (who: { person: TeamsPerson; tenant: string; guest: boolean; acct: boolean }, nonce: string | null) => {
     const now = Math.floor(Date.now() / 1000);
     const home = who.person.tenantId ?? TENANT;
     const claims: Record<string, unknown> = {
@@ -102,7 +110,8 @@ export function createTeamsDmFake(base: TeamsFake): TeamsDmFake {
       email: who.person.email,
       ver: "2.0",
       ...(nonce ? { nonce } : {}),
-      ...(who.guest ? { acct: 1, idp: `https://sts.windows.net/${home === who.tenant ? "99999999-home-4000-8000-000000000099" : home}/` } : { acct: 0 }),
+      ...(who.acct ? { acct: who.guest ? 1 : 0 } : {}),
+      ...(who.guest ? { idp: `https://sts.windows.net/${home === who.tenant ? "99999999-home-4000-8000-000000000099" : home}/` } : {}),
     };
     const h = b64url(JSON.stringify({ alg: "RS256", typ: "JWT", kid }));
     const p = b64url(JSON.stringify(claims));
@@ -136,7 +145,7 @@ export function createTeamsDmFake(base: TeamsFake): TeamsDmFake {
         if (b.client_id !== APP_ID) return json({ error: "invalid_client" }, 401);
         const who = state.signIn;
         if (!who || !b.code) return json({ error: "invalid_grant" }, 400);
-        const w = { person: who.person, tenant: who.tenant ?? who.person.tenantId ?? TENANT, guest: who.guest ?? who.person.userRole === "guest" };
+        const w = { person: who.person, tenant: who.tenant ?? who.person.tenantId ?? TENANT, guest: who.guest ?? who.person.userRole === "guest", acct: who.acct ?? true };
         const access = `user-token-${randomUUID()}`;
         byToken.set(access, w);
         const id = idToken(w, state.nonce);
@@ -149,9 +158,12 @@ export function createTeamsDmFake(base: TeamsFake): TeamsDmFake {
       const path = new URL(url).pathname.replace(/^\/v1\.0\//, "");
       const auth = String(new Headers(init?.headers ?? {}).get("authorization") ?? "").replace(/^Bearer /, "");
       if (path === "me") {
+        state.meReads.push({ url, token: auth });
         const w = byToken.get(auth);
         if (!w) return json({ error: { code: "InvalidAuthenticationToken" } }, 401);
-        return json({ id: w.person.aadObjectId, displayName: w.person.name, mail: w.person.email, userPrincipalName: w.person.email, userType: w.guest ? "Guest" : "Member" });
+        const answer = state.meAnswers.get(w.person.aadObjectId) ?? (w.guest ? "Guest" : "Member");
+        if (typeof answer === "number") return json({ error: { code: "ServiceNotAvailable", message: "fake /me failure" } }, answer);
+        return json({ id: w.person.aadObjectId, displayName: w.person.name, mail: w.person.email, userPrincipalName: w.person.email, userType: answer });
       }
       if (path === "organization") {
         const w = byToken.get(auth);
@@ -169,7 +181,8 @@ export function createTeamsDmFake(base: TeamsFake): TeamsDmFake {
         const ids = [m.id, m.aadObjectId].filter((x): x is string => typeof x === "string");
         if ([...state.notInstalled].some((aad) => ids.some((x) => x === aad || x === `29:${aad}` || x.endsWith(aad)))) {
           base.calls.push({ method, url, body: b });
-          return json({ error: { code: "Forbidden", message: "The bot is not part of the conversation roster." } }, 403);
+          // Microsoft's answer when the person hasn't installed the app in personal scope.
+          return json({ error: { code: "BotNotInConversationRoster", message: "The bot is not part of the conversation roster." } }, 403);
         }
       }
     }
