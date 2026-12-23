@@ -10,6 +10,7 @@ import { updateProfile } from "../../../lib/api";
 import { ChangePasswordDialog } from "../../../components/ChangePasswordDialog";
 import { BrowserAlertsSetting } from "../../../components/BrowserAlertsSetting";
 import { SlackConnectionSetting } from "../../../components/SlackConnectionSetting";
+import { TeamsConnectionSetting } from "../../../components/TeamsConnectionSetting";
 import { HootieInstructions } from "../../../components/HootieInstructions";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
@@ -122,6 +123,7 @@ export default function AccountPage() {
       <BrowserAlertsSetting />
 
       <SlackConnectionSetting />
+      <TeamsConnectionSetting />
 
       {hootieEnabled && (
         <div className="border-b border-border py-5">
