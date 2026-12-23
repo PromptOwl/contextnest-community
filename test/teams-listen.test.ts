@@ -165,8 +165,25 @@ let S: {
   identity: typeof import("../src/surfaces/services/identity-service.js");
   runner: typeof import("../src/surfaces/services/guard-runner.js");
   listener: typeof import("../src/surfaces/services/listener-service.js");
+  crypto: typeof import("../src/surfaces/services/buffer-crypto.js");
 };
 const BASE = "https://nest.surf.test";
+const APP_OPTS = {
+  superAdmins: ["root@surf.test"],
+  gateway: { baseUrl: "https://gateway.promptowl.test", key: "po-key", defaultModel: "default-claude/claude-sonnet-5" },
+};
+/** The service modules of the app's current module graph (re-read after a simulated restart). */
+async function loadServices(): Promise<typeof S> {
+  return {
+    db: await import("../src/db/client.js"),
+    work: await import("../src/surfaces/services/work.js"),
+    windows: await import("../src/surfaces/services/window-service.js"),
+    identity: await import("../src/surfaces/services/identity-service.js"),
+    runner: await import("../src/surfaces/services/guard-runner.js"),
+    listener: await import("../src/surfaces/services/listener-service.js"),
+    crypto: await import("../src/surfaces/services/buffer-crypto.js"),
+  };
+}
 
 const db = () => S.db.getDb();
 const all = (sql: string, p: any[] = []) => db().all(sql, p) as Promise<any[]>;
@@ -285,10 +302,7 @@ beforeAll(async () => {
   process.env.METACOGNITION_STARTS_PER_HOUR = "10000";
   vi.stubGlobal("fetch", fake.fetch);
   env = setupTestEnv();
-  app = await createTestApp("key", {
-    superAdmins: ["root@surf.test"],
-    gateway: { baseUrl: "https://gateway.promptowl.test", key: "po-key", defaultModel: "default-claude/claude-sonnet-5" },
-  });
+  app = await createTestApp("key", APP_OPTS);
   root = await registerUser(app, "root@surf.test", "Root Admin");
   await resetAuthRateLimit();
   priya = await registerUser(app, "priya@surf.test", "Priya");
@@ -300,14 +314,7 @@ beforeAll(async () => {
   carol = await registerUser(app, "carol@surf.test", "Carol");
   await resetAuthRateLimit();
 
-  S = {
-    db: await import("../src/db/client.js"),
-    work: await import("../src/surfaces/services/work.js"),
-    windows: await import("../src/surfaces/services/window-service.js"),
-    identity: await import("../src/surfaces/services/identity-service.js"),
-    runner: await import("../src/surfaces/services/guard-runner.js"),
-    listener: await import("../src/surfaces/services/listener-service.js"),
-  };
+  S = await loadServices();
 
   ATLAS = (await jsonRequest(app, "POST", "/nests", { name: "Atlas" }, priya.apiKey)).data.nest.id;
   await jsonRequest(app, "POST", `/nests/${ATLAS}/collaborators`, { email: alex.email, permission: "write" }, priya.apiKey);
@@ -599,11 +606,18 @@ describe("listening (the seed: Pricing → Atlas)", () => {
     const done = await submitFrom(card!, reasons, T.alex, /reject|confirm|submit/i);
     expect(done.status).toBe(200);
     const [it0] = await all("SELECT * FROM surface_proposal_items WHERE proposal_id = ?", [p.id]);
-    expect(it0.state).toBe("rejected");
-    // Slack parity (test/surfaces-s2b.test.ts): a card reject deletes the draft, which purges its
-    // review rows; when a row is still there it must say rejected by Alex.
-    const rr = await one("SELECT status, resolved_by FROM review_requests WHERE nest_id = ? AND node_id = ? ORDER BY requested_at DESC LIMIT 1", [ATLAS, it0.node_id]);
+    // Slack parity (test/surfaces-s2b.test.ts AC-CMT-09): rejected as Alex with the chosen reason,
+    // title and summary purged.
+    expect(it0).toMatchObject({ state: "rejected", title: null, summary: null });
+    expect(it0.decided_by_user_id).toBe(alex.userId);
+    expect(typeof it0.reason).toBe("string");
+    expect(it0.reason.length).toBeGreaterThan(0);
+    // A card reject deletes the draft, which purges its review rows; when a row is still
+    // there it must say rejected by Alex.
+    const rr = await one("SELECT status, resolved_by FROM review_requests WHERE id = ?", [it0.review_id]);
     if (rr) expect(rr).toMatchObject({ status: "rejected", resolved_by: alex.email });
+    // The draft is gone.
+    expect((await jsonRequest(app, "GET", `/nests/${ATLAS}/nodes/${it0.node_id}`, undefined, priya.apiKey)).status).toBeGreaterThanOrEqual(400);
     const upd = updatesOf(card!);
     expect(cardText(adaptiveCardOf(upd[upd.length - 1].activity))).toMatch(/Rejected by Alex|Not saved/);
   });
@@ -637,6 +651,48 @@ describe("listening (the seed: Pricing → Atlas)", () => {
     await say(PRICING, T.bob, "Bob says another thing that should now be ignored");
     expect((await bufferRows(bindingPricing)).some((r) => r.author_surface_user_id === "aad-bob")).toBe(false);
     expect(await counter("drop_opted_out", bindingPricing)).toBeGreaterThan(before);
+  });
+
+  /** Teams `messageUpdate` (editMessage) / `messageDelete` (softDeleteMessage) for a channel message. */
+  const changed = (ref: ChannelRef, who: TeamsPerson, id: string, kind: "edit" | "delete", text = "") => {
+    const base = channelMessage(ref, who, text, { id, type: kind === "edit" ? "messageUpdate" : "messageDelete" });
+    return { ...base, channelData: { ...base.channelData, eventType: kind === "edit" ? "editMessage" : "softDeleteMessage" } };
+  };
+  const plainRows = async (bindingId: string) =>
+    (await bufferRows(bindingId)).map((r) => ({ id: r.surface_message_id as string, text: S.crypto.decryptText(r.text_enc, r.nonce) }));
+
+  it("edits (Slack parity, AC-GAT-08): a message edited twice → the buffer holds the latest text; text an edit removed is gone; an edit that fails the gate deletes the row", async () => {
+    await tick(21);
+    const id = await say(PRICING, T.alex, "Original: the discount for annual plans is twenty percent, secret-term-alpha");
+    const before = (await plainRows(bindingPricing)).length;
+    expect((await plainRows(bindingPricing)).filter((r) => /secret-term-alpha/.test(r.text))).toHaveLength(1);
+    expect((await deliver(changed(PRICING, T.alex, id, "edit", "First edit: the discount for annual plans is fifteen percent, term-beta"))).status).toBe(200);
+    expect((await deliver(changed(PRICING, T.alex, id, "edit", "Second edit: the discount for annual plans is ten percent"))).status).toBe(200);
+    const rows = await plainRows(bindingPricing);
+    // Replaced in place: still one row for the message, holding the latest text.
+    expect(rows.length).toBe(before);
+    expect(rows.filter((r) => /Second edit: the discount for annual plans is ten percent/.test(r.text))).toHaveLength(1);
+    // Privacy: what the edits removed is in no buffer row.
+    for (const r of rows) expect(r.text).not.toMatch(/secret-term-alpha|term-beta/);
+    // An edit down to something the gate drops removes the row.
+    await deliver(changed(PRICING, T.alex, id, "edit", "ok"));
+    const after = await plainRows(bindingPricing);
+    expect(after.length).toBe(before - 1);
+    expect(after.some((r) => /discount for annual plans/.test(r.text))).toBe(false);
+  });
+
+  it("deletes (Slack parity, AC-GAT-07): a deleted message is removed from the buffer and never judged", async () => {
+    await tick(21);
+    const marker = `deleted-marker-${rnd()}`;
+    const id = await say(PRICING, T.priya, `We agreed to drop the legacy plan next month ${marker}`);
+    expect((await plainRows(bindingPricing)).some((r) => r.text.includes(marker))).toBe(true);
+    expect((await deliver(changed(PRICING, T.priya, id, "delete"))).status).toBe(200);
+    expect((await plainRows(bindingPricing)).some((r) => r.text.includes(marker))).toBe(false);
+    const from = modelCalls.length;
+    modelImpl = propose();
+    await tick(21);
+    modelImpl = () => submit(noop());
+    expect(modelCalls.slice(from).some((req) => JSON.stringify(req).includes(marker))).toBe(false);
   });
 
   it("EX-10 (error): the server restarts while a conversation is open → it is judged, or closed in the ledger with the reason", async () => {
@@ -778,5 +834,51 @@ describe("removal and flag", () => {
     // The bot authenticated its outbound calls with the single-tenant token endpoint.
     expect(fake.tokens.length).toBeGreaterThan(0);
     expect(fake.tokens.every((t) => t.tenant === TENANT && t.client_id === APP_ID)).toBe(true);
+  });
+});
+
+// ═══ Card retry and restart ═══════════════════════════════════════════════════
+
+describe("card retry and restart", () => {
+  it("a retried postProposal for the same proposal posts no second card; after a restart a click still gets the refreshed card", async () => {
+    const { p, card } = await makeProposal(PRICING, bindingPricing);
+    expect(card, "no card posted").toBeTruthy();
+    const [item] = await all("SELECT * FROM surface_proposal_items WHERE proposal_id = ?", [p.id]);
+    const binding = { id: bindingPricing, install_id: installId, conversation_id: PRICING.channelId, nest_id: ATLAS };
+    const view = {
+      proposal_id: p.id as string,
+      kind: "single" as const,
+      title: String(item.title ?? "t"),
+      summary: String(item.summary ?? "s"),
+      folder: String(item.target_folder ?? "inbox/"),
+      nest_name: "Atlas",
+      draft_url: `${BASE}/surfaces/drafts/${item.id}`,
+      thread_ref: card!.threadRoot,
+    };
+    const ref = JSON.parse(p.card_ref);
+
+    // A retry from another connector instance in the same process.
+    const before = fake.posted.length;
+    const c1 = (await import("../src/surfaces/adapters/teams/connector.js")).createTeamsConnector();
+    expect(await c1.postProposal(binding, view)).toMatchObject({ surface: "teams", message_ref: ref.message_ref });
+
+    // Restart: a fresh module graph on the same database; in-memory state is gone.
+    app = await createTestApp("key", APP_OPTS);
+    S = await loadServices();
+    const c2 = (await import("../src/surfaces/adapters/teams/connector.js")).createTeamsConnector();
+    expect(await c2.postProposal(binding, view)).toMatchObject({ surface: "teams", message_ref: ref.message_ref });
+    expect(cardsIn(PRICING.channelId, before)).toHaveLength(0);
+
+    // A click after the restart is answered with the refreshed card, not a bare "Done.".
+    const mine = await reviewerCard(card!, T.alex);
+    const approve = executeAction(mine, /^Approve/);
+    expect(approve, cardText(mine)).toBeTruthy();
+    const r = await invoke(card!, T.alex, { verb: approve!.verb, data: approve!.data });
+    expect(r.status).toBe(200);
+    expect(shown(r.body)).not.toMatch(/^\s*Done\.?\s*$/);
+    const refreshed = adaptiveCardOf(r.body);
+    expect(refreshed, shown(r.body)).toBeTruthy();
+    expect(cardText(refreshed)).toMatch(/Approved by Alex/);
+    expect((await one("SELECT state FROM surface_proposal_items WHERE id = ?", [item.id])).state).toBe("approved");
   });
 });
