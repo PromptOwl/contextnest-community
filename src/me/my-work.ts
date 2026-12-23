@@ -17,10 +17,16 @@
  * PO-1190 (AC-AX-01/02): `sections` returns only the sections asked for (and
  * skips the work behind the rest), an explicit `limit` caps every section,
  * and `actingAs` adds the threads that tag the agent this call is acting as.
+ *
+ * PO-2078: `countOnly` is the badge's read (GET /me/work/count): the same
+ * totals from this same function, without the work that only fills lists
+ * (the review page, requester names, saved, chat, decisions). The per-nest
+ * role checks run NEST_CHECKS at a time, and `signal` stops the work when the
+ * client goes away.
  */
 import { displayNames } from "../channels/message-meta.js";
 import { listVisibleNests } from "../nests/service.js";
-import { getReviewQueue, listDeletionRequests } from "../governance/review-service.js";
+import { countReviewQueue, getReviewQueue, listDeletionRequests } from "../governance/review-service.js";
 import { readableAccessRequests, resolveCallerEmail } from "../governance/access-guard.js";
 import { resolveUserRoles } from "../governance/stewardship-service.js";
 import { scopedReviewQueue } from "../governance/scoped-review-queue.js";
@@ -37,6 +43,8 @@ import { config } from "../config.js";
 import { getDb } from "../db/client.js";
 import { ValidationError } from "../shared/errors.js";
 import { chatUnreadSummary } from "../chat/unread.js";
+import { mapLimit } from "../shared/map-limit.js";
+import { pendingNestIds } from "../governance/pending-nests.js";
 
 /** The sections of My Work, in the order an agent reads them. `saved` (the
  *  caller's saved channel messages, PO-1196) exists only while
@@ -85,6 +93,14 @@ const MAX_MENTIONS_OFFSET = 10_000;
 // governance long enough to matter. Global map (single-process server).
 const APPROVE_CACHE_TTL_MS = 30_000;
 const approveCache = new Map<string, { ok: boolean; exp: number }>();
+/** Tests: start a measured read with a cold cache. */
+export function _clearApproveCache(): void {
+  approveCache.clear();
+}
+
+/** Per-nest role checks in flight at once (PO-2078): one by one took a
+ *  minute at 60 nests; all at once took every pooled connection. */
+const NEST_CHECKS = 4;
 export async function canApproveInNest(nestId: string, email: string): Promise<boolean> {
   const key = `${nestId} ${email.toLowerCase()}`;
   const now = Date.now();
@@ -129,7 +145,7 @@ export function parseMyWorkPaging(q: {
   return { limit, offset, mentionsLimit, mentionsOffset, sectionLimit };
 }
 
-export async function buildMyWork(params: {
+export interface MyWorkParams {
   userId: string;
   limit: number;
   offset: number;
@@ -146,16 +162,34 @@ export async function buildMyWork(params: {
   /** Also list the caller's finished tasks in `assigned` (marked `done`).
    *  Off by default: the badge, the MCP twin and every count want open work. */
   includeDoneTasks?: boolean;
-}) {
+  /** The badge's read: the totals only, no lists (PO-2078). */
+  countOnly?: boolean;
+  /** The caller's calendar day (YYYY-MM-DD): with countOnly, also count the
+   *  open tasks that are urgent or overdue on it (urgent_tasks_total). */
+  today?: string | null;
+  /** Aborted when the client goes away: no further database work starts. */
+  signal?: AbortSignal;
+}
+
+async function collectMyWork(params: MyWorkParams) {
   const { userId, limit, offset, mentionsLimit, mentionsOffset, onlyNestId } = params;
+  const countOnly = !!params.countOnly;
+  const step = () => params.signal?.throwIfAborted();
+  const perNest = <R>(ids: string[], fn: (nestId: string) => Promise<R>) =>
+    mapLimit(ids, NEST_CHECKS, (id) => {
+      step();
+      return fn(id);
+    });
   const sections = params.sections?.length ? params.sections : null;
   const want = (s: MyWorkSection) => !sections || sections.includes(s);
   // Opt-in sections: computed only when named (the default inbox is unchanged).
   const wantNamed = (s: MyWorkSection) => !!sections && sections.includes(s);
   // Reviews, deletion flags and access requests fill `items` and `waiting`.
   const wantQueue = want("items") || want("waiting");
+  step();
   const me = await resolveCallerEmail(userId);
   const nestName = new Map<string, string>();
+  step();
   for (const n of await listVisibleNests(userId)) {
     // A nest-scoped credential (MCP context_my_work on a scoped key) sees
     // its own nest's work only — the same fence that keeps such a key off
@@ -169,7 +203,9 @@ export async function buildMyWork(params: {
   // bounds. Scoping to the caller's visible nests up front also keeps
   // getReviewQueue from title-mapping (= filesystem-scanning) nests they
   // can't see.
-  const { requests, total } = wantQueue
+  step();
+  // The count reads totals below, never this page (PO-2078).
+  const { requests, total } = wantQueue && !countOnly
     ? await getReviewQueue({
         status: "pending",
         nestIds: [...nestName.keys()],
@@ -207,6 +243,7 @@ export async function buildMyWork(params: {
   });
   // Deletion flags ride the same inbox, as a second item type: `reason` and
   // `request_id` are the extra fields resolving one needs.
+  step();
   const deletions = wantQueue
     ? await listDeletionRequests({
         nestIds: [...nestName.keys()],
@@ -234,14 +271,21 @@ export async function buildMyWork(params: {
   // Capped (500, newest first), not paginated: a person can have at most
   // MAX_PENDING_PER_NEST waiting per nest, so the pending set stays small;
   // the count below reflects what is shown.
+  // Who decides is asked only where something is pending (PO-2078): a nest
+  // with no pending review or access request adds nothing to any list or
+  // total whoever decides there, and most visible nests have none. One query
+  // each instead of several role lookups per visible nest.
+  step();
+  const [reviewNestIds, accessNestIds] = wantQueue
+    ? await Promise.all([pendingNestIds("review_requests", [...nestName.keys()]), pendingNestIds("access_requests", [...nestName.keys()])])
+    : [[], []];
   // Decider nests first, so only rows this caller can act on (or filed) load.
   const deciderNestIds = (
-    await Promise.all(
-      (wantQueue ? [...nestName.keys()] : []).map(async (id) =>
-        (await canDecideAccessRequests(id, userId)) ? id : null,
-      ),
+    await perNest(accessNestIds, async (id) =>
+      (await canDecideAccessRequests(id, userId)) ? id : null,
     )
   ).filter((id): id is string => id !== null);
+  step();
   const [decidable, myAccessAsks] = !wantQueue ? [[], []] : await Promise.all([
     listAccessRequests({ nestIds: deciderNestIds, status: "pending", limit: 500 }),
     listAccessRequests({
@@ -280,23 +324,20 @@ export async function buildMyWork(params: {
   // inbox nags editors/viewers to approve work they have no rights over.
   // Approve capability is a nest-level property here (a reviewer/admin role
   // anywhere on the nest, or the owner with self-approve), so resolve it ONCE
-  // per distinct nest — not per request — in parallel. Bounded by nest count,
-  // not queue length, so no per-item latency blowup.
+  // per distinct nest — not per request — NEST_CHECKS at a time. Bounded by
+  // nest count, not queue length, so no per-item latency blowup.
   // A document or tag steward is the exception: see scopedReviews below.
-  // Resolved for every nest the caller can SEE, not just nests that happen
-  // to appear in this page of `requests` — pagination.total below needs
-  // the full picture (a nest with pending reviews from someone else, on a
-  // page the caller never fetched, still has to be excluded consistently).
+  // Resolved for every visible nest with a pending review, not just nests
+  // that happen to appear in this page of `requests` — pagination.total
+  // below needs the full picture (a nest with pending reviews from someone
+  // else, on a page the caller never fetched, still has to be excluded
+  // consistently). A nest with none counts nothing either way.
   const others = requests.filter((r) => r.requestedBy !== me);
   const nestApprove = new Map<string, boolean>(
-    await Promise.all(
-      (wantQueue ? [...nestName.keys()] : []).map(
-        async (nestId): Promise<[string, boolean]> => [
-          nestId,
-          await canApproveInNest(nestId, me),
-        ],
-      ),
-    ),
+    await perNest(reviewNestIds, async (nestId): Promise<[string, boolean]> => [
+      nestId,
+      await canApproveInNest(nestId, me),
+    ]),
   );
   // A document or tag steward (walk-through 2, B-2): canApproveInNest says
   // yes for the whole nest, but they decide only the documents their rows
@@ -304,10 +345,17 @@ export async function buildMyWork(params: {
   // rows in such a nest are scopedReviewQueue's (one rule with the nest's
   // queue route), and the nest-wide bucket leaves the nest out.
   const scopedReviews = new Map<string, typeof requests>();
-  for (const [nestId, ok] of nestApprove) {
-    if (!ok || (await resolveNestAccess(nestId, userId)).permission !== "none") continue;
-    nestApprove.set(nestId, false);
-    scopedReviews.set(nestId, (await scopedReviewQueue({ nestId, email: me, othersOnly: true })).requests);
+  const scopedRows = await perNest(
+    [...nestApprove].filter(([, ok]) => ok).map(([id]) => id),
+    async (nestId) =>
+      (await resolveNestAccess(nestId, userId)).permission !== "none"
+        ? null
+        : ([nestId, (await scopedReviewQueue({ nestId, email: me, othersOnly: true })).requests] as const),
+  );
+  for (const row of scopedRows) {
+    if (!row) continue;
+    nestApprove.set(row[0], false);
+    scopedReviews.set(row[0], row[1]);
   }
   const scoped = [...scopedReviews.values()].flat();
   const items: WorkItem[] = [
@@ -327,15 +375,12 @@ export async function buildMyWork(params: {
   // Deleting is an owner/admin call (the same tier the UI shows Delete to),
   // NOT the approve capability reviews use — resolved once per nest.
   const nestManage = new Map<string, boolean>(
-    await Promise.all(
-      [...new Set(othersDeletions.map((r) => r.nestId))].map(
-        async (nestId): Promise<[string, boolean]> => {
-          const roles = await resolveUserRoles(nestId, me);
-          return [nestId, roles.includes("owner") || roles.includes("admin")];
-        },
-      ),
-    ),
+    await perNest([...new Set(othersDeletions.map((r) => r.nestId))], async (nestId): Promise<[string, boolean]> => {
+      const roles = await resolveUserRoles(nestId, me);
+      return [nestId, roles.includes("owner") || roles.includes("admin")];
+    }),
   );
+  step();
   items.push(
     ...othersDeletions
       .filter((r) => nestManage.get(r.nestId))
@@ -357,7 +402,10 @@ export async function buildMyWork(params: {
   // An invite ask names two people: the one asked about and the member who
   // asked (invited_by), and both are shown by name (walk-through W-3).
   const inviters = [...items, ...waiting].flatMap((i) => ("invited_by" in i && i.invited_by ? [i.invited_by] : []));
-  const requesterNames = await displayNames([...[...items, ...waiting].map((i) => i.requested_by), ...inviters]);
+  // Names label rows; the count shows none (PO-2078).
+  const requesterNames = countOnly
+    ? new Map<string, string>()
+    : await displayNames([...[...items, ...waiting].map((i) => i.requested_by), ...inviters]);
   for (const i of [...items, ...waiting]) {
     (i as { requested_by_name?: string | null }).requested_by_name = requesterNames.get(String(i.requested_by).toLowerCase()) ?? null;
     if ("invited_by" in i && i.invited_by) {
@@ -383,25 +431,15 @@ export async function buildMyWork(params: {
   const restNestIds = [...nestName.keys()].filter(
     (id) => !nestApprove.get(id),
   );
-  const [
-    { total: approvableReviewTotal },
-    { total: myReviewsElsewhereTotal },
-    { total: myReviewsTotal },
-  ] = !wantQueue ? [{ total: 0 }, { total: 0 }, { total: 0 }] : await Promise.all([
-    getReviewQueue({ status: "pending", nestIds: approvableNestIds, limit: 1 }),
-    getReviewQueue({
-      status: "pending",
-      nestIds: restNestIds,
-      requestedByEmail: me,
-      limit: 1,
-    }),
-    getReviewQueue({
-      status: "pending",
-      nestIds: [...nestName.keys()],
-      requestedByEmail: me,
-      limit: 1,
-    }),
-  ]);
+  step();
+  // Counts only: no rows read for them (PO-2078).
+  const [approvableReviewTotal, myReviewsElsewhereTotal, myReviewsTotal] = !wantQueue
+    ? [0, 0, 0]
+    : await Promise.all([
+        countReviewQueue({ status: "pending", nestIds: approvableNestIds }),
+        countReviewQueue({ status: "pending", nestIds: restNestIds, requestedByEmail: me }),
+        countReviewQueue({ status: "pending", nestIds: [...nestName.keys()], requestedByEmail: me }),
+      ]);
   const reviewTotal = approvableReviewTotal + myReviewsElsewhereTotal + scoped.length;
   // Deletion flags and access requests ride the same two buckets (above)
   // but aren't paginated (both lists fetch every pending one), so folding in
@@ -412,9 +450,16 @@ export async function buildMyWork(params: {
     waiting.filter((i) => i.type === "deletion" || i.type === "access").length;
   // Board cards assigned to me (open ones), across every nest I can see.
   // Best-effort: a failure here must not take the reviews inbox down with it.
+  step();
   const assigned = !want("assigned")
     ? []
-    : await listAssignedTo(me, userId, nestName, { includeDone: !!params.includeDoneTasks }).catch((err) => {
+    : await listAssignedTo(me, userId, nestName, {
+        includeDone: !!params.includeDoneTasks,
+        signal: params.signal,
+        // The count shows no "blocked" label (PO-2078).
+        blockers: !countOnly,
+      }).catch((err) => {
+        if (params.signal?.aborted) throw err;
         console.error("[me/work] assigned list failed", err);
         return [];
       });
@@ -423,6 +468,7 @@ export async function buildMyWork(params: {
   // on their own cursor; the whole filtered list is counted, so the badge
   // and mentions_pagination.total are exactly what the pages can show.
   const none = { items: [], total: 0, nodeKeys: new Set<string>() };
+  step();
   const {
     items: mentions,
     total: mentionsTotal,
@@ -435,8 +481,11 @@ export async function buildMyWork(params: {
         nestNames: nestName,
         actingAs: params.actingAs ?? null,
         offset: mentionsOffset,
-        limit: mentionsLimit,
+        // The count labels no row (PO-2078); total and nodeKeys are whole.
+        limit: countOnly ? 0 : mentionsLimit,
+        signal: params.signal,
       }).catch((err) => {
+        if (params.signal?.aborted) throw err;
         console.error("[me/work] mentions list failed", err);
         return none;
       });
@@ -448,6 +497,7 @@ export async function buildMyWork(params: {
   // Every unread row is read once: the list shows a page, the count needs all
   // (up to UNREAD_COUNT_MAX, 2000, in listNotifications; the badge says 99+
   // long before that).
+  step();
   const unreadNotices = (want("notifications") ? await listNotifications(me, { everyUnread: true }) : []).filter(
     (n: { nest_id: string | null; kind: string; message?: string | null; node_id?: string | null; subject_id?: string | null }) =>
       (!onlyNestId || n.nest_id === onlyNestId) &&
@@ -457,7 +507,7 @@ export async function buildMyWork(params: {
   // Saved channel messages (PO-1196): the caller's own list, newest saved
   // first, over the same visible nests; only while channels are on.
   const saved: SavedList | null =
-    want("saved") && config.EXPERIMENTAL_AGENT_STREAM
+    want("saved") && config.EXPERIMENTAL_AGENT_STREAM && !countOnly
       ? await listSaved({ userId, email: me, nestNames: nestName, limit: params.sectionLimit ?? SAVED_PAGE_DEFAULT, offset: 0 }).catch((err) => {
           console.error("[me/work] saved list failed", err);
           return { saved: [], pagination: { total: 0, limit: SAVED_PAGE_DEFAULT, offset: 0, has_more: false } };
@@ -473,11 +523,12 @@ export async function buildMyWork(params: {
   // Overdue and urgent tasks come from `assigned`, which is not paged, so the
   // client counts those in the viewer's own calendar day. Your own urgent
   // submissions wait on others, so they are taken off.
-  const [{ total: urgentApprovable }, { total: urgentMine }] = !wantQueue
-    ? [{ total: 0 }, { total: 0 }]
+  step();
+  const [urgentApprovable, urgentMine] = !wantQueue
+    ? [0, 0]
     : await Promise.all([
-        getReviewQueue({ status: "pending", nestIds: approvableNestIds, priority: "urgent", limit: 1 }),
-        getReviewQueue({ status: "pending", nestIds: approvableNestIds, priority: "urgent", requestedByEmail: me, limit: 1 }),
+        countReviewQueue({ status: "pending", nestIds: approvableNestIds, priority: "urgent" }),
+        countReviewQueue({ status: "pending", nestIds: approvableNestIds, priority: "urgent", requestedByEmail: me }),
       ]);
   const urgentReviewsTotal = urgentApprovable - urgentMine + scoped.filter((r) => r.priority === "urgent").length;
   const cap = <T>(rows: T[]): T[] => (params.sectionLimit ? rows.slice(0, params.sectionLimit) : rows);
@@ -497,6 +548,15 @@ export async function buildMyWork(params: {
     decides: (request, nestId) => deciders[request](nestId),
     tasksCounted: want("assigned"),
   });
+  if (countOnly) {
+    // The badge (PO-2078). Overdue is the caller's calendar day, so the
+    // client names it; without one only urgent tasks count.
+    const today = params.today && /^\d{4}-\d{2}-\d{2}$/.test(params.today) ? params.today : null;
+    const urgentTasks = assigned.filter((a) => !a.done && (a.priority === "urgent" || (!!today && !!a.due && a.due < today)));
+    const count: MyWorkCount = { ...totals, urgent_reviews_total: urgentReviewsTotal, urgent_tasks_total: urgentTasks.length };
+    return { kind: "count" as const, count };
+  }
+  step();
   // Team chat C2 (PO-1197): the app-wide unread summary, while chat is on.
   const chat =
     config.TEAM_CHAT_ENABLED && want("chat")
@@ -547,7 +607,7 @@ export async function buildMyWork(params: {
     // Absent while channels are off: the section does not exist then.
     ...(saved ? { saved: saved.saved, saved_pagination: saved.pagination } : {}),
   };
-  if (!sections) return full as Partial<typeof full>;
+  if (!sections) return { kind: "work" as const, work: full as Partial<typeof full> };
   // Only what was asked for. The totals span sections, so they ride only on
   // the full response; each asked section keeps its own paging.
   const out: Partial<typeof full> = {};
@@ -556,7 +616,44 @@ export async function buildMyWork(params: {
   if (want("mentions")) out.mentions_pagination = full.mentions_pagination;
   if (saved) out.saved_pagination = saved.pagination;
   if (decisions) Object.assign(out, { decisions_total: decisions.total, decisions_by_nest: decisions.byNest });
-  return out;
+  return { kind: "work" as const, work: out };
+}
+
+/** The inbox: every section asked for, with the totals (AC-MW-05). */
+export async function buildMyWork(params: Omit<MyWorkParams, "countOnly" | "today">) {
+  const got = await collectMyWork({ ...params, countOnly: false });
+  if (got.kind !== "work") throw new Error("buildMyWork: a count came back");
+  return got.work;
 }
 
 export type MyWork = Awaited<ReturnType<typeof buildMyWork>>;
+
+/** A /me/work read whose client went away (PO-2078): nobody reads the
+ *  answer, so 499 (client closed request) and no error log. Anything else
+ *  is rethrown. */
+export function clientGone(signal: AbortSignal, err: unknown): Response {
+  if (signal.aborted) return new Response(null, { status: 499 });
+  throw err;
+}
+
+/** What the badge reads (GET /me/work/count, PO-2078): My Work's totals. */
+export interface MyWorkCount {
+  waiting_on_me_total: number;
+  assigned_open_total: number;
+  notifications_unread_total: number;
+  urgent_reviews_total: number;
+  urgent_tasks_total: number;
+}
+
+/** My Work's totals without its lists: buildMyWork's own count, so the badge
+ *  and the inbox agree by construction (AC-MW-05, PO-1679). */
+export async function countMyWork(params: {
+  userId: string;
+  actingAs?: string | null;
+  today?: string | null;
+  signal?: AbortSignal;
+}): Promise<MyWorkCount> {
+  const got = await collectMyWork({ ...params, ...parseMyWorkPaging({ limit: 1 }), countOnly: true });
+  if (got.kind !== "count") throw new Error("countMyWork: lists came back");
+  return got.count;
+}

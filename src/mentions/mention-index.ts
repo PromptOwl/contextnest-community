@@ -26,6 +26,7 @@
  *
  * Read side — `listOpenMentions`.
  */
+import { mapLimit } from "../shared/map-limit.js";
 import { v4 as uuid } from "uuid";
 import { getDb } from "../db/client.js";
 import { listNestPeople, findDirectoryPerson } from "../nests/people-service.js";
@@ -271,6 +272,9 @@ const key = (nestId: string, nodeId: string) => `${nestId}\u0000${nodeId}`;
  * behind the key tagging their own agent still lands in the agent's queue,
  * and someone else claiming the label can't clear it.
  */
+/** Node access checks in flight at once for the mentions list. */
+const MENTION_CHECKS = 8;
+
 export async function listOpenMentions(params: {
   userId: string;
   email: string;
@@ -283,6 +287,8 @@ export async function listOpenMentions(params: {
   limit?: number;
   /** Only this thread's items (markMentionDone). */
   thread?: string;
+  /** Aborted when the client goes away: no further check starts (PO-2078). */
+  signal?: AbortSignal;
 }): Promise<{ items: MentionItem[]; total: number; nodeKeys: Set<string> }> {
   const { userId, email, nestNames } = params;
   const nestIds = [...nestNames.keys()];
@@ -358,13 +364,13 @@ export async function listOpenMentions(params: {
 
   // Access, per distinct node, at read time — losing read on a nest or a
   // document takes its mentions (and their count) away at once.
+  // A few at a time, and none once the client has gone (PO-2078).
   const allowed = new Map<string, boolean>();
-  await Promise.all(
-    [...new Set([...perThread.values()].map((r) => key(r.nest_id, r.node_id)))].map(async (k) => {
-      const [nestId, nodeId] = k.split("\u0000");
-      allowed.set(k, await canOpenNode(nestId, nodeId, userId, email).catch(() => false));
-    }),
-  );
+  await mapLimit([...new Set([...perThread.values()].map((r) => key(r.nest_id, r.node_id)))], MENTION_CHECKS, async (k) => {
+    params.signal?.throwIfAborted();
+    const [nestId, nodeId] = k.split("\u0000");
+    allowed.set(k, await canOpenNode(nestId, nodeId, userId, email).catch(() => false));
+  });
 
   // A conversation's mentions exist only while chat is on there (C2): the
   // server switch, and the nest's own setting (asked once per nest). A

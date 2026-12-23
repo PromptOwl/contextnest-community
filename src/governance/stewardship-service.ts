@@ -11,6 +11,7 @@ import { isSuperAdmin } from "./access-service.js";
 import { ConflictError, ValidationError } from "../shared/errors.js";
 import { buildTitleMap } from "./title-resolver.js";
 import { resolveNestAccess, resolveNestPermission } from "../shared/access.js";
+import { requestAccessCache } from "../shared/request-cache.js";
 import { resolveTeamRolesForUser } from "./teams-service.js";
 import { nestAllowsSelfApprove } from "../nests/service.js";
 import { personalNestRefusal, surfacesPersonalOwner, type PersonalNestOwner } from "../surfaces/draft-visibility.js";
@@ -630,12 +631,18 @@ async function resolve(nestId: string, nodeId: string): Promise<ResolveResult> {
 // effective-role array. See roles.ts for the vocabulary and capability map.
 
 async function userIdForEmail(email: string): Promise<string | undefined> {
-  const db = getDb();
-  const row = await db.get(
-    "SELECT id FROM users WHERE LOWER(email) = LOWER(?)",
-    [email],
-  ) as { id: string } | undefined;
-  return row?.id;
+  // Once per request (PO-2078): role checks across many nests ask the same
+  // address each time. The memo drops on any write (request-cache.ts).
+  const memo = requestAccessCache();
+  const key = `user-id\u0000${email.toLowerCase()}`;
+  const hit = memo?.get(key) as Promise<string | undefined> | undefined;
+  if (hit) return hit;
+  const fresh = (async () => {
+    const row = (await getDb().get("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", [email])) as { id: string } | undefined;
+    return row?.id;
+  })();
+  memo?.set(key, fresh);
+  return fresh;
 }
 
 /** Distinct active steward roles a user holds anywhere on the nest. */
@@ -725,16 +732,14 @@ export async function resolveNestWideRoles(
   // A sealed personal nest gives a server admin nothing (Misha, 2026-11-01).
   if (isSuperAdmin(userEmail) && !(await sealedAgainstEmail(nestId, userEmail))) roles.add("admin");
 
-  const owner = await getNestOwnerEmail(nestId);
-  if (owner && owner.toLowerCase() === userEmail.toLowerCase()) {
-    roles.add("owner");
-  }
-
-  // resolveNestPermission also yields the public-visibility 'read' fallback,
-  // so public readers resolve to viewer.
+  // The access row (memoised per request) answers ownership too, so no
+  // separate owner lookup per nest (PO-2078). It also yields the
+  // public-visibility 'read' fallback, so public readers resolve to viewer.
   const userId = await userIdForEmail(userEmail);
   if (userId) {
-    const collabRole = collabPermToRole(await resolveNestPermission(nestId, userId));
+    const access = await resolveNestAccess(nestId, userId);
+    if (access.ownerId === userId) roles.add("owner");
+    const collabRole = collabPermToRole(access.permission);
     if (collabRole) roles.add(collabRole);
 
     // Team roles are added raw, NOT flattened through collabPermToRole, which
