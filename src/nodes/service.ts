@@ -133,6 +133,7 @@ import {
   indexedFolderCounts,
   nodesWithSuggestions,
   ARCHIVED_LIKE,
+  DERIVED_ANNOTATIONS_SUFFIX,
 } from "./node-index.js";
 import { config } from "../config.js";
 import { listNestPeople } from "../nests/people-service.js";
@@ -1053,7 +1054,7 @@ function engineScopesFolders(): boolean {
  * document list, so a surface that starts counting these nodes fails there
  * rather than in someone's dashboard.
  */
-export const DERIVED_ANNOTATIONS_SUFFIX = "--annotations";
+export { DERIVED_ANNOTATIONS_SUFFIX };
 
 export function isDerivedAnnotationsNode(id: string): boolean {
   return id.endsWith(DERIVED_ANNOTATIONS_SUFFIX);
