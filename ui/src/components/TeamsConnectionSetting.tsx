@@ -27,6 +27,64 @@ export function teamsStatusText(t: TeamsConnection): string {
   return "Get review requests as Teams messages and decide them there. You sign in with Microsoft to connect your account. ContextNest keeps no Microsoft password or token.";
 }
 
+/** The card itself, props only (the Slack card's seam), so tests render it directly. */
+export function TeamsConnectionRows({
+  data,
+  busy,
+  onConnect,
+  onToggle,
+  onDisconnect,
+}: {
+  data: TeamsConnection | null;
+  busy: string | boolean | null;
+  onConnect: () => void;
+  onToggle: (on: boolean) => void;
+  onDisconnect: () => void;
+}) {
+  const off = !!busy;
+  if (!data?.available) return null;
+  const connected = data.state === "connected" && !!data.connection;
+  return (
+    <div className="flex items-start justify-between gap-4 border-b border-border py-5" data-testid="teams-connection-setting">
+      <div className="min-w-0 space-y-2">
+        <div className="text-sm font-medium">Teams</div>
+        <p className="text-sm text-muted-foreground" data-testid="teams-connection-status">
+          {teamsStatusText(data)}
+        </p>
+        {connected && (
+          <label className="flex items-center gap-2 text-sm">
+            <Switch
+              checked={data.connection!.approvals_dm}
+              disabled={off}
+              onCheckedChange={onToggle}
+              data-testid="teams-connection-dm-switch"
+              aria-label="Teams notifications"
+            />
+            Teams notifications {data.connection!.approvals_dm ? "on" : "off"}
+          </label>
+        )}
+        {connected && data.install_url && (
+          <p className="text-sm text-muted-foreground" data-testid="teams-connection-install">
+            {data.install_prompt}{" "}
+            <a className="underline" href={data.install_url} target="_blank" rel="noreferrer">
+              Install the Nest app
+            </a>
+          </p>
+        )}
+      </div>
+      {connected ? (
+        <Button variant="outline" size="sm" disabled={off} onClick={onDisconnect} data-testid="teams-connection-disconnect">
+          Disconnect
+        </Button>
+      ) : (
+        <Button variant="outline" size="sm" disabled={off} onClick={onConnect} data-testid="teams-connection-connect">
+          {data.state === "needs_reconnect" ? "Reconnect" : "Connect Teams"}
+        </Button>
+      )}
+    </div>
+  );
+}
+
 export function TeamsConnectionSetting() {
   const [data, setData] = useState<TeamsConnection | null>(null);
   const [busy, setBusy] = useState(false);
@@ -58,47 +116,13 @@ export function TeamsConnectionSetting() {
     }
   };
 
-  if (!data?.available) return null;
-  const connected = data.state === "connected" && !!data.connection;
   return (
-    <div className="flex items-start justify-between gap-4 border-b border-border py-5" data-testid="teams-connection-setting">
-      <div className="min-w-0 space-y-2">
-        <div className="text-sm font-medium">Teams</div>
-        <p className="text-sm text-muted-foreground" data-testid="teams-connection-status">
-          {teamsStatusText(data)}
-        </p>
-        {connected && (
-          <label className="flex items-center gap-2 text-sm">
-            <Switch
-              checked={data.connection!.approvals_dm}
-              disabled={busy}
-              onCheckedChange={(on) =>
-                void act(() => setTeamsApprovalsDm(on), on ? "Teams notifications are on." : "Teams notifications are off. Review requests come by email.")
-              }
-              data-testid="teams-connection-dm-switch"
-              aria-label="Teams notifications"
-            />
-            Teams notifications {data.connection!.approvals_dm ? "on" : "off"}
-          </label>
-        )}
-        {connected && data.install_url && (
-          <p className="text-sm text-muted-foreground" data-testid="teams-connection-install">
-            {data.install_prompt}{" "}
-            <a className="underline" href={data.install_url} target="_blank" rel="noreferrer">
-              Install the Nest app
-            </a>
-          </p>
-        )}
-      </div>
-      {connected ? (
-        <Button variant="outline" size="sm" disabled={busy} onClick={() => void act(() => disconnectTeams(), "Teams is disconnected. You get no more Teams messages.")} data-testid="teams-connection-disconnect">
-          Disconnect
-        </Button>
-      ) : (
-        <Button variant="outline" size="sm" disabled={busy} onClick={() => window.location.assign(teamsConnectStartUrl())} data-testid="teams-connection-connect">
-          {data.state === "needs_reconnect" ? "Reconnect" : "Connect Teams"}
-        </Button>
-      )}
-    </div>
+    <TeamsConnectionRows
+      data={data}
+      busy={busy}
+      onConnect={() => window.location.assign(teamsConnectStartUrl())}
+      onToggle={(on) => void act(() => setTeamsApprovalsDm(on), on ? "Teams notifications are on." : "Teams notifications are off. Review requests come by email.")}
+      onDisconnect={() => void act(() => disconnectTeams(), "Teams is disconnected. You get no more Teams messages.")}
+    />
   );
 }
