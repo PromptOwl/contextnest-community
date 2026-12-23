@@ -26,6 +26,7 @@ import { isOrgAdmin, SERVER_ADMIN_DISCLOSURE } from "../../services/binding-serv
 import { logCaught } from "../../log.js";
 import { getConnector } from "../../registry.js";
 import { createTeamsConnector } from "./connector.js";
+import { teamsConnectRoutes } from "./connect.js";
 import { handleActivity, newClaimCode, resetInstallCaches } from "./activities.js";
 import { buildTeamsManifest, messagingEndpoint } from "./manifest.js";
 
@@ -64,6 +65,9 @@ teamsPublicRoutes.post(
 export const teamsAdminRoutes = new Hono<AuthEnv>();
 
 teamsAdminRoutes.use("*", async (c, next) => (teamsEnabled() ? next() : c.json({ error: "Not found" }, 404)));
+
+// PO-2014: each person's own Teams connection (Account page) and Connect Teams.
+teamsAdminRoutes.route("/", teamsConnectRoutes);
 
 async function assertAdmin(c: C): Promise<Response | null> {
   if (!credentialMayContribute(c)) return c.json({ error: "Connecting Teams needs your own full credential (a session or an unscoped read-write key)." }, 403);
