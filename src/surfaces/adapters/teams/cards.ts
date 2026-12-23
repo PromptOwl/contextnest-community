@@ -25,6 +25,8 @@ import {
   type CardOutcome,
 } from "../../core/card-model.js";
 import { fixedCardText } from "../../core/card-text.js";
+import type { ApprovalMessage, ReviewDmModel } from "../../contract.js";
+import { NOTE_MAX, approvalText, overdueText, parseIso, summaryText, verdictVerb } from "../../core/approval-model.js";
 
 export const ADAPTIVE = "application/vnd.microsoft.card.adaptive";
 export const MAX_REFRESH_USERS = 60;
@@ -244,5 +246,108 @@ function proposalOf(m: string): string | null {
     return typeof p.p === "string" ? p.p : null;
   } catch {
     return null;
+  }
+}
+
+// ─── approvals in a 1:1 chat (PO-2014; Slack's adapters/slack/approval-blocks.ts) ──
+
+/** Review DM verbs (Action.Execute `verb`). */
+export const REVIEW_VERB = { approve: "review_approve", changes: "review_changes", reject: "review_reject" } as const;
+/** The note input on each Request changes / Reject step. */
+export const reviewNoteId = (action: "changes" | "reject") => `note_${action}`;
+
+const SUBMIT_NOTE_MAX = 500;
+const PRIORITY_WORD: Record<string, string> = { low: "Low priority", high: "High priority", urgent: "Urgent" };
+
+/** Adaptive Cards show this in the reader's own time zone. */
+export function teamsCardDate(iso: string | null | undefined): string {
+  const ms = parseIso(iso);
+  if (!Number.isFinite(ms)) return "";
+  const t = new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+  return `{{DATE(${t}, SHORT)}} {{TIME(${t})}}`;
+}
+
+const openUrl = (title: string, url: string | null | undefined): Card[] => {
+  const u = safeUrl(url);
+  return u ? [{ type: "Action.OpenUrl", title, url: u }] : [];
+};
+
+function noteStep(m: ReviewDmModel, action: "changes" | "reject"): Card {
+  const changes = action === "changes";
+  return {
+    type: "Action.ShowCard",
+    title: changes ? "Request changes" : "Reject",
+    card: {
+      type: "AdaptiveCard",
+      body: [
+        tb(changes ? `Send **${defuse(clip(m.title, 200))}** back to its author for changes. They see your note.` : `Reject **${defuse(clip(m.title, 200))}**. The author sees your note.`),
+        { type: "Input.Text", id: reviewNoteId(action), label: changes ? "What should change?" : "Why is it rejected?", isMultiline: true, maxLength: NOTE_MAX },
+      ],
+      actions: [exec(changes ? "Send back" : "Reject", changes ? REVIEW_VERB.changes : REVIEW_VERB.reject, { d: m.dmId, rv: m.version }, changes ? undefined : "destructive")],
+    },
+  };
+}
+
+function outcomeLine(s: Extract<ReviewDmModel["state"], { kind: "closed" }>): string {
+  const by = s.by ? ` by ${defuse(s.by)}` : "";
+  const at = teamsCardDate(s.at);
+  const when = at ? ` · ${at}` : "";
+  switch (s.outcome) {
+    case "approved":
+      return `✅ Approved${by}${when}`;
+    case "changes":
+      return `↩️ Sent back for changes${by}${when}`;
+    case "rejected":
+      return `❌ Rejected${by}${when}`;
+    case "withdrawn":
+      return `Withdrawn${when}. Nothing to review.`;
+    case "disconnected":
+      return "No longer connected. Your Teams account isn't connected to ContextNest any more, so this can't be decided here.";
+  }
+}
+
+/** A review request, or how it ended (A3, B2, B3, C1, D8). Every button names the version it was shown for. */
+export function reviewDmCard(m: ReviewDmModel): Card {
+  const open = m.state.kind === "open";
+  const body: Card[] = [];
+  if (m.state.kind === "open" && m.state.updatedTo) body.push(tb(`**Updated to v${m.version}. Review again.**`));
+  if (m.state.kind === "open" && m.state.overdue) body.push(tb("⏰ **Overdue.** This review is past its time limit."));
+  if (open) body.push(small("Review requested"));
+  body.push(tb(`**${defuse(clip(m.title, 300))}**${m.folder ? ` in ${defuse(m.folder)}` : ""}`, { spacing: "Small" }));
+  body.push(small(`${defuse(m.nest)} · v${m.version}${m.prime ? " · ⭐ Prime" : ""}`));
+  body.push(small([`Submitted by ${defuse(m.submitter)}`, ...(PRIORITY_WORD[m.priority] ? [PRIORITY_WORD[m.priority]] : [])].join(" · ")));
+  if (m.note?.trim()) body.push(tb(`“${defuse(clip(m.note.trim(), SUBMIT_NOTE_MAX))}”`));
+  if (!open) {
+    const s = m.state as Extract<ReviewDmModel["state"], { kind: "closed" }>;
+    body.push(tb(outcomeLine(s), { spacing: "Medium" }));
+    if (s.note?.trim() && (s.outcome === "changes" || s.outcome === "rejected")) body.push(small(`“${defuse(clip(s.note.trim(), 300))}”`));
+    return adaptiveCard(body, openUrl("Open in ContextNest", m.link));
+  }
+  body.push(small("Edit & approve is in ContextNest. Turn these messages off on your Account page."));
+  return adaptiveCard(body, [
+    exec("Approve", REVIEW_VERB.approve, { d: m.dmId, rv: m.version }, "positive"),
+    noteStep(m, "changes"),
+    noteStep(m, "reject"),
+    ...openUrl("Open in ContextNest", m.link),
+  ]);
+}
+
+/** Any approval message as Teams sends it: the notification text and the card. */
+export function approvalCard(msg: ApprovalMessage): { text: string; card: Card } {
+  const text = approvalText(msg);
+  switch (msg.kind) {
+    case "review":
+      return { text, card: reviewDmCard(msg.model) };
+    case "summary":
+      return { text, card: adaptiveCard([tb(summaryText(msg.count))], openUrl("Open My Work", msg.myWorkUrl)) };
+    case "verdict": {
+      const m = msg.model;
+      const icon = m.outcome === "approved" ? "✅" : m.outcome === "changes" ? "↩️" : "❌";
+      const body = [tb(`${icon} **${defuse(clip(m.title, 300))}** (v${m.version}) in ${defuse(m.nest)} was ${verdictVerb(m.outcome)} by ${defuse(m.by)}.`)];
+      if (m.note?.trim() && m.outcome !== "approved") body.push(tb(`“${defuse(clip(m.note.trim(), 1000))}”`));
+      return { text, card: adaptiveCard(body, openUrl("Open in ContextNest", m.link)) };
+    }
+    case "overdue":
+      return { text, card: adaptiveCard([tb(overdueText(msg.hours))]) };
   }
 }

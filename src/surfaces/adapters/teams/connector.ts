@@ -13,6 +13,8 @@
  *    chat with the bot.
  */
 import type {
+  ApprovalMessage,
+  ApprovalMessageRef,
   BindingRef,
   CardRef,
   MembersResult,
@@ -36,7 +38,8 @@ import { cacheProfiles, getProfile } from "../../services/identity-service.js";
 import { logCaught } from "../../log.js";
 import { botCall, graphGet, seg, teamsErrorCode } from "./api.js";
 import { verifyBotToken } from "./verify.js";
-import { adaptiveCard, attachment, defuse, proposalCard, type Audience } from "./cards.js";
+import { adaptiveCard, approvalCard, attachment, defuse, proposalCard, type Audience } from "./cards.js";
+import { teamsEnabled } from "../../flags.js";
 import { bfIdFor, cardOf, channelRef, rememberCard, rememberUser, serviceUrlFor } from "./refs.js";
 
 type Card = Record<string, any>;
@@ -424,6 +427,35 @@ export function createTeamsConnector(): SurfaceConnector {
     async sendDirect(install: SurfaceInstallRef, surfaceUserId: string, text: string, channel?: string | null): Promise<void> {
       const row = await installOf(install.id);
       await postDirect(row, surfaceUserId, await textActivity(install.id, text), channel ?? null);
+    },
+
+    /** FEATURE_SURFACES_TEAMS: off, Teams takes no approval messages (EX-24). */
+    enabled: teamsEnabled,
+
+    /** PO-2014: an approval message in the bot's 1:1 chat with the person; an Overdue reply goes under the request. */
+    async sendApproval(install: SurfaceInstallRef, surfaceUserId: string, message: ApprovalMessage, replyTo?: ApprovalMessageRef | null): Promise<ApprovalMessageRef> {
+      const { text, card } = approvalCard(message);
+      const activity = { type: "message", summary: text, attachments: [attachment(card)] };
+      if (replyTo) {
+        const r = await botCall(install.id, await serviceUrl(install.id), "POST", `v3/conversations/${seg(replyTo.conversation_id)}/activities/${seg(replyTo.message_id)}`, {
+          ...activity,
+          replyToId: replyTo.message_id,
+        });
+        return { conversation_id: replyTo.conversation_id, message_id: String(r.id ?? "") };
+      }
+      const out = await postDirect(await installOf(install.id), surfaceUserId, activity);
+      if (!out) throw new Error("no_teams_user");
+      return { conversation_id: out.conversation, message_id: out.id };
+    },
+
+    async updateApproval(install: SurfaceInstallRef, ref: ApprovalMessageRef, message: ApprovalMessage): Promise<void> {
+      const { text, card } = approvalCard(message);
+      await botCall(install.id, await serviceUrl(install.id), "PUT", `v3/conversations/${seg(ref.conversation_id)}/activities/${seg(ref.message_id)}`, {
+        type: "message",
+        id: ref.message_id,
+        summary: text,
+        attachments: [attachment(card)],
+      });
     },
 
     async permalink(): Promise<string | null> {

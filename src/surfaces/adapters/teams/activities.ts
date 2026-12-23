@@ -20,13 +20,14 @@ import type { InstallRow } from "../../services/install-store.js";
 import { ingest, count } from "../../services/ingest-service.js";
 import { handleSurfaceSignal } from "../../services/guard-runner.js";
 import { activeLink, confirmFirstUse, getProfile, linkExplicit } from "../../services/identity-service.js";
-import { authorizeDialog, commit, editableItems, type CommitResult, type Origin, type Responder } from "../../services/commit-service.js";
+import { authorizeDialog, commit, decideFromDm, editableItems, DM_VERB, type CommitResult, type DmAction, type Origin, type Responder } from "../../services/commit-service.js";
+import { NOTE_MAX } from "../../core/approval-model.js";
 import { buildCardModel, getItems, getProposal, nestName, reviewerCanEdit } from "../../services/card-service.js";
 import { getBindingRow } from "../../services/binding-service.js";
 import { readMeta, signMeta } from "../../services/signed-meta.js";
 import { logCaught } from "../../log.js";
 import { botCall, seg, forgetTokens } from "./api.js";
-import { ADAPTIVE, VERB, confirmCard, editFormCard, proposalCard, rejectFormCard } from "./cards.js";
+import { ADAPTIVE, REVIEW_VERB, VERB, confirmCard, reviewNoteId, editFormCard, proposalCard, rejectFormCard } from "./cards.js";
 import { activityTenant, audienceFor, cardFor, normalizeTeams, resolveCard, splitConversation, teamsText } from "./connector.js";
 import { rememberActivity, rememberChannel, rememberUser, teamChannels } from "./refs.js";
 
@@ -293,6 +294,10 @@ async function handleCardAction(install: InstallRow, a: Record<string, any>): Pr
   };
   try {
     switch (verb) {
+      case REVIEW_VERB.approve:
+      case REVIEW_VERB.changes:
+      case REVIEW_VERB.reject:
+        return reviewClick(click, REVIEW_ACTION[verb], data);
       case VERB.refresh:
         return refreshFor(click, typeof data.p === "string" ? data.p : null);
       case VERB.approve:
@@ -415,6 +420,7 @@ async function confirmed(c: Click, yes: boolean, data: Record<string, any>): Pro
     return messageBody("Nothing changed.");
   }
   const verb = String(v.v ?? "");
+  if (typeof v.d === "string") return confirmedReview(c, yes, v);
   if (typeof v.l !== "string" || typeof v.p !== "string" || !isCardVerb(verb)) return messageBody("Nothing changed.");
   const link = await activeLink(c.install.id, c.user);
   if (!link || link.id !== v.l) return messageBody("This confirmation isn't yours.");
@@ -425,6 +431,73 @@ async function confirmed(c: Click, yes: boolean, data: Record<string, any>): Pro
   if (ans.action === "edit" || ans.action === "reject") return openForm(c, ans.action, v.p, { confirmed: true, itemIds });
   const { out, notes } = await runCommit(c, { proposalId: v.p, verb: ans.action, itemIds, reason: PICKABLE_REASONS.includes(v.r) ? v.r : null, confirmed: true });
   return answer(c.install, v.p, out, notes);
+}
+
+// ─── review requests in a 1:1 chat (PO-2014) ─────────────────────────────────
+
+const REVIEW_ACTION: Record<string, DmAction> = { [REVIEW_VERB.approve]: "approve", [REVIEW_VERB.changes]: "changes", [REVIEW_VERB.reject]: "reject" };
+const REVIEW_DONE: Record<DmAction, string> = { approve: "Approved.", changes: "Sent back for changes.", reject: "Rejected." };
+
+/** B2: the version a review button names, if it is a real one. */
+const shownVersion = (x: unknown): number | undefined => (typeof x === "number" && Number.isInteger(x) && x > 0 ? x : undefined);
+
+/**
+ * Approve, Request changes or Reject on a review card, as the linked person,
+ * through commit-service's decideFromDm (the one path Slack uses too). The
+ * note is on the card (Action.ShowCard); an empty one changes nothing. Every
+ * copy is then updated by the review's own "resolved" event.
+ */
+async function reviewClick(c: Click, action: DmAction, data: Record<string, any>, confirmed = false): Promise<ActivityResult> {
+  if (typeof data.d !== "string") return messageBody("Nothing changed.");
+  const note = action === "approve" ? undefined : String(data[reviewNoteId(action)] ?? "").trim().slice(0, NOTE_MAX);
+  if (action !== "approve" && !note) return messageBody("Write a note for the author. Nothing changed.");
+  const r = collector();
+  try {
+    const out = await decideFromDm({
+      installId: c.install.id,
+      surfaceUserId: c.user,
+      dmId: data.d,
+      action,
+      note,
+      origin: c.origin,
+      responder: r,
+      interactionId: c.interactionId,
+      confirmed,
+      version: shownVersion(data.rv),
+    });
+    const last = r.notes[r.notes.length - 1];
+    if (last) {
+      const v = confirmValue(last.blocks);
+      if (v) return cardBody(confirmCard(await teamsText(c.install.id, last.text.replace(/\*\*(.+?)\*\*/g, "$1")), withNote(v, note)));
+      return messageBody(await teamsText(c.install.id, last.text));
+    }
+    return messageBody(out.status === "done" ? REVIEW_DONE[action] : "Nothing changed.");
+  } catch (err) {
+    logCaught("approvals", err, { dm: data.d, call: "decide_from_dm" });
+    return messageBody("Something went wrong on our side. Nothing changed. Try again, or open it in ContextNest.");
+  }
+}
+
+/** The confirm button carries the note typed on the card, so "Yes, that's me" can finish the decision. */
+function withNote(value: string, note: string | undefined): string {
+  if (!note) return value;
+  try {
+    return JSON.stringify({ ...(JSON.parse(value) as Record<string, unknown>), n: note });
+  } catch {
+    return value;
+  }
+}
+
+/** "Yes, that's me" / "That's not me" on a review card's first-use confirm (B4). */
+async function confirmedReview(c: Click, yes: boolean, v: Record<string, any>): Promise<ActivityResult> {
+  const verb = String(v.v ?? "");
+  const action = (Object.keys(DM_VERB) as DmAction[]).find((k) => DM_VERB[k] === verb);
+  if (!action || typeof v.l !== "string") return messageBody("Nothing changed.");
+  const link = await activeLink(c.install.id, c.user);
+  if (!link || link.id !== v.l) return messageBody("This confirmation isn't yours.");
+  const ans = await confirmFirstUse({ linkId: v.l, action: verb, answer: yes ? "yes" : "not_me" });
+  if (ans.status === "revoked") return messageBody("Thanks. That link was removed and nothing was done. Your admins have been told.");
+  return reviewClick(c, action, { d: v.d, rv: v.rv, ...(action === "approve" ? {} : { [reviewNoteId(action)]: typeof v.n === "string" ? v.n : "" }) }, true);
 }
 
 /** Forget what the adapter cached for an install (new credentials). */
