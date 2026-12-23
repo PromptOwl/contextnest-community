@@ -79,9 +79,11 @@ export function nothingWaitingOnMe(work: {
  * never flips early or late with the server's time zone.
  */
 export function urgentOnMeCount(
-  work: { urgent_reviews_total?: number; assigned?: AssignedItem[] } | undefined,
+  work: { urgent_reviews_total?: number; urgent_tasks_total?: number; assigned?: AssignedItem[] } | undefined,
   today: string = localToday(),
 ): number {
+  // The count read (PO-2078) counts the tasks on the server, for its day.
+  if (work?.urgent_tasks_total != null) return (work.urgent_reviews_total ?? 0) + work.urgent_tasks_total;
   const tasks = (work?.assigned ?? []).filter(
     (a) => !a.done && (a.priority === "urgent" || (!!a.due && dueState(a.due, today) === "overdue")),
   ).length;

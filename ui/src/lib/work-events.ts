@@ -195,30 +195,43 @@ export function startWorkSignals(d: WorkSignalDeps): () => void {
   return () => stops.forEach((stop) => stop());
 }
 
+/** A tab gathers signals this long, then re-reads once (PO-2078). */
+export const COALESCE_MS = 2_000;
+
 /**
- * Run `fn(signal)` at once, then at most once per `ms` per signal: a burst of
- * events (ten messages in a DM) costs one re-read now and one at the end.
+ * Gather every signal for `ms` after the first, then run `fn` once with all
+ * of them (PO-2078 EX-2): a burst of changes (ten edits in two seconds, a
+ * resync on top) costs one re-read per tab, not one now and one at the end.
  */
 export function coalesce(
-  fn: (signal: string) => void,
+  fn: (signals: string[]) => void,
   ms: number,
   timers: { set: (f: () => void, ms: number) => unknown } = { set: (f, t) => setTimeout(f, t) },
 ): (signal: string) => void {
-  const cooling = new Map<string, { again: boolean }>();
-  const fire = (signal: string) => {
-    fn(signal);
-    const state = { again: false };
-    cooling.set(signal, state);
+  let pending: Set<string> | null = null;
+  return (signal) => {
+    if (pending) return void pending.add(signal);
+    pending = new Set([signal]);
     timers.set(() => {
-      cooling.delete(signal);
-      if (state.again) fire(signal);
+      const signals = [...pending!];
+      pending = null;
+      fn(signals);
     }, ms);
   };
-  return (signal) => {
-    const c = cooling.get(signal);
-    if (c) c.again = true;
-    else fire(signal);
-  };
+}
+
+/** The queries some signals re-read, each once (one key family is one re-read). */
+export function filtersForAll(signals: string[]): WorkFilter[] {
+  const seen = new Set<unknown>();
+  const out: WorkFilter[] = [];
+  for (const f of signals.flatMap(filtersFor)) {
+    // The review predicate is one function per call: one of them is enough.
+    const id = "queryKey" in f ? f.queryKey.join("\u0000") : "predicate";
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(f);
+  }
+  return out;
 }
 
 export interface LiveChatListener {

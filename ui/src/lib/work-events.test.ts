@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { FALLBACK_MS, NO_STREAM_MS, coalesce, createLiveChat, filtersFor, isNestReviewKey, startWorkSignals, type LiveChatMessage, type WorkFilter, type WorkSignalDeps } from "./work-events";
+import { COALESCE_MS, FALLBACK_MS, NO_STREAM_MS, coalesce, createLiveChat, filtersFor, filtersForAll, isNestReviewKey, startWorkSignals, type LiveChatMessage, type WorkFilter, type WorkSignalDeps } from "./work-events";
 import { keys, reads } from "./queries";
 
 /** Which of these keys a signal re-reads. */
@@ -53,29 +53,89 @@ describe("PO-1681 what a /me/events signal re-reads", () => {
     expect(isNestReviewKey(keys.settings("x"))).toBe(false);
   });
   it("the push replaces the poll: My Work, Home, the review queue and the Stream badge have no timer", () => {
-    for (const o of [reads.myWork({ limit: 1 }), reads.homeRail(), reads.reviewQueue("x"), reads.nestDecisionCount("x")] as Array<{ refetchInterval?: unknown }>) {
+    for (const o of [reads.myWork({ limit: 1 }), reads.myWorkCount(), reads.homeRail(), reads.reviewQueue("x"), reads.nestDecisionCount("x")] as Array<{ refetchInterval?: unknown }>) {
       expect(o.refetchInterval).toBeUndefined();
     }
   });
 });
 
-describe("coalesce", () => {
-  it("runs at once, then once more at the end of a burst, per signal", () => {
-    const calls: string[] = [];
-    const pending: Array<() => void> = [];
-    const run = coalesce((s) => calls.push(s), 1000, { set: (f) => pending.push(f) });
+describe("PO-2078 EX-2: a burst of changes is one re-read per tab", () => {
+  /** A fake clock: timers run when the test moves time on. */
+  function clock() {
+    let now = 0;
+    const timers: Array<{ at: number; f: () => void }> = [];
+    return {
+      set: (f: () => void, ms: number) => void timers.push({ at: now + ms, f }),
+      advance(ms: number) {
+        now += ms;
+        for (const t of timers.filter((t) => t.at <= now)) {
+          timers.splice(timers.indexOf(t), 1);
+          t.f();
+        }
+      },
+    };
+  }
+
+  it("EX-2 ten nest changes within 2 s cause at most one My Work re-read", () => {
+    const t = clock();
+    const flushes: string[][] = [];
+    const run = coalesce((signals) => flushes.push(signals), COALESCE_MS, t);
+    for (let i = 0; i < 10; i++) {
+      run("work.changed");
+      t.advance(199);
+    }
+    t.advance(COALESCE_MS);
+    expect(flushes).toEqual([["work.changed"]]);
+    // My Work's key family is re-read once, however many signals came.
+    const myWork = flushes.flatMap((s) => filtersForAll(s)).filter((f) => "queryKey" in f && f.queryKey.join() === keys.myWorkAll().join());
+    expect(myWork).toHaveLength(1);
+  });
+
+  it("EX-2 a resync in the same burst rides the same re-read", () => {
+    const t = clock();
+    const flushes: string[][] = [];
+    const run = coalesce((signals) => flushes.push(signals), COALESCE_MS, t);
     run("work.changed");
-    run("work.changed");
-    run("work.changed");
+    run("resync");
     run("chat.changed");
-    expect(calls).toEqual(["work.changed", "chat.changed"]);
-    pending.shift()!(); // work cool-down ends: one trailing re-read
-    expect(calls).toEqual(["work.changed", "chat.changed", "work.changed"]);
-    pending.shift()!(); // chat cool-down ends: nothing more came
-    pending.shift()!(); // the trailing work cool-down ends
-    expect(calls.length).toBe(3);
+    t.advance(COALESCE_MS);
+    expect(flushes).toEqual([["work.changed", "resync", "chat.changed"]]);
+    const keysOf = filtersForAll(flushes[0]).map((f) => ("queryKey" in f ? f.queryKey.join() : "predicate"));
+    expect(new Set(keysOf).size).toBe(keysOf.length);
+  });
+
+  it("EX-2 a change after the re-read gets its own, later one", () => {
+    const t = clock();
+    const flushes: string[][] = [];
+    const run = coalesce((signals) => flushes.push(signals), COALESCE_MS, t);
     run("work.changed");
-    expect(calls.length).toBe(4);
+    t.advance(COALESCE_MS);
+    run("work.changed");
+    expect(flushes).toHaveLength(1);
+    t.advance(COALESCE_MS);
+    expect(flushes).toHaveLength(2);
+  });
+
+  it("EX-2 never two in flight: a re-read aborts the read it replaces (the count passes the query's signal)", async () => {
+    const seen: Array<AbortSignal | null | undefined> = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      seen.push(init?.signal);
+      return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    try {
+      const ctl = new AbortController();
+      const o = reads.myWorkCount();
+      await (o.queryFn as (ctx: { signal: AbortSignal }) => Promise<unknown>)({ signal: ctl.signal });
+      expect(seen[0]).toBe(ctl.signal);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("EX-1 the badge, the ribbon and the preview share the count read, under My Work's key family", () => {
+    const k = reads.myWorkCount().queryKey;
+    expect(keys.myWorkAll().every((part, i) => k[i] === part)).toBe(true);
   });
 });
 

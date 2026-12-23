@@ -5305,7 +5305,7 @@ export async function getMyWork(opts?: {
   mentionsOffset?: number;
   /** Also list finished tasks in `assigned` (the Done / All task filter). */
   doneTasks?: boolean;
-}) {
+}, signal?: AbortSignal) {
   const q = new URLSearchParams();
   if (opts?.doneTasks) q.set("assigned_done", "1");
   if (opts?.limit != null) q.set("limit", String(opts.limit));
@@ -5332,7 +5332,20 @@ export async function getMyWork(opts?: {
     pagination?: WorkPagination;
     /** The mentions' own paging; `total` is every open mention. */
     mentions_pagination?: WorkPagination;
-  }>(`/me/work${qs ? `?${qs}` : ""}`);
+  }>(`/me/work${qs ? `?${qs}` : ""}`, { signal });
+}
+
+/** The My Work badge (PO-2078): the totals `/me/work` sends, without its
+ *  lists. `today` is the caller's calendar day, for overdue tasks. */
+export async function getMyWorkCount(today: string, signal?: AbortSignal) {
+  return request<{
+    waiting_on_me_total: number;
+    assigned_open_total: number;
+    notifications_unread_total: number;
+    urgent_reviews_total: number;
+    /** Open tasks assigned to the caller that are urgent or overdue today. */
+    urgent_tasks_total: number;
+  }>(`/me/work/count?today=${encodeURIComponent(today)}`, { signal });
 }
 
 /** What browser alerts watch (PO-1542): my open mentions and unread inbox

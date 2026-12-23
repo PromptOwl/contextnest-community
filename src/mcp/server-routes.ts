@@ -1226,6 +1226,7 @@ Write endpoints (need write permission):
 ## Your inbox (server-level)
 
 - \`GET ${B}/me/work\` — reviews waiting on you, handoffs, and open threads that @mention you, across every nest (MCP: \`context_my_work\`)
+- \`GET ${B}/me/work/count\` — just My Work's totals, without the lists (what the badge reads)
 - \`GET ${B}/me/drafts\` — your documents never submitted for review
 - \`GET ${B}/me/notifications\` — watcher and review notifications
 

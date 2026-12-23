@@ -27,11 +27,13 @@ export function MyWorkPreview({
 }) {
   const [open, setOpen] = useState(false);
   // Same read as the rail's My Work badge (meta.badge), so one cached fetch.
-  const { data } = useQuery(reads.myWork({ limit: 1 }));
-  const count = waitingOnMeCount(data);
+  const { data: counts } = useQuery(reads.myWorkCount());
+  // The rows only while the preview is open (PO-2078): no page pays for them.
+  const { data } = useQuery({ ...reads.myWork({ limit: PREVIEW }), enabled: open });
+  const count = waitingOnMeCount(counts);
   const notes = data?.notifications ?? [];
   const assigned = data?.assigned ?? [];
-  const queued = data?.waiting_on_me_total ?? data?.pagination?.total ?? 0;
+  const queued = counts?.waiting_on_me_total ?? 0;
   const go = (fn: () => void) => {
     setOpen(false);
     fn();
