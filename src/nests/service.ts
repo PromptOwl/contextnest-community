@@ -20,8 +20,7 @@ import { forgetAccessLogSetting, readAccessLogSetting } from "../governance/acce
 import { rm } from "fs/promises";
 import type { Nest } from "../shared/types.js";
 import { jsonTextValues, suffixOf } from "../db/sql.js";
-import { ARCHIVED_LIKE } from "../nodes/node-index.js";
-import { DERIVED_ANNOTATIONS_SUFFIX } from "../nodes/service.js";
+import { ARCHIVED_LIKE, DERIVED_ANNOTATIONS_SUFFIX } from "../nodes/node-index.js";
 import { bareTag, defaultTaskRules, doneTagSet, newNestTaskRules, parseTaskRules, serializeTaskRules, tagNamespace, withStageFlowFrom, type TaskRules } from "../nodes/task-rules.js";
 
 /**

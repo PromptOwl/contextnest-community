@@ -96,6 +96,10 @@ function safeParse(json: string): ContextNode["frontmatter"] {
  *  removes the key on restore. One pattern, so every count and check agrees. */
 export const ARCHIVED_LIKE = `%"archived":{%`;
 
+/** Id suffix of a derived annotations node (see isDerivedAnnotationsNode). Here,
+ *  not in nodes/service, so nests/service can use it without an import cycle. */
+export const DERIVED_ANNOTATIONS_SUFFIX = "--annotations";
+
 /**
  * Mirror one written document, or drop its row when `node` is null (deleted).
  *
