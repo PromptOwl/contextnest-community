@@ -185,3 +185,30 @@ describe("construct keys on agent and skill nodes", () => {
     expect(await raw("nodes/retype-me")).not.toMatch(/construct:/);
   });
 });
+
+describe("construct keys survive a hosted → pull → push round trip", () => {
+  it("EX-10: the raw frontmatter a pull reads carries metadata.construct, and pushing it back to another nest keeps it", async () => {
+    const block = { name: "planner", tools: ["read_files"], writes: ["goals"], drive: "organization", runs: "cloud" };
+    const made = await create({ title: "Planner", type: "agent", folder: "agents", construct: block });
+    expect(made.status, JSON.stringify(made.data)).toBe(201);
+    // What a pull reads: the stored frontmatter, verbatim.
+    const text = await raw("nodes/agents/planner");
+    const front = text.match(/^---\n([\s\S]*?)\n---/);
+    expect(front, text).toBeTruthy();
+    const fm = (await import("js-yaml")).load(front![1]) as Record<string, any>;
+    expect(fm.metadata?.construct).toEqual(block);
+    // Push the pulled document to a second nest, the way ctx push sends it.
+    const other = await jsonRequest(app, "POST", "/nests", { name: "Round Trip" }, owner.apiKey);
+    const otherId = other.data.nest.id;
+    const pub = await jsonRequest(
+      app,
+      "POST",
+      `/nests/${otherId}/publish`,
+      { documents: [{ title: fm.title, content: "Plan.", type: fm.type, folder: "agents", construct: fm.metadata.construct }] },
+      owner.apiKey,
+    );
+    expect(pub.status, JSON.stringify(pub.data)).toBe(201);
+    const back = await jsonRequest(app, "GET", `/nests/${otherId}/nodes/nodes/agents/planner`, undefined, owner.apiKey);
+    expect(back.data.node.construct).toEqual(block);
+  });
+});
