@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { COALESCE_MS, FALLBACK_MS, NO_STREAM_MS, coalesce, createLiveChat, filtersFor, filtersForAll, isNestReviewKey, startWorkSignals, type LiveChatMessage, type WorkFilter, type WorkSignalDeps } from "./work-events";
 import { keys, reads } from "./queries";
 
@@ -129,6 +129,29 @@ describe("PO-2078 EX-2: a burst of changes is one re-read per tab", () => {
       await (o.queryFn as (ctx: { signal: AbortSignal }) => Promise<unknown>)({ signal: ctl.signal });
       expect(seen[0]).toBe(ctl.signal);
     } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("EX-1 the count reads the day at each fetch, so a tab open past midnight counts the new day's overdue tasks", async () => {
+    const urls: string[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (url: unknown) => {
+      urls.push(String(url));
+      return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    vi.useFakeTimers();
+    try {
+      const o = reads.myWorkCount();
+      const run = () => (o.queryFn as (ctx: { signal: AbortSignal }) => Promise<unknown>)({ signal: new AbortController().signal });
+      vi.setSystemTime(new Date(2026, 11, 23, 23, 59));
+      await run();
+      vi.setSystemTime(new Date(2026, 11, 24, 0, 1));
+      await run();
+      expect(urls[0]).toContain("today=2026-12-23");
+      expect(urls[1]).toContain("today=2026-12-24");
+    } finally {
+      vi.useRealTimers();
       globalThis.fetch = realFetch;
     }
   });

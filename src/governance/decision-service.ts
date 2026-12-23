@@ -31,6 +31,7 @@
  * The REST route (GET /nests/:id/stream) and the MCP tool
  * (`context_nest_stream`) both answer from here.
  */
+import { pendingNestIds } from "./pending-nests.js";
 import { getDb } from "../db/client.js";
 import { config } from "../config.js";
 import { ANON_USER_ID } from "../shared/constants.js";
@@ -672,16 +673,9 @@ export async function waitingOnAcross(opts: {
 }): Promise<WaitingAcross> {
   const nestIds = [...opts.nestName.keys()];
   if (nestIds.length === 0 || !opts.userEmail) return { items: [], total: 0, byNest: {} };
-  const marks = nestIds.map(() => "?").join(",");
-  const db = getDb();
   const busy = new Set<string>();
-  for (const sql of [
-    `SELECT DISTINCT nest_id FROM review_requests WHERE status = 'pending' AND nest_id IN (${marks})`,
-    `SELECT DISTINCT nest_id FROM node_suggestions WHERE nest_id IN (${marks})`,
-    `SELECT DISTINCT nest_id FROM deletion_requests WHERE status = 'pending' AND nest_id IN (${marks})`,
-    `SELECT DISTINCT nest_id FROM access_requests WHERE status = 'pending' AND nest_id IN (${marks})`,
-  ]) {
-    for (const r of (await db.all(sql, nestIds)) as Array<{ nest_id: string }>) busy.add(r.nest_id);
+  for (const table of ["review_requests", "node_suggestions", "deletion_requests", "access_requests"] as const) {
+    for (const id of await pendingNestIds(table, nestIds)) busy.add(id);
   }
   const out: WaitingAcrossItem[] = [];
   const byNest: Record<string, number> = {};

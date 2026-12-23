@@ -215,7 +215,7 @@ export const keys = {
   myWork: (limit?: number, offset?: number, mentionsOffset?: number, doneTasks?: boolean) =>
     [...keys.myWorkAll(), limit ?? null, offset ?? null, mentionsOffset ?? null, doneTasks ?? null] as const,
   /** The badge's totals (PO-2078); under myWorkAll, so every My Work signal re-reads it. */
-  myWorkCount: (today: string) => [...keys.myWorkAll(), "count", today] as const,
+  myWorkCount: () => [...keys.myWorkAll(), "count"] as const,
   /** Every My Drafts read (Drafts and Sent back); re-read on a work event. */
   myDraftsAll: () => [...keys.me, "drafts"] as const,
   myDrafts: (limit?: number, offset?: number, q?: string, sort?: string) =>
@@ -1387,10 +1387,12 @@ export const reads = {
     }),
   /** What the header ribbon, the rail badge and the preview count: one read
    *  of the totals, never the lists (PO-2078). */
-  myWorkCount: (today: string = localToday()) =>
+  myWorkCount: () =>
     queryOptions({
-      queryKey: keys.myWorkCount(today),
-      queryFn: ({ signal }) => api.getMyWorkCount(today, signal),
+      queryKey: keys.myWorkCount(),
+      // The day is read at each fetch, so the 90 s re-read (lib/work-events.ts)
+      // moves a tab left open past midnight onto the new day's overdue count.
+      queryFn: ({ signal }) => api.getMyWorkCount(localToday(), signal),
       staleTime: STALE.governance,
       refetchOnWindowFocus: "always",
     }),

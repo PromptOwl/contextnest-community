@@ -1174,7 +1174,8 @@ export async function withdrawReviewAsSystem(params: {
 
 // ─── Queue ──────────────────────────────────────────────────────────────
 
-export async function getReviewQueue(params: {
+/** The filters of a review queue read. */
+interface ReviewQueueFilter {
   nestId?: string;
   nestIds?: string[];
   status?: ReviewRequestStatus | ReviewRequestStatus[];
@@ -1189,10 +1190,11 @@ export async function getReviewQueue(params: {
   priority?: ReviewRequestPriority;
   /** Only this document's requests (the review pane reading the one it shows). */
   nodeId?: string;
-  limit?: number;
-  offset?: number;
-}): Promise<{ requests: ReviewRequest[]; total: number }> {
-  const db = getDb();
+}
+
+/** Which review requests a queue read means: the filters, as SQL (one
+ *  definition for the queue and its count). Null: an empty nest set, no rows. */
+function reviewQueueWhere(params: ReviewQueueFilter): { where: string; args: any[] } | null {
   let whereClauses: string[] = [];
   const args: any[] = [];
 
@@ -1206,7 +1208,7 @@ export async function getReviewQueue(params: {
   // rather than emit `IN ()`, which is invalid SQL and would otherwise scan
   // every nest before the caller filters them out anyway.
   if (params.nestIds) {
-    if (params.nestIds.length === 0) return { requests: [], total: 0 };
+    if (params.nestIds.length === 0) return null;
     whereClauses.push(
       `nest_id IN (${params.nestIds.map(() => "?").join(",")})`,
     );
@@ -1241,16 +1243,29 @@ export async function getReviewQueue(params: {
   const where =
     whereClauses.length > 0 ? `WHERE ${whereClauses.join(" AND ")}` : "";
 
-  // Number(): Postgres returns COUNT(*) as a string (bigint); coerce so
-  // callers (e.g. /me/work's pagination.total) get a real number, not "3".
-  const total = Number(
-    (
-      (await db.get(
-        `SELECT COUNT(*) as c FROM review_requests ${where}`,
-        args,
-      )) as { c: number }
-    ).c,
+  return { where, args };
+}
+
+/** How many review requests a queue read would find, without reading them
+ *  (My Work's totals, PO-2078). */
+export async function countReviewQueue(params: ReviewQueueFilter): Promise<number> {
+  const q = reviewQueueWhere(params);
+  if (!q) return 0;
+  // Number(): Postgres returns COUNT(*) as a string (bigint).
+  return Number(
+    ((await getDb().get(`SELECT COUNT(*) as c FROM review_requests ${q.where}`, q.args)) as { c: number }).c,
   );
+}
+
+export async function getReviewQueue(params: ReviewQueueFilter & {
+  limit?: number;
+  offset?: number;
+}): Promise<{ requests: ReviewRequest[]; total: number }> {
+  const db = getDb();
+  const q = reviewQueueWhere(params);
+  if (!q) return { requests: [], total: 0 };
+  const { where, args } = q;
+  const total = await countReviewQueue(params);
 
   const limit = params.limit || 50;
   const offset = params.offset || 0;

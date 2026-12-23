@@ -207,8 +207,12 @@ describe("EX-1: the badge reads the count path (60 visible nests)", () => {
       (q, i) => spy.params[i].length <= 3 && spy.params[i].some((v) => nests.includes(v as string) && !busy.has(v as string)),
     );
     expect(idleLookups).toEqual([]);
-    // So the cost follows the busy nests, not the 60 visible ones.
-    expect(count).toBeLessThan(NESTS * 2);
+    // So the cost follows the busy nests, not the 60 visible ones: a fixed
+    // part (sign-in 3, the caller 2, visible nests 3, pending and requests 4,
+    // one query per total and section 18) and three role reads per nest with
+    // a pending review (access, shared teams, steward rows).
+    const busyNests = BUSY + 1;
+    expect(count).toBeLessThanOrEqual(30 + 3 * busyNests);
   });
 
   it("EX-1 the per-nest checks run a few at a time, not one by one or all at once", async () => {
@@ -245,6 +249,29 @@ describe("EX-3: a closed tab stops its /me/work", () => {
     // nothing after them (mentions, tasks, notices) runs.
     expect(spy.db - ABORT_AT).toBeLessThanOrEqual(4 * 6);
     expect(spy.db).toBeLessThan(whole);
-    expect(spy.sql.some((q) => q.includes("FROM node_index WHERE assignee"))).toBe(false);
+    expect(spy.sql.some((q) => /node_index\s+WHERE assignee/.test(q))).toBe(false);
+  });
+
+  it("EX-3 the task and mention checks stop too: an aborted read starts no access check", async () => {
+    const { listAssignedTo } = await import("../src/nodes/assigned-service.js");
+    const { listOpenMentions } = await import("../src/mentions/mention-index.js");
+    const names = new Map(nests.map((id) => [id, id] as [string, string]));
+    const gone = new AbortController();
+    gone.abort();
+    reset();
+    await expect(listAssignedTo(owner.email, owner.userId, names, { signal: gone.signal })).rejects.toThrow();
+    // The task list is read; no task's access is checked.
+    expect(spy.sql.some((q) => /node_index\s+WHERE assignee/.test(q))).toBe(true);
+    expect(spy.sql.some((q) => q.includes("AS owner_id"))).toBe(false);
+    // A mention to check, so the per-node check has work to refuse.
+    const doc = (await jsonRequest(app, "POST", `/nests/${nests[0]}/nodes`, { title: "Talk", content: "# t\n" }, owner.apiKey)).data.node.id;
+    const t = await jsonRequest(app, "POST", `/nests/${nests[0]}/nodes/${doc}/annotations`, { body: `@${owner.email.split("@")[0]} look` }, member.apiKey);
+    expect(t.status, JSON.stringify(t.data)).toBe(201);
+    expect((await listOpenMentions({ userId: owner.userId, email: owner.email, nestNames: names })).total).toBeGreaterThan(0);
+    reset();
+    await expect(
+      listOpenMentions({ userId: owner.userId, email: owner.email, nestNames: names, signal: gone.signal }),
+    ).rejects.toThrow();
+    expect(spy.sql.some((q) => q.includes("AS owner_id"))).toBe(false);
   });
 });

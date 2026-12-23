@@ -26,7 +26,7 @@
  */
 import { displayNames } from "../channels/message-meta.js";
 import { listVisibleNests } from "../nests/service.js";
-import { getReviewQueue, listDeletionRequests } from "../governance/review-service.js";
+import { countReviewQueue, getReviewQueue, listDeletionRequests } from "../governance/review-service.js";
 import { readableAccessRequests, resolveCallerEmail } from "../governance/access-guard.js";
 import { resolveUserRoles } from "../governance/stewardship-service.js";
 import { scopedReviewQueue } from "../governance/scoped-review-queue.js";
@@ -44,6 +44,7 @@ import { getDb } from "../db/client.js";
 import { ValidationError } from "../shared/errors.js";
 import { chatUnreadSummary } from "../chat/unread.js";
 import { mapLimit } from "../shared/map-limit.js";
+import { pendingNestIds } from "../governance/pending-nests.js";
 
 /** The sections of My Work, in the order an agent reads them. `saved` (the
  *  caller's saved channel messages, PO-1196) exists only while
@@ -274,17 +275,10 @@ async function collectMyWork(params: MyWorkParams) {
   // with no pending review or access request adds nothing to any list or
   // total whoever decides there, and most visible nests have none. One query
   // each instead of several role lookups per visible nest.
-  const pendingIn = async (table: "review_requests" | "access_requests") => {
-    if (!wantQueue || nestName.size === 0) return [] as string[];
-    step();
-    const ids = [...nestName.keys()];
-    const rows = (await getDb().all(
-      `SELECT DISTINCT nest_id FROM ${table} WHERE status = 'pending' AND nest_id IN (${ids.map(() => "?").join(",")})`,
-      ids,
-    )) as Array<{ nest_id: string }>;
-    return rows.map((r) => r.nest_id);
-  };
-  const [reviewNestIds, accessNestIds] = await Promise.all([pendingIn("review_requests"), pendingIn("access_requests")]);
+  step();
+  const [reviewNestIds, accessNestIds] = wantQueue
+    ? await Promise.all([pendingNestIds("review_requests", [...nestName.keys()]), pendingNestIds("access_requests", [...nestName.keys()])])
+    : [[], []];
   // Decider nests first, so only rows this caller can act on (or filed) load.
   const deciderNestIds = (
     await perNest(accessNestIds, async (id) =>
@@ -438,25 +432,14 @@ async function collectMyWork(params: MyWorkParams) {
     (id) => !nestApprove.get(id),
   );
   step();
-  const [
-    { total: approvableReviewTotal },
-    { total: myReviewsElsewhereTotal },
-    { total: myReviewsTotal },
-  ] = !wantQueue ? [{ total: 0 }, { total: 0 }, { total: 0 }] : await Promise.all([
-    getReviewQueue({ status: "pending", nestIds: approvableNestIds, limit: 1 }),
-    getReviewQueue({
-      status: "pending",
-      nestIds: restNestIds,
-      requestedByEmail: me,
-      limit: 1,
-    }),
-    getReviewQueue({
-      status: "pending",
-      nestIds: [...nestName.keys()],
-      requestedByEmail: me,
-      limit: 1,
-    }),
-  ]);
+  // Counts only: no rows read for them (PO-2078).
+  const [approvableReviewTotal, myReviewsElsewhereTotal, myReviewsTotal] = !wantQueue
+    ? [0, 0, 0]
+    : await Promise.all([
+        countReviewQueue({ status: "pending", nestIds: approvableNestIds }),
+        countReviewQueue({ status: "pending", nestIds: restNestIds, requestedByEmail: me }),
+        countReviewQueue({ status: "pending", nestIds: [...nestName.keys()], requestedByEmail: me }),
+      ]);
   const reviewTotal = approvableReviewTotal + myReviewsElsewhereTotal + scoped.length;
   // Deletion flags and access requests ride the same two buckets (above)
   // but aren't paginated (both lists fetch every pending one), so folding in
@@ -470,7 +453,13 @@ async function collectMyWork(params: MyWorkParams) {
   step();
   const assigned = !want("assigned")
     ? []
-    : await listAssignedTo(me, userId, nestName, { includeDone: !!params.includeDoneTasks }).catch((err) => {
+    : await listAssignedTo(me, userId, nestName, {
+        includeDone: !!params.includeDoneTasks,
+        signal: params.signal,
+        // The count shows no "blocked" label (PO-2078).
+        blockers: !countOnly,
+      }).catch((err) => {
+        if (params.signal?.aborted) throw err;
         console.error("[me/work] assigned list failed", err);
         return [];
       });
@@ -494,7 +483,9 @@ async function collectMyWork(params: MyWorkParams) {
         offset: mentionsOffset,
         // The count labels no row (PO-2078); total and nodeKeys are whole.
         limit: countOnly ? 0 : mentionsLimit,
+        signal: params.signal,
       }).catch((err) => {
+        if (params.signal?.aborted) throw err;
         console.error("[me/work] mentions list failed", err);
         return none;
       });
@@ -533,11 +524,11 @@ async function collectMyWork(params: MyWorkParams) {
   // client counts those in the viewer's own calendar day. Your own urgent
   // submissions wait on others, so they are taken off.
   step();
-  const [{ total: urgentApprovable }, { total: urgentMine }] = !wantQueue
-    ? [{ total: 0 }, { total: 0 }]
+  const [urgentApprovable, urgentMine] = !wantQueue
+    ? [0, 0]
     : await Promise.all([
-        getReviewQueue({ status: "pending", nestIds: approvableNestIds, priority: "urgent", limit: 1 }),
-        getReviewQueue({ status: "pending", nestIds: approvableNestIds, priority: "urgent", requestedByEmail: me, limit: 1 }),
+        countReviewQueue({ status: "pending", nestIds: approvableNestIds, priority: "urgent" }),
+        countReviewQueue({ status: "pending", nestIds: approvableNestIds, priority: "urgent", requestedByEmail: me }),
       ]);
   const urgentReviewsTotal = urgentApprovable - urgentMine + scoped.filter((r) => r.priority === "urgent").length;
   const cap = <T>(rows: T[]): T[] => (params.sectionLimit ? rows.slice(0, params.sectionLimit) : rows);
@@ -562,7 +553,8 @@ async function collectMyWork(params: MyWorkParams) {
     // client names it; without one only urgent tasks count.
     const today = params.today && /^\d{4}-\d{2}-\d{2}$/.test(params.today) ? params.today : null;
     const urgentTasks = assigned.filter((a) => !a.done && (a.priority === "urgent" || (!!today && !!a.due && a.due < today)));
-    return { ...totals, urgent_reviews_total: urgentReviewsTotal, urgent_tasks_total: urgentTasks.length };
+    const count: MyWorkCount = { ...totals, urgent_reviews_total: urgentReviewsTotal, urgent_tasks_total: urgentTasks.length };
+    return { kind: "count" as const, count };
   }
   step();
   // Team chat C2 (PO-1197): the app-wide unread summary, while chat is on.
@@ -615,7 +607,7 @@ async function collectMyWork(params: MyWorkParams) {
     // Absent while channels are off: the section does not exist then.
     ...(saved ? { saved: saved.saved, saved_pagination: saved.pagination } : {}),
   };
-  if (!sections) return full as Partial<typeof full>;
+  if (!sections) return { kind: "work" as const, work: full as Partial<typeof full> };
   // Only what was asked for. The totals span sections, so they ride only on
   // the full response; each asked section keeps its own paging.
   const out: Partial<typeof full> = {};
@@ -624,12 +616,14 @@ async function collectMyWork(params: MyWorkParams) {
   if (want("mentions")) out.mentions_pagination = full.mentions_pagination;
   if (saved) out.saved_pagination = saved.pagination;
   if (decisions) Object.assign(out, { decisions_total: decisions.total, decisions_by_nest: decisions.byNest });
-  return out;
+  return { kind: "work" as const, work: out };
 }
 
 /** The inbox: every section asked for, with the totals (AC-MW-05). */
 export async function buildMyWork(params: Omit<MyWorkParams, "countOnly" | "today">) {
-  return (await collectMyWork(params)) as Exclude<Awaited<ReturnType<typeof collectMyWork>>, MyWorkCount>;
+  const got = await collectMyWork({ ...params, countOnly: false });
+  if (got.kind !== "work") throw new Error("buildMyWork: a count came back");
+  return got.work;
 }
 
 export type MyWork = Awaited<ReturnType<typeof buildMyWork>>;
@@ -659,5 +653,7 @@ export async function countMyWork(params: {
   today?: string | null;
   signal?: AbortSignal;
 }): Promise<MyWorkCount> {
-  return (await collectMyWork({ ...params, ...parseMyWorkPaging({ limit: 1 }), countOnly: true })) as MyWorkCount;
+  const got = await collectMyWork({ ...params, ...parseMyWorkPaging({ limit: 1 }), countOnly: true });
+  if (got.kind !== "count") throw new Error("countMyWork: lists came back");
+  return got.count;
 }
