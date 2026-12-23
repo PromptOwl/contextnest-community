@@ -3234,6 +3234,16 @@ export function runMigrations(db: Database.Database): void {
     `);
     recordMigration("128_node_versions_read_index");
   }
+
+  // 129: node_index.assignee (PO-2058). My Work looks tasks up by this column
+  //   instead of LIKE over every frontmatter. Existing rows are filled by the
+  //   start-up backfill 009_backfill_node_index_assignee (JS lowercasing).
+  if (!hasMigration("129_node_index_assignee")) {
+    const cols = (db.prepare("PRAGMA table_info(node_index)").all() as Array<{ name: string }>).map((c) => c.name);
+    if (!cols.includes("assignee")) db.exec("ALTER TABLE node_index ADD COLUMN assignee TEXT");
+    db.exec("CREATE INDEX IF NOT EXISTS idx_node_index_assignee ON node_index(assignee, nest_id)");
+    recordMigration("129_node_index_assignee");
+  }
 }
 
 /**
