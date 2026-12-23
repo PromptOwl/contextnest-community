@@ -10,8 +10,11 @@
 import { getDb } from "../../db/client.js";
 import { encryptSecret, tryDecryptSecret } from "../../shared/secret-box.js";
 
-export type SecretName = "client_id" | "client_secret" | "signing_secret" | "bot_token";
+export type SecretName = "client_id" | "client_secret" | "signing_secret" | "bot_token" | TeamsSecretName;
 export const SECRET_NAMES: readonly SecretName[] = ["client_id", "client_secret", "signing_secret", "bot_token"];
+/** A Teams install (PO-1050): the single-tenant bot's app id and password, and its tenant. */
+export type TeamsSecretName = "app_id" | "app_password" | "tenant_id";
+export const TEAMS_SECRET_NAMES: readonly TeamsSecretName[] = ["app_id", "app_password", "tenant_id"];
 
 export async function setSecret(installId: string, name: SecretName, value: string, by: string | null): Promise<void> {
   const enc = await encryptSecret(value);
@@ -33,10 +36,10 @@ export async function getSecret(installId: string, name: SecretName): Promise<st
 }
 
 /** Which secrets are set — booleans only, for views. */
-export async function secretPresence(installId: string): Promise<Record<SecretName, boolean>> {
+export async function secretPresence<N extends SecretName = SecretName>(installId: string, names: readonly N[] = SECRET_NAMES as readonly N[]): Promise<Record<N, boolean>> {
   const rows = (await getDb().all("SELECT name FROM surface_secrets WHERE install_id = ?", [installId])) as Array<{ name: string }>;
   const have = new Set(rows.map((r) => r.name));
-  return Object.fromEntries(SECRET_NAMES.map((n) => [n, have.has(n)])) as Record<SecretName, boolean>;
+  return Object.fromEntries(names.map((n) => [n, have.has(n)])) as Record<N, boolean>;
 }
 
 export async function deleteSecrets(installId: string): Promise<number> {

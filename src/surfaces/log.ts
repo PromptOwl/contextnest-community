@@ -4,13 +4,15 @@
  * the code is Slack's error code or the error's class, never its message.
  */
 import { slackErrorCode, SlackApiError } from "./adapters/slack/api.js";
+import { teamsErrorCode, TeamsApiError } from "./adapters/teams/api.js";
 
 export type Step =
   | "oauth" | "events" | "interactions" | "commands" | "guard" | "ingest" | "judge" | "card" | "commit"
-  | "purge" | "notice" | "seed" | "identity" | "home" | "dm" | "lifecycle" | "alert" | "budget" | "routing" | "settings" | "channels" | "connect" | "approvals";
+  | "purge" | "notice" | "seed" | "identity" | "home" | "dm" | "lifecycle" | "alert" | "budget" | "routing" | "settings" | "channels" | "connect" | "approvals" | "teams";
 
 /** Slack's code or the class, plus a Node/DB system code such as `SQLITE_BUSY` when there is one. */
 export function errorCode(err: unknown): string {
+  if (err instanceof TeamsApiError) return teamsErrorCode(err);
   const code = slackErrorCode(err);
   const sys = err instanceof SlackApiError ? null : (err as { code?: unknown } | null)?.code;
   return typeof sys === "string" && /^[A-Z][A-Z0-9_]{1,39}$/.test(sys) ? `${code}:${sys}` : code;

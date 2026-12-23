@@ -116,14 +116,18 @@ export async function nestName(nestId: string): Promise<string> {
   return r?.name ?? "the nest";
 }
 
-/** A Community user's Slack mention in this install ("<@U…>"), or null. */
+/** A surface user id a "<@…>" mention may carry: a Slack id (U…) or a Teams aadObjectId (a GUID).
+ *  Adapters render the mention (Slack natively, Teams as the person's name). */
+export const MENTIONABLE_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** A Community user's mention in this install ("<@U…>"), or null. */
 export async function mentionFor(installId: string, communityUserId: string | null): Promise<string | null> {
   if (!communityUserId) return null;
   const r = (await getDb().get(
     "SELECT surface_user_id FROM surface_identity_links WHERE install_id = ? AND community_user_id = ? AND status = 'active'",
     [installId, communityUserId],
   )) as { surface_user_id: string } | undefined;
-  return r && /^[A-Z0-9_]+$/.test(r.surface_user_id) ? `<@${r.surface_user_id}>` : null;
+  return r && MENTIONABLE_ID.test(r.surface_user_id) ? `<@${r.surface_user_id}>` : null;
 }
 
 export async function buildCardModel(p: ProposalRow, binding: BindingRow, items: ItemRow[], outcome: CardOutcome | null = null): Promise<CardModel> {
