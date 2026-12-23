@@ -3222,6 +3222,17 @@ export function runMigrations(db: Database.Database): void {
     recordMigration("123_surface_approval_dms");
   }
 
+  // 126: the first run's "Pick what this nest is for" (PO-1977): which recipe
+  //   the person picked for the nest Create my nest made. Set by one
+  //   conditional UPDATE before the apply, so two picks from two server
+  //   processes cannot both pass and stack two recipes; cleared again when
+  //   the apply fails, so the person can retry.
+  if (!hasMigration("126_onboarding_recipe_pick")) {
+    const have = new Set((db.prepare("PRAGMA table_info(user_onboarding)").all() as Array<{ name: string }>).map((c) => c.name));
+    if (!have.has("recipe_pick")) db.exec("ALTER TABLE user_onboarding ADD COLUMN recipe_pick TEXT");
+    recordMigration("126_onboarding_recipe_pick");
+  }
+
   // 128: covering index for the document list reads (PO-2058). The status,
   //   last-editor and authorship queries group node_versions per node and read
   //   version, author and status: served from the index, not the table.

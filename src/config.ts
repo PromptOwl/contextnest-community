@@ -847,6 +847,19 @@ export const config = {
     return process.env.ONBOARDING_ENABLED !== "false";
   },
   /**
+   * Which extra source buttons the first-run "Add more sources" step shows,
+   * as a comma list: `github`, `gdrive`. Default none: Upload files and Skip
+   * only. Turn `github` on once the ContextNest Distill GitHub app is in the
+   * GitHub marketplace, and `gdrive` once Google has approved the Drive app
+   * (Google Drive also needs GOOGLE_DRIVE_CLIENT_ID and _SECRET set).
+   */
+  get ONBOARDING_SOURCE_BUTTONS(): string[] {
+    return (process.env.ONBOARDING_SOURCE_BUTTONS || "")
+      .split(",")
+      .map((v) => v.trim().toLowerCase())
+      .filter(Boolean);
+  },
+  /**
    * Server-side "Distill a site or repo" (PO-1185): the server fetches a public
    * https URL and writes nodes into the caller's nest with the default ontology
    * prompt. Default ON: it runs only with an own model key (distillCredential,
