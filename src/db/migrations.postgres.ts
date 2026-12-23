@@ -160,6 +160,8 @@ export const HISTORICAL_MIGRATIONS = [
   "121_account_notices",
   "123_surface_approval_dms",
   "126_onboarding_recipe_pick",
+  "128_node_versions_read_index",
+  "129_node_index_assignee",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -203,6 +205,14 @@ const ONLINE_INDEXES: OnlineIndex[] = [
     replaces: "idx_notifications_user",
   },
   { name: "idx_notifications_subject", on: "notifications(subject_id)" },
+  // Migration 128 parity (PO-2058): covering index for the document list reads.
+  {
+    name: "idx_versions_read",
+    on: "node_versions(nest_id, node_id, version, author, status)",
+    replaces: "idx_versions_node",
+  },
+  // Migration 129 parity (PO-2058): My Work's assigned-task lookup.
+  { name: "idx_node_index_assignee", on: "node_index(assignee, nest_id)" },
 ];
 
 type IndexState = "absent" | "invalid" | "valid";
@@ -493,7 +503,6 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
       UNIQUE(nest_id, node_id, version)
     );
     ALTER TABLE node_versions ADD COLUMN IF NOT EXISTS client_json TEXT;
-    CREATE INDEX IF NOT EXISTS idx_versions_node ON node_versions(nest_id, node_id);
     -- Migration 034 (SQLite): the /me/drafts lookup — author + status.
     CREATE INDEX IF NOT EXISTS idx_versions_author_status
       ON node_versions(author, status);
@@ -1492,6 +1501,8 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
 
   // Migration 075 parity: each document's engine manifest entry.
   await db.exec("ALTER TABLE node_index ADD COLUMN IF NOT EXISTS manifest_json TEXT");
+  // Migration 129 parity (PO-2058): the assignee key; index in ONLINE_INDEXES.
+  await db.exec("ALTER TABLE node_index ADD COLUMN IF NOT EXISTS assignee TEXT");
 
   // Migration 076 parity: the seal queue (src/nodes/seal-queue.ts).
   await db.exec(`

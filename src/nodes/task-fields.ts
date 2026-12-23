@@ -72,6 +72,12 @@ export function hasTaskFieldsPatch(p: TaskFieldsPatch): boolean {
 
 /** Read the board fields off stored metadata, dropping anything malformed so a
  *  hand-edited vault can't hand clients a shape they don't expect. */
+/** The stored `node_index.assignee` key (PO-2058): JS-lowercased, so the
+ *  column, the backfill and My Work's check all compare the same value. */
+export function assigneeKeyOf(metadata: unknown): string | null {
+  return taskFieldsOf(metadata).assignee?.toLowerCase() ?? null;
+}
+
 export function taskFieldsOf(metadata: unknown): TaskFields {
   const m = (metadata && typeof metadata === "object" ? metadata : {}) as Record<
     string,
