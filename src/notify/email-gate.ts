@@ -187,6 +187,8 @@ export async function emailGateTick(): Promise<void> {
   }
 
   // 2–3. Each person with waiting rows, or with assigned tasks that may be due.
+  //   user_email is stored lowercased (insertNotification), so the per-person
+  //   reads below match it as is and use idx_notifications_email_state.
   const people = (await db.all(
     `SELECT DISTINCT LOWER(user_email) AS email FROM notifications
       WHERE created_at >= ? AND ((email_state IN ('pending', 'held') AND read_at IS NULL) OR (kind = 'assigned' AND email_state <> 'none'))`,
@@ -227,12 +229,16 @@ async function settlePerson(email: string, now: number, since: string, policy: E
   const zone = (await zoneOf(user.id)).effective_zone;
   const rows = (await db.all(
     `SELECT id, nest_id, kind, email_class, email_state FROM notifications
-      WHERE LOWER(user_email) = ? AND email_state IN ('pending', 'held') AND read_at IS NULL AND created_at >= ?`,
+      WHERE user_email = ? AND email_state IN ('pending', 'held') AND read_at IS NULL AND created_at >= ?`,
     [email, since],
   )) as Array<{ id: string; nest_id: string | null; kind: string; email_class: string; email_state: string }>;
   // Rule 9: a mode turned off since the row was written.
   const off = rows.filter((r) => effectiveModeFrom(prefs, r.nest_id) === "off");
-  for (const r of off) await db.run("UPDATE notifications SET email_state = 'off' WHERE id = ? AND email_state IN ('pending', 'held')", [r.id]);
+  if (off.length)
+    await db.run(
+      `UPDATE notifications SET email_state = 'off' WHERE id IN (${off.map(() => "?").join(",")}) AND email_state IN ('pending', 'held')`,
+      off.map((r) => r.id),
+    );
   const live = rows.filter((r) => effectiveModeFrom(prefs, r.nest_id) !== "off");
   const account = effectiveModeFrom(prefs, null);
   const modes = [account, ...live.map((r) => effectiveModeFrom(prefs, r.nest_id))];
@@ -303,7 +309,7 @@ async function claimAndSend(b: Batch, now: number, since: string, policy: EmailP
   // The rows this batch may take (bound below, after the cap).
   const candidates = (await db.all(
     `SELECT id, nest_id, kind, email_class, email_state FROM notifications
-      WHERE LOWER(user_email) = ? AND email_state IN (${isDigest ? "'pending', 'held'" : "'pending'"}) AND created_at >= ? AND created_at <= ?`,
+      WHERE user_email = ? AND email_state IN (${isDigest ? "'pending', 'held'" : "'pending'"}) AND created_at >= ? AND created_at <= ?`,
     [email, since, b.due_at],
   )) as Array<{ id: string; nest_id: string | null; kind: string; email_class: string; email_state: string }>;
   const take = isDigest ? candidates : candidates.filter((r) => windowable(r.email_class, effectiveModeFrom(prefs, r.nest_id)));
@@ -350,7 +356,7 @@ async function claimAndSend(b: Batch, now: number, since: string, policy: EmailP
   const ids = take.map((r) => r.id);
   if (isDigest) {
     const tasks = (await db.all(
-      "SELECT id FROM notifications WHERE LOWER(user_email) = ? AND kind = 'task_due' AND email_state = 'pending' AND created_at >= ?",
+      "SELECT id FROM notifications WHERE user_email = ? AND kind = 'task_due' AND email_state = 'pending' AND created_at >= ?",
       [email, since],
     )) as Array<{ id: string }>;
     for (const t of tasks) if (!ids.includes(t.id)) ids.push(t.id);

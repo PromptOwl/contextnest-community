@@ -742,13 +742,14 @@ export async function handleServerToolCall(
     return toolName === APP_PINS_TOOL ? appPinsToolResult(args ?? {}, ctx) : appPinToolResult(args ?? {}, ctx);
   }
 
-  // ─── The document stream across nests (po-1214) ────────────────────────
-  // One merged feed through the same reader GET /me/stream uses. A
-  // nest-scoped credential reads only its nest.
+  // My Work across nests; a nest-scoped credential sees only its nest.
   if (isMyWorkTool(toolName)) {
     return runMyWorkTool(toolName, args ?? {}, { userId, userEmail, nestId: nestScope ?? "", crossNest: !nestScope, client });
   }
 
+  // ─── The document stream across nests (po-1214) ────────────────────────
+  // One merged feed through the same reader GET /me/stream uses. A
+  // nest-scoped credential reads only its nest.
   if (toolName === STREAM_TOOL && !args.nest) {
     if (!streamToolEnabled()) return "The document stream is not enabled on this server (EXPERIMENTAL_DOC_STREAM).";
     return streamToolResult(userId, userEmail, args, nestScope ?? undefined);
