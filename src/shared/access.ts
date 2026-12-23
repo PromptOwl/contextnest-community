@@ -157,6 +157,9 @@ const higher = (
  * `ownerId` is deliberately left raw, so the routes that must still work on an
  * archived nest — restore, delete, honouring an archive request — gate on
  * ownership rather than on the capped permission (see nests/routes.ts).
+ *
+ * Memoised per request (request-cache.ts): a change made by another request
+ * is seen from the next request, not mid-request.
  */
 export async function resolveNestAccess(
   nestId: string,
