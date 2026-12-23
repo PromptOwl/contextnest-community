@@ -159,6 +159,7 @@ export const HISTORICAL_MIGRATIONS = [
   "114_distill_job_schedule",
   "121_account_notices",
   "123_surface_approval_dms",
+  "126_onboarding_recipe_pick",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -1877,6 +1878,9 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
   await db.exec(
     "ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS home_seen_at TEXT; ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS home_prev_seen_at TEXT; ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS hootie_proactive TEXT; ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS brief_key TEXT; ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS brief_text TEXT;",
   );
+
+  // Migration 126 parity: the first run's recipe pick (PO-1977).
+  await db.exec("ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS recipe_pick TEXT");
 
   // Migration 123 parity: Approvals in Slack (PO-1762). The DM rows and the
   // admin switch "Send approvals to people in Slack". Idempotent.

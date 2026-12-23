@@ -28,6 +28,7 @@ import {
 import type { NestBranding } from "./branding";
 import { track } from "./analytics";
 import { markDistillStarted, reportDistillOutcomes } from "./distill-outcome";
+import { clearFirstRunProgress, firstRunStore } from "./first-run";
 import type { InstructionsRevision } from "./instructions";
 import type { OnboardingState, ConnectionEvidence } from "./onboarding";
 
@@ -267,6 +268,8 @@ export async function register(email: string, password: string, name?: string) {
 }
 
 export async function logout() {
+  // The next person in this tab gets none of this person's first-run progress.
+  clearFirstRunProgress(firstRunStore());
   return request<{ ok: boolean }>("/auth/logout", { method: "POST" });
 }
 
@@ -6922,13 +6925,20 @@ export const createMyNest = (name?: string, recipe?: string) =>
     method: "POST",
     body: JSON.stringify({ ...(name ? { name } : {}), ...(recipe ? { recipe } : {}) }),
   });
+/** The first run's "Pick what this nest is for": a recipe on the nest Create my nest made, once. Blank applies nothing. */
+export const applyMyNestRecipe = (recipe: string) =>
+  request<{ nest: { id: string; name: string }; recipe: RecipeApplied | null; state: OnboardingState }>("/onboarding/recipe", {
+    method: "POST",
+    body: JSON.stringify({ recipe }),
+  });
 export const getConnectionEvidence = (nestId: string, since: string) =>
   request<ConnectionEvidence>(`/onboarding/connection?nest_id=${encodeURIComponent(nestId)}&since=${encodeURIComponent(since)}`);
-/** A distill of one URL (a site, a GitHub repository or a Google Drive link) from nest Setup: POST /onboarding/distill. */
-export const startDistill = (nestId: string, url: string) =>
+/** A distill of one URL (a site, a GitHub repository or a Google Drive link): POST /onboarding/distill.
+ *  Started from nest Setup, or from the welcome screen's website step ("onboarding"). */
+export const startDistill = (nestId: string, url: string, from: "nest_setup" | "onboarding" = "nest_setup") =>
   distillTracked(
     request<DistillStart>("/onboarding/distill", { method: "POST", body: JSON.stringify({ nest_id: nestId, url }) }),
-    { source_kind: guessSourceKind(url), from: "nest_setup" },
+    { source_kind: guessSourceKind(url), from },
   );
 export const getDistillJob = (jobId: string) =>
   request<{ job: DistillJobView }>(`/onboarding/distill/${encodeURIComponent(jobId)}`).then((r) => {

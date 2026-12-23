@@ -82,6 +82,13 @@ describe("reporting a run's result", () => {
     expect(track).toHaveBeenCalledWith("distill_completed", { source_kind: "github", from: "nest_setup", documents: 2 });
   });
 
+  it("PO-1977 the welcome screen's website distill reports its result from onboarding", async () => {
+    respond({ mode: "server", job: job({ status: "running" }) }, { job: job({ nodes: [{}] }) });
+    await startDistill("n1", "https://acme.com", "onboarding");
+    await getDistillJob("j1");
+    expect(results()).toEqual([["distill_completed", { source_kind: "site", from: "onboarding", documents: 1 }]]);
+  });
+
   it("PO-1898 EX-8 a nest Setup run that fails sends one result, from nest_setup", async () => {
     const failed = job({ status: "failed", nodes: [], error_code: "fetch_failed" });
     respond({ mode: "server", job: job({ status: "running" }) }, { job: failed }, { jobs: [failed] });
