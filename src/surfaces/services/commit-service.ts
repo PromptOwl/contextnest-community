@@ -679,8 +679,11 @@ export async function commit(req: CommitRequest): Promise<CommitResult> {
  * and an edit keeps it.
  */
 export function provenanceAt(body: string): number {
-  const cut = body.lastIndexOf("\n\n---\n_");
-  return cut >= 0 && /^\n\n---\n_(From what [^\n]* said\. )?Source:/.test(body.slice(cut)) ? cut : -1;
+  // From the last "---" back: a later "---" and italic line in the body can't hide the footer.
+  for (let cut = body.lastIndexOf("\n\n---\n_"); cut >= 0; cut = cut > 0 ? body.lastIndexOf("\n\n---\n_", cut - 1) : -1) {
+    if (/^\n\n---\n_(From what [^\n]* said\. )?Source:/.test(body.slice(cut))) return cut;
+  }
+  return -1;
 }
 
 /** At most this many other documents are read to check an edit (INFO e). */

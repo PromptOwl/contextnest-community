@@ -84,6 +84,9 @@ export async function uninstall(installId: string, signal: "uninstalled" | "toke
   await db.run("DELETE FROM surface_dm_notices WHERE install_id = ?", [installId]);
   await db.run("DELETE FROM surface_dm_optouts WHERE install_id = ?", [installId]);
   await db.run("UPDATE surface_fetch_queue SET status = 'failed' WHERE install_id = ? AND status IN ('queued', 'running')", [installId]);
+  // Teams (PO-1050): the ids and service URLs it learned, and its cached access tokens.
+  await db.run("DELETE FROM surface_teams_refs WHERE install_id = ?", [installId]);
+  (await import("../adapters/teams/api.js")).forgetTokens(installId);
 }
 
 /**

@@ -188,6 +188,7 @@ async function openDialog(install: InstallRow, p: Record<string, any>, verb: "ed
     t: originOf(p).team_id,
     v: verb,
     l: (await activeLink(install.id, user))?.id,
+    s: install.id,
     x: Date.now() + 60 * 60_000,
   });
   if (!meta) {
@@ -210,7 +211,7 @@ async function openReviewNote(install: InstallRow, p: Record<string, any>, dmId:
   if (!a.ok) return;
   // B2: the dialog is pinned to the version it was opened for; an edit while the note is typed refuses the submit.
   const rv = version ?? Number(a.dm.version);
-  const meta = signMeta({ k: "review", d: a.dm.id, rk: action, rv, u: user, t: originOf(p).team_id, l: a.linkId, x: Date.now() + 60 * 60_000 });
+  const meta = signMeta({ k: "review", d: a.dm.id, rk: action, rv, u: user, t: originOf(p).team_id, l: a.linkId, s: install.id, x: Date.now() + 60 * 60_000 });
   if (!meta) {
     await responder(install, p).note("Sending back or rejecting from Slack isn't available on this server right now. Open it in ContextNest.");
     return;
@@ -247,7 +248,7 @@ export async function startBoot(install: InstallRow, binding: BindingRow, user: 
     await note(await generalRefusal(install));
     return;
   }
-  const meta = signMeta({ k: "boot", b: binding.id, u: user, t: install.team_id, x: Date.now() + 30 * 60_000 });
+  const meta = signMeta({ k: "boot", b: binding.id, u: user, t: install.team_id, s: install.id, x: Date.now() + 30 * 60_000 });
   if (!meta || !(await openView(install, triggerId, renderBootModal(meta, binding.conversation_name)))) await note(DIALOG_FAILED_NOTE);
 }
 
@@ -427,7 +428,7 @@ function inputValue(values: Record<string, any>, blockId: string): string | null
 
 async function onViewSubmission(install: InstallRow, p: Record<string, any>): Promise<HandlerResult> {
   const view = (p.view ?? {}) as Record<string, any>;
-  const meta = readMeta(view.private_metadata);
+  const meta = readMeta(view.private_metadata, install.id);
   const user = String(p.user?.id ?? "");
   const team = p.team?.id ? String(p.team.id) : null;
   const refuse: HandlerResult = { status: 403, body: { error: "This dialog can't be used." } };

@@ -354,7 +354,11 @@ async function assertMayInspect(actorUserId: string, ev: Evaluation, installId: 
   // PO-1050 (AC-TMS-06): a channel kind the adapter can't guard (a Teams private or shared
   // channel) is refused with the reason. The adapter says so only for a channel in a team the
   // bot is in, so the answer tells a nest admin no more than the Teams client does.
-  if (!ev.members.known && ev.members.reason === UNSUPPORTED_CHANNEL) throw new GuardRefusedError(UNSUPPORTED_REFUSED, ev.guard);
+  if (!ev.members.known && ev.members.reason === UNSUPPORTED_CHANNEL) {
+    // Ids only: the channel's name and id stay out of the log.
+    console.warn(`[surfaces] guard refused a bind: reason=${UNSUPPORTED_CHANNEL} install=${installId}`);
+    throw new GuardRefusedError(UNSUPPORTED_REFUSED, ev.guard);
+  }
   if (!ev.members.known || !ev.conversation) throw new NotFoundError(CONVERSATION_NOT_FOUND);
   if (!ev.conversation.is_private && ev.conversation.kind !== "dm") return;
   if (ev.mapped.some((m) => !m.is_bot && m.community_user_id === actorUserId)) return;
