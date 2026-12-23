@@ -8,6 +8,7 @@ import {
 } from "../governance/teams-service.js";
 import { teamRoleToPermission } from "../governance/roles.js";
 import { ANON_USER_ID } from "./constants.js";
+import { requestAccessCache } from "./request-cache.js";
 import { config } from "../config.js";
 import { parseAgentPrincipalEmail } from "../agents/principals.js";
 
@@ -156,13 +157,16 @@ const higher = (
  * `ownerId` is deliberately left raw, so the routes that must still work on an
  * archived nest — restore, delete, honouring an archive request — gate on
  * ownership rather than on the capped permission (see nests/routes.ts).
+ *
+ * Memoised per request (request-cache.ts): a change made by another request
+ * is seen from the next request, not mid-request.
  */
 export async function resolveNestAccess(
   nestId: string,
   userId: string,
   opts: { asMember?: boolean } = {},
 ): Promise<NestAccess> {
-  const access = await resolveNestAccessRaw(nestId, userId, opts);
+  const access = await cachedNestAccessRaw(nestId, userId, opts);
   return {
     ...access,
     rawPermission: access.permission,
@@ -242,6 +246,32 @@ export function capForArchive(
   return PERMISSION_LEVELS[permission] > PERMISSION_LEVELS.read
     ? "read"
     : permission;
+}
+
+/** Sealed-nest refusals that resolveNestAccessRaw audit-logged. */
+const auditedRefusals = new WeakSet<object>();
+
+/** resolveNestAccessRaw, once per (nest, user) within one request (PO-2025).
+ *  An audited sealed refusal served from the memo is audited again, so every
+ *  check, parallel ones included, still logs one refusal. */
+async function cachedNestAccessRaw(
+  nestId: string,
+  userId: string,
+  opts: { asMember?: boolean } = {},
+): Promise<Omit<NestAccess, "rawPermission">> {
+  const memo = requestAccessCache();
+  if (!memo) return resolveNestAccessRaw(nestId, userId, opts);
+  const key = `${nestId}\u0000${userId}\u0000${opts.asMember ? 1 : 0}`;
+  const shared = memo.get(key) as Promise<Omit<NestAccess, "rawPermission">> | undefined;
+  if (shared) {
+    const a = await shared;
+    if (auditedRefusals.has(a)) void auditSealedRefusal(nestId, userId);
+    return a;
+  }
+  const fresh = resolveNestAccessRaw(nestId, userId, opts);
+  memo.set(key, fresh);
+  fresh.catch(() => { if (memo.get(key) === fresh) memo.delete(key); });
+  return fresh;
 }
 
 /** The merge itself. `rawPermission` is the wrapper's to add — it is the same
@@ -414,7 +444,9 @@ async function resolveNestAccessRaw(
   const serverAdmin = licenseAdmin || (!!email && isSuperAdmin(email));
   if (serverAdmin && (await sealedNest(nestId))) {
     void auditSealedRefusal(nestId, userId);
-    return { ...base, permission: "none", isPublicReader: false, sealedAdmin: true };
+    const refused = { ...base, permission: "none" as NestPermission, isPublicReader: false, sealedAdmin: true };
+    auditedRefusals.add(refused);
+    return refused;
   }
   if (serverAdmin && !opts.asMember) {
     // Admin through the override alone, or also added to the nest? Only the

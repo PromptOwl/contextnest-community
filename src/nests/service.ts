@@ -19,6 +19,8 @@ import { normalizeTag } from "../governance/tag-index-service.js";
 import { forgetAccessLogSetting, readAccessLogSetting } from "../governance/access-log.js";
 import { rm } from "fs/promises";
 import type { Nest } from "../shared/types.js";
+import { jsonTextValues, suffixOf } from "../db/sql.js";
+import { ARCHIVED_LIKE, DERIVED_ANNOTATIONS_SUFFIX } from "../nodes/node-index.js";
 import { bareTag, defaultTaskRules, doneTagSet, newNestTaskRules, parseTaskRules, serializeTaskRules, tagNamespace, withStageFlowFrom, type TaskRules } from "../nodes/task-rules.js";
 import { purgeEmailRows } from "../email-nest/schema-ddl.js";
 
@@ -28,6 +30,47 @@ import { purgeEmailRows } from "../email-nest/schema-ddl.js";
  * for backward compatibility with existing importers (e.g. `nodes/engine.ts`).
  */
 export { resolveNestPath };
+
+/**
+ * Document count and newest version time per nest, for the dashboard and the
+ * MCP nest index. Same rules as the stream's DOCUMENTS_ONLY_SQL and
+ * NOT_ARCHIVED_SQL, but the archived and channel sets are read once and joined:
+ * per-row EXISTS let Postgres probe node_index once per document (PO-2025).
+ */
+export async function documentCountsByNest(
+  nestIds: string[],
+): Promise<Map<string, { count: number; lastActivity: string | null }>> {
+  const out = new Map<string, { count: number; lastActivity: string | null }>();
+  if (nestIds.length === 0) return out;
+  const db = getDb();
+  const ids = JSON.stringify(nestIds);
+  const rows = (await db.all(
+    `SELECT d.nest_id AS nest_id,
+            COUNT(CASE
+              WHEN ${suffixOf(db, "d.node_id", DERIVED_ANNOTATIONS_SUFFIX.length)} <> ?
+               AND d.node_id NOT LIKE 'nodes/conversations/%'
+               AND NOT (d.node_id LIKE 'nodes/channels/%' AND d.node_id NOT LIKE 'nodes/channels/%/%'
+                        AND ch.node_id IS NOT NULL)
+               AND arc.node_id IS NULL
+              THEN 1 END) AS c,
+            MAX(d.last_activity) AS last_activity
+       FROM (SELECT nest_id, node_id, MAX(created_at) AS last_activity
+               FROM node_versions
+              WHERE nest_id IN (${jsonTextValues(db)})
+              GROUP BY nest_id, node_id) d
+       LEFT JOIN (SELECT nest_id, node_id FROM node_index
+                   WHERE nest_id IN (${jsonTextValues(db)}) AND frontmatter_json LIKE ?) arc
+         ON arc.nest_id = d.nest_id AND arc.node_id = d.node_id
+       LEFT JOIN (SELECT DISTINCT nest_id, node_id FROM node_tag_index
+                   WHERE nest_id IN (${jsonTextValues(db)}) AND tag_name = 'channel') ch
+         ON ch.nest_id = d.nest_id AND ch.node_id = d.node_id
+      GROUP BY d.nest_id`,
+    [DERIVED_ANNOTATIONS_SUFFIX, ids, ids, ARCHIVED_LIKE, ids],
+  )) as Array<{ nest_id: string; c: number | string; last_activity: string | null }>;
+  // Number(): Postgres returns COUNT as a bigint string.
+  for (const r of rows) out.set(r.nest_id, { count: Number(r.c), lastActivity: r.last_activity });
+  return out;
+}
 
 /**
  * True when the nest was imported from a folder. Imported nests use flat

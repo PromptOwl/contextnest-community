@@ -12,6 +12,7 @@ import {
   backfillNotificationTitles,
   backfillNestConfigFiles,
   backfillTaskStageFlow,
+  backfillNodeIndexAssignee,
 } from "./db/backfill.js";
 import { repairGraftedVersionChains } from "./db/repair-version-chains.js";
 import {
@@ -132,6 +133,12 @@ async function main() {
     await backfillTaskStageFlow(db);
   } catch (err) {
     console.error("[backfill] task stage backfill failed:", err);
+  }
+  // node_index.assignee for rows from before migration 129 (PO-2058).
+  try {
+    await backfillNodeIndexAssignee(db);
+  } catch (err) {
+    console.error("[backfill] node_index assignee backfill failed:", err);
   }
 
   // Load access control config (if present)

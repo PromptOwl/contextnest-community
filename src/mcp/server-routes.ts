@@ -28,7 +28,6 @@
  * the per-nest endpoint only.
  */
 import { Hono } from "hono";
-import { DOCUMENTS_ONLY_SQL, NOT_ARCHIVED_SQL } from "../governance/stream-service.js";
 import { mcpNoStream, readKeyToolView, readOnlyKeyRefusal } from "./routes.js";
 import { credentialMayContribute } from "../governance/org-contribution.js";
 import type { Context } from "hono";
@@ -56,6 +55,7 @@ import {
   listPublicNests,
   createNest,
   pinnedNestIds,
+  documentCountsByNest,
 } from "../nests/service.js";
 import { ValidationError, ForbiddenError, NotFoundError } from "../shared/errors.js";
 import { applyRecipe, assertRecipe, parseRecipeRef, recipeAppliedText } from "../nests/recipe-service.js";
@@ -83,8 +83,6 @@ import {
 } from "./app-pin-tools.js";
 import { resolveNestAccess } from "../shared/access.js";
 import { SERVICE_VERSION } from "../shared/version.js";
-import { DERIVED_ANNOTATIONS_SUFFIX } from "../nodes/service.js";
-import { suffixOf } from "../db/sql.js";
 import type { Nest } from "../shared/types.js";
 import { NEUTRAL_READ_ONLY, canSeeLicenseDetail, offlineLockMessage } from "../auth/license-copy.js";
 import { FREE_TIER_EXCEEDED_MESSAGE, licensedReadsAllowed, writesAllowed } from "../auth/free-tier.js";
@@ -272,24 +270,11 @@ export async function buildNestIndex(
   // `— Annotations` projections are left out, like every listing does.
   // Scoped to the caller's nests. Best-effort, like the scan it replaced: a
   // failed count reads as unknown (null), never takes the index down.
-  const db = getDb();
   let docsByNest: Map<string, number> | null = new Map();
   if (rows.length) {
     try {
-      const countRows = (await db.all(
-        `SELECT v.nest_id AS nest_id,
-                COUNT(DISTINCT CASE
-                  WHEN ${suffixOf(db, "v.node_id", DERIVED_ANNOTATIONS_SUFFIX.length)} <> ?
-                   AND ${DOCUMENTS_ONLY_SQL}
-                   AND ${NOT_ARCHIVED_SQL}
-                  THEN v.node_id END) AS c
-           FROM node_versions v
-          WHERE v.nest_id IN (${rows.map(() => "?").join(", ")})
-          GROUP BY v.nest_id`,
-        [DERIVED_ANNOTATIONS_SUFFIX, ...rows.map((n) => n.id)],
-      )) as Array<{ nest_id: string; c: number }>;
-      // Number(): Postgres returns COUNT as a string.
-      docsByNest = new Map(countRows.map((r) => [r.nest_id, Number(r.c)]));
+      const counts = await documentCountsByNest(rows.map((n) => n.id));
+      docsByNest = new Map([...counts].map(([id, v]) => [id, v.count]));
     } catch (err) {
       console.error("[index] document counts unavailable:", err);
       docsByNest = null;

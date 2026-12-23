@@ -25,6 +25,10 @@ export interface OnboardingNest {
   name: string;
   mcp_url: string;
   server_mcp_url: string;
+  /** When the nest was made (the first run's "Later, not now" waits on it). Absent from an older server. */
+  created_at?: string;
+  /** The nest Create my nest made: the only one the recipe step can set up. Absent from an older server. */
+  onboarding?: boolean;
 }
 
 export interface SlackConnectorState {
@@ -55,6 +59,10 @@ export interface OnboardingState {
   hootie_enabled: boolean;
   distill: { enabled: boolean; model_available: boolean; mode: "server" | "agent" };
   connectors: { slack: SlackConnectorState };
+  /** The extra buttons of the first run's "Add more sources" step. Absent from an older server: none. */
+  sources?: { github: boolean; gdrive: boolean };
+  /** The nest already has a recipe: the recipe step has nothing to apply. Absent from an older server. */
+  recipe_set?: boolean;
 }
 
 /**

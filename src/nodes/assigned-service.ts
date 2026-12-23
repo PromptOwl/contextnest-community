@@ -2,16 +2,15 @@
  * "Assigned to you" for My Work (CU-wdqcq03xn2): open tasks and cards whose
  * board `assignee` is the caller, across the nests they can see.
  *
- * Served from the node_index mirror (no vault crawl). The LIKE is only a cheap
- * prefilter — frontmatter_json is plain JSON.stringify output — and every hit
- * is re-checked on the parsed metadata, then access-checked per document, so
- * a loose match can never surface someone else's card or a doc the caller
- * can't open.
+ * Served from the node_index mirror (no vault crawl), looked up by its
+ * indexed `assignee` column (PO-2058). Every hit is re-checked on the parsed
+ * metadata, then access-checked per document, so a stale row can never
+ * surface someone else's card or a doc the caller can't open.
  */
 import { getDb } from "../db/client.js";
 import { canReadNode } from "../governance/access-guard.js";
 import { nestDoneTagSet } from "../nests/service.js";
-import { taskFieldsOf } from "./task-fields.js";
+import { assigneeKeyOf, taskFieldsOf } from "./task-fields.js";
 import { openBlockerCounts } from "./relations.js";
 
 export interface AssignedItem {
@@ -58,9 +57,9 @@ export async function listAssignedTo(
   const me = email.toLowerCase();
   const rows = (await getDb().all(
     `SELECT nest_id, node_id, frontmatter_json FROM node_index
-      WHERE nest_id IN (${nestIds.map(() => "?").join(",")})
-        AND LOWER(frontmatter_json) LIKE ?`,
-    [...nestIds, `%${me}%`],
+      WHERE assignee = ?
+        AND nest_id IN (${nestIds.map(() => "?").join(",")})`,
+    [me, ...nestIds],
   )) as Array<{ nest_id: string; node_id: string; frontmatter_json: string }>;
 
   const doneTagsByNest = new Map<string, Set<string>>();
@@ -82,8 +81,8 @@ export async function listAssignedTo(
       continue;
     }
     const f = taskFieldsOf(fm?.metadata);
-    // The API lowercases on write; a file sync or import may not.
-    if (f.assignee?.toLowerCase() !== me) continue;
+    // The column is a lookup key; the parsed metadata decides.
+    if (assigneeKeyOf(fm?.metadata) !== me) continue;
     const tags: string[] = Array.isArray(fm?.tags) ? fm.tags.map(normTag) : [];
     const doneTags = await doneTagsOf(r.nest_id);
     const finished = !!f.completed_at || tags.some((t) => doneTags.has(t));
