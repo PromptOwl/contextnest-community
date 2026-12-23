@@ -35,12 +35,43 @@ function noEmailLinks(text: string): string {
   return text.replace(/(?<=\S)@/g, "@\u2060");
 }
 
-export function inertAnswer(answer: string): string {
-  let text = answer.length > INERT_MAX_CHARS ? `${answer.slice(0, INERT_MAX_CHARS)}…` : answer;
-  text = text
+/** Scheme URLs, `//host` and `www.` links → "[link removed]" (shared by the
+ *  comment and the email treatments). */
+function noUrls(text: string): string {
+  return text
     .replace(/(?:https?|ftp|mailto|data|javascript):\/*[^\s<>()[\]]*/gi, "[link removed]")
     .replace(/(^|[^\w:])\/\/[^\s<>()[\]]+/g, "$1[link removed]")
     .replace(/www\.[^\s<>()[\]]+/gi, "[link removed]");
+}
+
+/** An email address (local@domain.tld). */
+const EMAIL_ADDRESS = /[\w.+-]+@((?:[a-z0-9-]+\.)+[a-z]{2,})\b/gi;
+/** A bare domain, with an optional path: `evil.test/x`, `login-m365.test`. */
+export const BARE_DOMAIN = /\b(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}\b(?:\/[^\s<>()[\]]*)?/gi;
+
+/**
+ * Untrusted text (the model's summary or answer, a sharer's note) made inert
+ * for an email (PRD §5.6). Mail clients auto-link far more than markdown
+ * does, so on top of the URL patterns above: an address is broken
+ * ("help [at] evil [dot] test") and a bare domain becomes "[link removed]".
+ * No markdown escaping: the text part is plain, and the HTML part escapes it.
+ * Cut to `max` characters.
+ */
+export function inertEmailText(raw: string, max = INERT_MAX_CHARS): string {
+  let text = raw.replace(/\r\n?/g, "\n");
+  if (text.length > max) text = `${text.slice(0, max)}…`;
+  text = text.replace(EMAIL_ADDRESS, (m) => m.replace("@", " [at] ").replace(/\./g, " [dot] "));
+  return noUrls(text).replace(BARE_DOMAIN, "[link removed]");
+}
+
+/** One line of owner- or editor-written text (a nest name, a title), made inert for an email body. */
+export function inertLine(raw: string): string {
+  return inertEmailText(raw.replace(/[\r\n]+/g, " ").trim());
+}
+
+export function inertAnswer(answer: string): string {
+  let text = answer.length > INERT_MAX_CHARS ? `${answer.slice(0, INERT_MAX_CHARS)}…` : answer;
+  text = noUrls(text);
   let out = "";
   let last = 0;
   for (const m of text.matchAll(WIKI)) {

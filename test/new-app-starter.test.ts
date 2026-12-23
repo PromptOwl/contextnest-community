@@ -9,7 +9,7 @@
  *  - EX-2: review off: the frame gets the table's rows and a write token, and
  *    an append through the rows endpoint lands (published).
  *  - EX-4: review on: the three are drafts; the page offers no write bridge
- *    and the frame's data is withheld.
+ *    and the frame runs nothing until the page is approved (PO-1925).
  *  - EX-5: a reader is refused (403) and makes nothing.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
@@ -116,7 +116,7 @@ describe("New → App on a nest with review off (Fernhill)", () => {
 });
 
 describe("New → App on a nest with review on (Oakfield)", () => {
-  it("EX-4: an editor's three nodes are drafts; no write bridge; the frame's data is withheld", async () => {
+  it("EX-4: an editor's three nodes are drafts; no write bridge; the unapproved page does not run", async () => {
     const made = await createStarterApp(creator(oakfield, dana), "Leads");
     for (const id of [made.tableId, made.artifactId, made.viewId]) {
       const n = await jsonRequest(app, "GET", `/nests/${oakfield}/nodes/${id}`, undefined, dana.apiKey);
@@ -131,6 +131,10 @@ describe("New → App on a nest with review on (Oakfield)", () => {
     expect(src).toBeTruthy();
     const html = await (await frame(src!, dana)).text();
     expect(jsonIn(html, "nest-write-token")).toBeNull();
-    expect(jsonIn(html, "nest-data")).toEqual({ d: { ok: false, kind: "data", error: "withheld" } });
+    // PO-1925: the page was never approved, so none of its code runs and no
+    // data is handed to it; the frame says it is waiting for review.
+    expect(jsonIn(html, "nest-data")).toBeNull();
+    expect(html).not.toContain("<script");
+    expect(html).toMatch(/waiting for review/i);
   });
 });

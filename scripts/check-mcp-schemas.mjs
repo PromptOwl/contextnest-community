@@ -148,6 +148,10 @@ const MCP_DIR = join(REPO_ROOT, 'src', 'mcp');
 //   twin of GET /nests/:id/hire/me: who a hired agent's key is (handle, name, nest, owner). It reads this edition's
 //   C10 hire marker, agent webhooks and the agent principal identity, which the engine does not model, so no engine
 //   op exists. Same maintainer decision 2026-10-24 (Community-only MCP tools ship inline).
+//   137 (unchanged) Email a nest rollup 1: context_nest_email (src/mcp/nest-email-tool.ts) is generated from zod
+//   (no literal); context_ask_nest's literal moved out of NEST_AGENT_TOOL_DEFINITIONS into ASK_NEST_TOOL_DEFINITION
+//   (offered whenever HOOTIE_ENABLED, also on /mcp and /mcp/nests/<id>); context_init and context_nest_email join
+//   SERVER_NEST_TOOLS through withNestArg; context_share_nest / context_nest_teams gain welcome_email and note in place.
 //   137->138 context_board_rank (Tracker 0, PO-1894, src/mcp/tools.ts) — twin of POST /nests/:id/boards/:boardId/rank:
 //   reorders one column of a saved board with the same merge a live view's drag uses. Saved boards are a Community-only
 //   table (boards) the engine does not model, so no engine op exists. Same maintainer decision 2026-10-24

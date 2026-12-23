@@ -4,9 +4,10 @@
  * Server half of the fix:
  *   - a reply on a resolved thread reopens it, on the REST reply route AND
  *     the MCP context_comment reply (one rule, in addComment);
- *   - a reply notifies the thread's earlier participants (inbox row + email
- *     with a working document link), never the replier, and never twice for
- *     someone the same reply @mentions.
+ *   - a reply notifies the thread's earlier participants (an inbox row that
+ *     opens the document; the email gate emails it later, Email a nest
+ *     rollup 2), never the replier, and never twice for someone the same
+ *     reply @mentions.
  * The feed half (resolved threads leave the Review tab) is in feed.test.ts.
  */
 import { describe, it, expect, beforeAll, vi } from "vitest";
@@ -196,17 +197,9 @@ describe("a reply notifies the thread's participants", () => {
     // The replier hears nothing about their own reply.
     expect(await ofKind(editor, "comment_reply")).toHaveLength(editorBefore);
 
-    // One email, to the opener, whose link opens THIS document in THIS nest
-    // on the origin the request came in on.
-    const mails = mailsFor("I can take the launch email");
-    expect(mails).toHaveLength(1);
-    expect(JSON.stringify(mails[0].to)).toContain(owner.email);
-    const link = String(mails[0].text).match(/https?:\/\/\S+/)?.[0];
-    expect(link).toBeTruthy();
-    const url = new URL(link!);
-    expect(url.origin).toBe("http://localhost");
-    expect(url.searchParams.get("nest")).toBe(nestId);
-    expect(url.searchParams.get("doc")).toBe(DOC);
+    // Email a nest rollup 2 (prd-s4 §3.2): no email at the event; the row
+    // above is what the email gate sends.
+    expect(mailsFor("I can take the launch email")).toHaveLength(0);
   });
 
   it("notifies every earlier participant once, however often they posted", async () => {
@@ -239,8 +232,8 @@ describe("a reply notifies the thread's participants", () => {
     // One event, one row: the mention wins, the participant row is skipped.
     expect(await ofKind(editor, "mention")).toHaveLength(mentionBefore + 1);
     expect(await ofKind(editor, "comment_reply")).toHaveLength(replyBefore);
-    // …and one email, not two.
-    expect(mailsFor("can you confirm?")).toHaveLength(1);
+    // …and no email at the event (the gate sends the one row).
+    expect(mailsFor("can you confirm?")).toHaveLength(0);
   });
 
   it("gives an agent's reply the same working link (MCP passes ctx.baseUrl)", async () => {
@@ -251,13 +244,10 @@ describe("a reply notifies the thread's participants", () => {
     await mcpComment(editor, { id: DOC, thread: threadId, body: "agent reply lands" });
     await settle();
 
-    expect(await ofKind(owner, "comment_reply")).toHaveLength(before + 1);
-    const mails = mailsFor("agent reply lands");
-    expect(mails).toHaveLength(1);
-    const link = String(mails[0].text).match(/https?:\/\/\S+/)?.[0];
-    expect(link).toBeTruthy();
-    const url = new URL(link!);
-    expect(url.searchParams.get("nest")).toBe(nestId);
-    expect(url.searchParams.get("doc")).toBe(DOC);
+    const rows = await ofKind(owner, "comment_reply");
+    expect(rows).toHaveLength(before + 1);
+    // The agent's reply opens the same document as a human's (no email at the event).
+    expect(rows[0].node_id).toBe(DOC);
+    expect(mailsFor("agent reply lands")).toHaveLength(0);
   });
 });

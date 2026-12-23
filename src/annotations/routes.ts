@@ -12,6 +12,8 @@ import {
   listThreads,
   syncAnnotationsNode,
   readArtifact,
+  versionParam,
+  AWAITING_REVIEW_HTML,
   resolveHostedNodeId,
 } from "./service.js";
 import { deleteComment, editComment } from "./comment-edits.js";
@@ -251,10 +253,7 @@ annotationRoutes.get("/:nodeId{.+}/hosted", async (c) => {
   }
 
   // Optional ?v=N pins a frozen snapshot; otherwise the approved version.
-  const vRaw = c.req.query("v");
-  const vNum = vRaw !== undefined ? Number(vRaw) : NaN;
-  const version =
-    Number.isFinite(vNum) && vNum > 0 ? Math.floor(vNum) : undefined;
+  const version = versionParam(c.req.query("v"));
   // A pinned snapshot is a read of that version (PO-1465): a visibility-only
   // reader may pin only a version the version list shows them.
   if (
@@ -264,7 +263,9 @@ annotationRoutes.get("/:nodeId{.+}/hosted", async (c) => {
     return c.json({ error: "Version not found" }, 404);
   }
 
-  const { html, version: served, type } = await readArtifact(
+  // readArtifact serves only a release (PO-1925): a draft `v` is refused, and
+  // a page never approved runs nothing — it says it is waiting for review.
+  const { html, version: served, type, refused } = await readArtifact(
     nestId,
     nodeId,
     version,
@@ -274,6 +275,13 @@ annotationRoutes.get("/:nodeId{.+}/hosted", async (c) => {
   // doc is gone (type === null) we still serve the reconstructed snapshot.
   if (type !== null && type !== ARTIFACT_NODE_TYPE) {
     return c.json({ error: "Not a hosted artifact" }, 404);
+  }
+  if (version !== undefined && refused === "version_not_approved") return c.json({ error: "Version not found" }, 404);
+  // Same URL swaps waiting page → approved page on approval: never cache.
+  c.header("Cache-Control", "private, no-store");
+  if (html === null) {
+    applyArtifactSandboxHeaders(c);
+    return c.html(AWAITING_REVIEW_HTML, 404);
   }
   // Strict, self-contained CSP — shared with the node `?format=raw` artifact
   // path so the sandbox policy can't drift between the two HTML-serving

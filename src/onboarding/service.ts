@@ -32,7 +32,7 @@ import { hostedEnabled } from "../surfaces/flags.js";
 import { surfacesEnabled } from "../surfaces/flags.js";
 import { distillCredential } from "../shared/model-credential.js";
 import { storedEnvValues } from "../workflow/env-routes.js";
-import { ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
+import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
 
 const iso = () => new Date().toISOString();
 
@@ -46,6 +46,10 @@ interface OnboardingRow {
 interface NestRef {
   id: string;
   name: string;
+}
+
+interface OwnedNest extends NestRef {
+  created_at: string;
 }
 
 export interface SlackConnectorState {
@@ -82,8 +86,11 @@ export interface OnboardingState {
    */
   shared_nests: number;
   dismissed: boolean;
-  /** The nest the screen works on: the one it created, else the newest owned. */
-  nest: (NestRef & { mcp_url: string; server_mcp_url: string }) | null;
+  /**
+   * The nest the screen works on: the one it created, else the newest owned.
+   * `onboarding`: this is the nest Create my nest made for the caller, the only nest `POST /onboarding/recipe` accepts.
+   */
+  nest: (NestRef & { mcp_url: string; server_mcp_url: string; created_at: string; onboarding: boolean }) | null;
   can_create_nest: boolean;
   suggested_nest_name: string;
   server_url: string;
@@ -92,6 +99,13 @@ export interface OnboardingState {
   hootie_enabled: boolean;
   distill: { enabled: boolean; model_available: boolean; mode: "server" | "agent" };
   connectors: { slack: SlackConnectorState };
+  /**
+   * The extra buttons of the "Add more sources" step (ONBOARDING_SOURCE_BUTTONS).
+   * Upload files and Skip always show; these show only once switched on.
+   */
+  sources: { github: boolean; gdrive: boolean };
+  /** The nest already has a recipe (or any seed), so "Pick what this nest is for" has nothing left to apply. */
+  recipe_set: boolean;
 }
 
 async function row(userId: string): Promise<OnboardingRow | null> {
@@ -119,16 +133,29 @@ async function upsert(userId: string, patch: Partial<Omit<OnboardingRow, "user_i
   ]);
 }
 
-async function ownedNests(userId: string): Promise<NestRef[]> {
+async function ownedNests(userId: string): Promise<OwnedNest[]> {
   return (await getDb().all(
     // A private channel's own nest (PO-1555) is the channel's, not a nest the
     // person set up: Getting started never points at it.
-    `SELECT id, name FROM nests
+    `SELECT id, name, created_at FROM nests
       WHERE user_id = ? AND archived_at IS NULL
         AND NOT EXISTS (SELECT 1 FROM container_nests cn WHERE cn.nest_id = nests.id)
       ORDER BY created_at DESC`,
     [userId],
-  )) as NestRef[];
+  )) as OwnedNest[];
+}
+
+/**
+ * The extra source buttons of the first run's "Add more sources" step. GitHub
+ * waits for the switch alone (public repositories need no app); Google Drive
+ * also needs this server's Drive client, or the button would lead nowhere.
+ */
+export function onboardingSources(): { github: boolean; gdrive: boolean } {
+  const on = new Set(config.ONBOARDING_SOURCE_BUTTONS);
+  return {
+    github: on.has("github"),
+    gdrive: on.has("gdrive") && !!config.GOOGLE_DRIVE_CLIENT_ID && !!config.GOOGLE_DRIVE_CLIENT_SECRET,
+  };
 }
 
 /** "<Name>'s nest", from the person's name, else their email's local part. */
@@ -209,10 +236,13 @@ export function isFirstRun(ownedNests: number, grantedNests: number): boolean {
 }
 
 export async function getOnboardingState(userId: string, baseUrl: string): Promise<OnboardingState> {
+  // Create my nest makes the nest before it records it as the onboarding nest: a read in between would
+  // answer show:false and drop the welcome screen mid-build. Wait for this person's pending run first.
+  await createMyNestChains.get(userId)?.catch(() => {});
   const enabled = config.ONBOARDING_ENABLED && config.AUTH_MODE !== "open" && userId !== ANON_USER_ID;
   const r = await row(userId);
   const owned = await ownedNests(userId);
-  let nest: NestRef | null = null;
+  let nest: OwnedNest | null = null;
   if (r?.nest_id) nest = owned.find((n) => n.id === r.nest_id) ?? null;
   if (!nest) nest = owned[0] ?? null;
   const sharedNests = (await listNestsGrantedTo(userId)).length;
@@ -231,7 +261,9 @@ export async function getOnboardingState(userId: string, baseUrl: string): Promi
     first_run: firstRun,
     shared_nests: sharedNests,
     dismissed,
-    nest: nest ? { ...nest, mcp_url: nestMcpUrl(base, nest.id), server_mcp_url: `${base}/mcp` } : null,
+    nest: nest
+      ? { id: nest.id, name: nest.name, created_at: nest.created_at, mcp_url: nestMcpUrl(base, nest.id), server_mcp_url: `${base}/mcp`, onboarding: nest.id === r?.nest_id }
+      : null,
     can_create_nest: await canCreateNests(userId),
     suggested_nest_name: await suggestedNestName(userId),
     server_url: base,
@@ -240,7 +272,16 @@ export async function getOnboardingState(userId: string, baseUrl: string): Promi
     hootie_enabled: config.HOOTIE_ENABLED,
     distill: { enabled: distillOn, model_available: modelAvailable, mode: distillOn && modelAvailable ? "server" : "agent" },
     connectors: { slack: await slackState(userId, nest?.id ?? null) },
+    sources: onboardingSources(),
+    recipe_set: nest ? await recipeSet(userId, nest.id) : false,
   };
+}
+
+/** Whether the nest has a recipe: a seed applied to it, or a pick for it already won (its apply may still run). */
+async function recipeSet(userId: string, nestId: string): Promise<boolean> {
+  const db = getDb();
+  if (await db.get("SELECT 1 AS x FROM surface_seed_applications WHERE nest_id = ?", [nestId])) return true;
+  return !!(await db.get("SELECT 1 AS x FROM user_onboarding WHERE user_id = ? AND substr(recipe_pick, 1, ?) = ?", [userId, nestId.length + 1, `${nestId}|`]));
 }
 
 export async function dismissOnboarding(userId: string): Promise<void> {
@@ -254,8 +295,9 @@ export async function reopenOnboarding(userId: string): Promise<void> {
 /**
  * One "Create my nest" at a time per person. The check-then-create below spans
  * several awaits, so a double click (or two tabs) would otherwise both see no
- * nest and make two. In-process is enough: the server is single-process, the
- * same assumption as the node write lock.
+ * nest and make two. The chain is in-process, the same scope as the node write
+ * lock: it covers one server process. With several replicas (Helm
+ * replicaCount > 1) another replica does not see it (API.md, GET /onboarding).
  */
 const createMyNestChains = new Map<string, Promise<unknown>>();
 
@@ -319,6 +361,80 @@ async function createMyNestOnce(userId: string, name: string | undefined, recipe
   await upsert(userId, { nest_id: nest.id });
   if (!recipe) return { id: nest.id, name: nest.name, created: true };
   return { id: nest.id, name: nest.name, created: true, recipe: await applyRecipe(nest.id, recipe, userId, { keyId, agentSurface }) };
+}
+
+/**
+ * "Pick what this nest is for" (the first run's recipe step): apply a recipe
+ * to the nest "Create my nest" made for the caller, after it already holds
+ * their website's drafts. Only that nest, only by its owner, and only once: a
+ * nest that already has a recipe (or any seed) is refused, so a second pick
+ * cannot stack two recipes. Blank applies nothing and records nothing on
+ * purpose: "Start blank" leaves the person free to add a recipe later, which
+ * is what "once" protects (one recipe per nest), not one answer per person.
+ * Serialized per person with "Create my nest", so a double click cannot apply
+ * twice; the recipe_pick UPDATE guards it across server processes.
+ */
+export function applyMyNestRecipe(
+  userId: string,
+  recipe: RecipeRef | null,
+  keyId: string | null = null,
+  agentSurface = false,
+): Promise<{ nest: NestRef; recipe: RecipeApplied | null }> {
+  const prev = (createMyNestChains.get(userId) ?? Promise.resolve()).catch(() => {});
+  const run = prev.then(() => applyMyNestRecipeOnce(userId, recipe, keyId, agentSurface));
+  createMyNestChains.set(userId, run);
+  void run
+    .catch(() => {})
+    .finally(() => {
+      if (createMyNestChains.get(userId) === run) createMyNestChains.delete(userId);
+    });
+  return run;
+}
+
+async function applyMyNestRecipeOnce(
+  userId: string,
+  recipe: RecipeRef | null,
+  keyId: string | null,
+  agentSurface: boolean,
+): Promise<{ nest: NestRef; recipe: RecipeApplied | null }> {
+  if (userId === ANON_USER_ID) throw new ForbiddenError("Sign in to set up a nest of your own.");
+  const r = await row(userId);
+  const nest = r?.nest_id
+    ? ((await getDb().get("SELECT id, name FROM nests WHERE id = ? AND user_id = ? AND archived_at IS NULL", [r.nest_id, userId])) as
+        | NestRef
+        | undefined)
+    : undefined;
+  if (!nest) throw new ValidationError("Create your nest first.");
+  if (!recipe) return { nest, recipe: null };
+  await assertRecipe(recipe, userId);
+  const db = getDb();
+  // A nest seeded another way (a recipe at creation, a seed applied by hand) keeps it.
+  const seeded = await db.get("SELECT 1 AS x FROM surface_seed_applications WHERE nest_id = ?", [nest.id]);
+  if (seeded) throw new ConflictError("This nest already has a recipe.");
+  // The pick itself is the guard: one conditional UPDATE wins, across server
+  // processes too (the per-person chain above only orders calls in this one).
+  // Keyed on the nest ("<nest id>|<recipe>"), so a pick for an earlier
+  // onboarding nest never blocks the one the person has now.
+  const pick = `${nest.id}|${recipe.libraryNestId ? `${recipe.libraryNestId}:${recipe.seedId}` : recipe.seedId}`;
+  const won = await db.run(
+    // An exact prefix test, not LIKE, so the comparison does not lean on wildcard rules.
+    "UPDATE user_onboarding SET recipe_pick = ? WHERE user_id = ? AND nest_id = ? AND (recipe_pick IS NULL OR substr(recipe_pick, 1, ?) <> ?)",
+    [pick, userId, nest.id, nest.id.length + 1, `${nest.id}|`],
+  );
+  if (!won.changes) throw new ConflictError("This nest already has a recipe.");
+  const free = () => db.run("UPDATE user_onboarding SET recipe_pick = NULL WHERE user_id = ? AND recipe_pick = ?", [userId, pick]);
+  let applied: RecipeApplied;
+  try {
+    applied = await applyRecipe(nest.id, recipe, userId, { keyId, agentSurface });
+  } catch (err) {
+    // applyRecipe reports failures in its result; anything thrown past it leaves nothing applied either.
+    await free();
+    throw err;
+  }
+  // A failed apply made nothing to keep: free the pick so the person can try again.
+  // A partial apply made something, so the pick stays and the nest keeps that recipe.
+  if (applied.status === "failed") await free();
+  return { nest, recipe: applied };
 }
 
 /** The caller must be able to read the nest; one message for every miss. */

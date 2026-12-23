@@ -15,6 +15,7 @@ import {
 } from "../governance/stewardship-service.js";
 import { resolveCallerEmail } from "../governance/access-guard.js";
 import { addCollaborator } from "./sharing-service.js";
+import { parseNote } from "../email-nest/share.js";
 import { assertCanGrant, permissionClass } from "../auth/seats.js";
 import { listNestPeople, mentionablePeople, mayNameByUserId } from "./people-service.js";
 import { setReaderMode } from "./service.js";
@@ -75,14 +76,18 @@ sharingRoutes.post("/collaborators", async (c) => {
     user_id?: string;
     email?: string;
     permission?: string;
+    welcome_email?: boolean;
+    note?: string;
   }>();
+  const note = parseNote(body.note);
+  if ("error" in note) throw new ValidationError(note.error);
 
   // An id names only someone the caller already works with; any other id
   // answers as one that belongs to nobody (rollup 4 red team R-1).
   if (body.user_id && !(await mayNameByUserId(c.get("userId"), body.user_id))) {
     throw new ValidationError("User not found");
   }
-  const collab = await addCollaborator({
+  const { collaborator: collab, email } = await addCollaborator({
     nestId: c.req.param("nestId")!,
     email: body.email,
     userId: body.user_id,
@@ -92,17 +97,19 @@ sharingRoutes.post("/collaborators", async (c) => {
     // (set by the access guard) — a write collaborator can't grant admin.
     callerPermission: c.get("nestPermission"),
     baseUrl: requestBaseUrl(c.req.url),
+    welcome: body.welcome_email !== false,
+    note: note.note,
   });
   // A sealed personal nest (Surfaces): sharing it is the owner's choice — say
   // plainly that it is no longer private to them alone (re-review R3-L1).
   const { sealedNest } = await import("../surfaces/sealed.js");
   if (await sealedNest(c.req.param("nestId")!)) {
     return c.json(
-      { collaborator: collab, warning: "This private nest is no longer private to you alone: the person you added can now open it." },
+      { collaborator: collab, email, warning: "This private nest is no longer private to you alone: the person you added can now open it." },
       201,
     );
   }
-  return c.json({ collaborator: collab }, 201);
+  return c.json({ collaborator: collab, email }, 201);
 });
 
 // PATCH /nests/:nestId/collaborators/:collabId — admin-only (access guard).

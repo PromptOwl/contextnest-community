@@ -177,6 +177,8 @@ export const TOOL_CLASSIFICATION: Record<string, ToolClassification> = {
   context_nest_stream: read("Read the nest's Stream", "Lists drafts in review, edits made outside the app, recent decisions and changes the caller can read (PO-1629)."),
   context_external_edit_decide: overwrite("Decide an outside edit", "Accepting commits an edit made outside the app as the document's new version; rejecting discards it."),
   context_nest_setup: read("Read nest setup", "Reads the nest's Setup: template, sources, agents, who can read it, where it opens."),
+  context_nest_email: overwrite("Nest email settings", "Reads, or replaces, how often you get emails about this nest and whether it can be asked by email."),
+  context_email_settings: overwrite("Email settings", "Reads, or replaces for yourself, how often you get email, your time zone and per-nest overrides."),
   context_opens_on: overwrite("Set the opening view", "Reads, or (owner/admin) replaces, which view the nest opens on: Chat, Documents or Stream."),
   context_set_visibility: access(overwriteOutside("Set nest visibility", "Replaces who can read the nest, up to anyone on the internet.")),
   // Public links (PO-1365): /p/<slug> pages on the open web.

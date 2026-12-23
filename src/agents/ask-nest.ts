@@ -77,6 +77,8 @@ import { emitChatEvent } from "../chat/events.js";
 import type { ConfirmAction } from "../hootie/cards.js";
 import { storedSteps, type RunHandle } from "./runs.js";
 import { ThreadAnswer, markAnswered, wasAnswered } from "./thread-answer.js";
+import { countedUserOf, dropAsk, finishAsk, reserveAsk } from "./ask-caps.js";
+import { docLink } from "../governance/title-resolver.js";
 
 /** Thread messages quoted to the model, newest MAX_THREAD_MESSAGES. */
 export const MAX_THREAD_MESSAGES = 30;
@@ -90,6 +92,8 @@ const MAX_QUESTION_CHARS = 4000;
  *  F12): the per-person budget bounds one asker, this bounds a team. */
 export const MAX_INFLIGHT_PER_NEST = 4;
 export const MAX_INFLIGHT_TOTAL = 16;
+/** The burst refusal an emailed question gets (PRD §5.4). */
+export const EMAIL_BURST = "You've asked a lot of questions in a short time. Try again in a few minutes.";
 const BUSY = "Hootie is busy with other questions right now — try again in a moment.";
 
 export interface AskCaller {
@@ -110,6 +114,9 @@ export interface AskInput {
   /** Post the answer (and any proposal cards) into the thread. Without a
    *  thread, a new post in the channel. */
   post?: boolean;
+  /** Placeless only: earlier questions and answers the asker had with the
+   *  nest (an email thread, PRD §5.3.8), fenced as quoted text. */
+  conversation?: string;
 }
 
 /** A change the turn proposed, as the card lists it. */
@@ -131,6 +138,10 @@ export interface AskResult {
   trail: { searches: number; reads: number; stopped: boolean };
   /** What shaped the answer (PO-1657). */
   shaped?: ShapedCard;
+  /** Asked without a place: nothing could be written (askText says so). */
+  read_only?: boolean;
+  /** The turn failed: `answer` is the "I couldn't answer" line. */
+  failed?: boolean;
 }
 
 // ─── Addressing ─────────────────────────────────────────────────────────
@@ -492,32 +503,100 @@ function track<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
 
 // ─── Entry points ───────────────────────────────────────────────────────
 
+/** Channels off: the text a place gets (the MCP tools' own switch text). */
+export const CHANNELS_OFF = "Channels are an experimental feature that is not enabled on this server (EXPERIMENTAL_AGENT_STREAM).";
+/** A post needs somewhere to go. */
+export const POST_NEEDS_PLACE = "Say where to post: pass `channel` or `thread`.";
+
+const given = (v: unknown) => v !== undefined && v !== null && v !== "";
+
 /**
- * Ask the nest from a conversation, as the caller (REST POST /ask and MCP
- * context_ask_nest). Throws NotFound (switch or Hootie off, not a member,
- * unreadable place), NoModelKeyError (503), AppError 429 (over budget),
- * ValidationError (no question).
+ * Ask the nest, as the caller (REST POST /ask and MCP context_ask_nest).
+ *
+ * With a place (`channel` or `thread`, team chat only): answered in that
+ * conversation, optionally posted there. Without one (Email a nest §5.8): a
+ * member asks the nest itself; read-only by construction (no write tools, so
+ * no proposals), never posted, and counted in the durable daily caps
+ * (ask-caps.ts) before a slot is reserved.
+ *
+ * Throws NotFound (Hootie off, not a member, unreadable place, channels off
+ * for a place), NoModelKeyError (503), AppError 429 (a cap, busy, over
+ * budget), ValidationError (no question, post without a place).
  */
-export async function askNest(caller: AskCaller, input: AskInput): Promise<AskResult> {
-  if (!config.EXPERIMENTAL_AGENT_STREAM || !config.HOOTIE_ENABLED) throw new NotFoundError("Not found");
-  if (!resolveModelCredential()) throw new NoModelKeyError();
-  const place = await resolvePlace(caller, input);
+export async function askNest(caller: AskCaller & { surface?: "mcp" | "rest" | "email" }, input: AskInput): Promise<AskResult> {
+  if (!config.HOOTIE_ENABLED) throw new NotFoundError("Not found");
+  const placed = given(input.thread) || given(input.channel);
+  if (!placed && input.post === true) throw new ValidationError(POST_NEEDS_PLACE);
+  if (placed && !config.EXPERIMENTAL_AGENT_STREAM) throw new NotFoundError(CHANNELS_OFF);
+  let place: Place | null = null;
+  if (placed) place = await resolvePlace(caller, input);
+  else if (!(await isNestMember(caller.nestId, caller.userId))) throw new NotFoundError("Not found");
   const question = questionOf(typeof input.question === "string" ? input.question : "");
   if (!question) throw new ValidationError("question is required");
   if (question.length > MAX_QUESTION_CHARS) throw new ValidationError(`question is too long (max ${MAX_QUESTION_CHARS} characters)`);
-  if (input.post === true) {
+  if (!resolveModelCredential()) throw new NoModelKeyError();
+  if (place && input.post === true) {
     // Posting the answer is a post: the channel's rule applies (archived
     // channel or nest, not a member) before any model call.
     const refusal = await channelPostRefusal(caller.nestId, place.nodeId, caller.userId, caller.userEmail);
     if (refusal) throw refusal.status === 409 ? new ConflictError(refusal.error) : new ForbiddenError(refusal.error);
   }
+  // Placeless: the durable caps first (reserved atomically), then the slot (§5.8 order).
+  let askId: string | null = null;
+  if (!place) {
+    const counted = await countedUserOf(caller.userId);
+    const r = await reserveAsk({ surface: caller.surface ?? "rest", userId: caller.userId, countedUserId: counted, nestId: caller.nestId });
+    if ("refusal" in r) throw new AppError(429, r.refusal);
+    askId = r.id;
+  }
   // Slot first: a BUSY refusal doesn't spend the asker's budget.
-  if (!reserveSlot(caller.nestId)) throw new AppError(429, BUSY);
+  const refuse = async (message: string) => {
+    if (askId) await dropAsk(askId);
+    throw new AppError(429, message);
+  };
+  if (!reserveSlot(caller.nestId)) return refuse(BUSY);
   if (!tryConsume(`hootie:${caller.userId}`, CHAT_BUDGET)) {
     releaseSlot(caller.nestId);
-    throw new AppError(429, "Too many questions in a short time — give it a few minutes.");
+    return refuse(caller.surface === "email" ? EMAIL_BURST : "Too many questions in a short time — give it a few minutes.");
   }
-  return track((signal) => answerAndMaybePost(caller, place, question, null, input.post === true, signal).finally(() => releaseSlot(caller.nestId)));
+  if (place) {
+    const at = place;
+    return track((signal) => answerAndMaybePost(caller, at, question, null, input.post === true, signal).finally(() => releaseSlot(caller.nestId)));
+  }
+  const reserved = askId!;
+  return track(async (signal) => {
+    let status = "failed";
+    try {
+      const r = await answerPlaceless(caller, question, signal, typeof input.conversation === "string" ? input.conversation : "");
+      status = r.failed ? "failed" : "answered";
+      return r;
+    } finally {
+      releaseSlot(caller.nestId);
+      await finishAsk(reserved, status);
+    }
+  });
+}
+
+/** A placeless turn: no conversation, nowhere to post, no write tools. */
+async function answerPlaceless(caller: AskCaller, question: string, signal: AbortSignal, conversation = ""): Promise<AskResult> {
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(), turnDeadline.ms(EFFORT_PRESETS[DEFAULT_EFFORT]));
+  (timer as { unref?: () => void }).unref?.();
+  try {
+    const outcome = await runTurn(caller, question, conversation, AbortSignal.any([signal, deadline.signal]), { writes: false, postsIn: null });
+    return {
+      answer: outcome.failed ? couldNotAnswer(outcome.answer) : outcome.answer,
+      cited: outcome.cited.map((n) => ({ id: n.id, title: n.title })),
+      proposals: [],
+      posted: null,
+      trail: outcome.trail,
+      read_only: true,
+      ...(outcome.failed ? { failed: true } : {}),
+      ...(outcome.shaped ? { shaped: outcome.shaped } : {}),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function answerAndMaybePost(
@@ -721,7 +800,7 @@ export function crewBudget(userId: string): boolean {
 }
 
 /** For a tool's text: the answer with its citations listed. */
-export function askText(r: AskResult): string {
+export function askText(r: AskResult, nest?: { nestId: string; baseUrl?: string }): string {
   const name = effectiveHootieBrand().name;
   const lines = [r.answer.trim()];
   if (r.cited.length) lines.push("", `Cited: ${r.cited.map((c) => `${c.title} (${c.id})`).join("; ")}.`);
@@ -740,6 +819,10 @@ export function askText(r: AskResult): string {
     );
   }
   if (r.posted) lines.push("", `Posted in ${r.posted.channel ? `#${r.posted.channel}` : r.posted.node_id}, thread ${r.posted.thread_id} (message ${r.posted.message_id}).`);
+  if (r.read_only && nest) {
+    const open = docLink(nest.nestId, undefined, nest.baseUrl);
+    lines.push("", `Read-only: nothing in the nest was changed.${open ? ` To make changes, open the nest: ${open}` : ""}`);
+  }
   return lines.join("\n");
 }
 

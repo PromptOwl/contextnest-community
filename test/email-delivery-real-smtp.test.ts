@@ -5,7 +5,8 @@
  * own sink, tests/e2e-server/smtp-sink.mjs, which records and delivers
  * nothing), when an admin invites a person by email and an author asks the
  * reviewers to review a draft, each recipient gets exactly one email with a
- * working link. Nothing is mocked between the app and the SMTP socket, so the
+ * working link. A review request is a "needs you" email: the email gate sends
+ * it when its 15-minute window closes (Email a nest, PO-1936), one per person. Nothing is mocked between the app and the SMTP socket, so the
  * address parsing, the envelope, the header encoding and the transport options
  * are nodemailer's own: the parts the upgrade changes.
  *
@@ -22,7 +23,7 @@ import { readMessage } from "../tests/src/lib/mail_sink_api.js";
 
 const ADMIN = "po1811-mail-admin@example.com";
 const FROM = "nest@po1811-mail.test";
-const ENV_KEYS = ["SMTP_URL", "NOTIFY_EMAIL_FROM", "NOTIFY_EMAIL_TO", "NOTIFY_DEBOUNCE_MS", "EMAIL_PROVIDER"] as const;
+const ENV_KEYS = ["SMTP_URL", "NOTIFY_EMAIL_FROM", "NOTIFY_EMAIL_TO", "NOTIFY_DEBOUNCE_MS", "EMAIL_PROVIDER", "PUBLIC_BASE_URL"] as const;
 
 let env: ReturnType<typeof setupTestEnv>;
 let app: any;
@@ -33,6 +34,24 @@ const saved: Record<string, string | undefined> = {};
 
 const settle = (ms = 400) => new Promise((r) => setTimeout(r, ms));
 const addressedTo = (email: string) => sink.messages.filter((m) => m.to.some((a) => a.toLowerCase() === email.toLowerCase()));
+
+/** Run `submit` on a weekday mid-morning (outside quiet hours), then close the "needs you" window. */
+async function throughTheGate(submit: () => Promise<void>) {
+  const at = new Date(Date.now() + 24 * 3_600_000);
+  at.setUTCHours(15, 0, 0, 0); // 10:00 or 11:00 in New York, the default zone
+  while ([0, 6].includes(at.getUTCDay())) at.setUTCDate(at.getUTCDate() + 1);
+  vi.useFakeTimers({ toFake: ["Date"], now: at });
+  try {
+    await submit();
+    await settle();
+    expect(sink.messages.map((m) => m.to), "nothing is mailed at the event").toEqual([]);
+    vi.setSystemTime(new Date(at.getTime() + 16 * 60_000));
+    const { emailGateTick } = await import("../src/notify/email-gate.js");
+    await emailGateTick();
+  } finally {
+    vi.useRealTimers();
+  }
+}
 
 /** The message log's email rows matching `q` (subject or recipient). */
 async function loggedEmails(q: string) {
@@ -50,6 +69,7 @@ beforeAll(async () => {
   sinkUrl = `smtp://127.0.0.1:${(sink.address() as AddressInfo).port}`;
   process.env.SMTP_URL = sinkUrl;
   process.env.NOTIFY_EMAIL_FROM = FROM;
+  process.env.PUBLIC_BASE_URL = "http://localhost"; // the gate sends nothing without it
   delete process.env.NOTIFY_EMAIL_TO;
   delete process.env.EMAIL_PROVIDER;
   process.env.NOTIFY_DEBOUNCE_MS = "10";
@@ -107,7 +127,7 @@ describe("PO-1811 email delivery over real SMTP", () => {
     expect(rows.map((r) => r.status)).toEqual(["sent"]);
   });
 
-  it("EX-3 a review request sends one message whose recipients are each reviewer once (plus the sender's own To copy)", async () => {
+  it("EX-3 a review request sends each reviewer one message of their own, when their needs-you window closes", async () => {
     // Given a nest whose two reviewers already have accounts.
     await resetAuthRateLimit();
     const r1 = "po1811-reviewer-one@example.com";
@@ -130,32 +150,34 @@ describe("PO-1811 email delivery over real SMTP", () => {
     sink.clearMessages();
 
     // When the author asks for review.
-    const submit = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${encodeURIComponent(doc.data.node.id)}/submit-review`, { note: "ready" }, adminKey);
-    expect(submit.status, JSON.stringify(submit.data)).toBeLessThan(300);
-    await vi.waitFor(() => expect(addressedTo(r1).length).toBeGreaterThan(0), { timeout: 15_000 });
+    await throughTheGate(async () => {
+      const submit = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${encodeURIComponent(doc.data.node.id)}/submit-review`, { note: "ready" }, adminKey);
+      expect(submit.status, JSON.stringify(submit.data)).toBeLessThan(300);
+    });
+    await vi.waitFor(() => expect([r1, r2].map((r) => addressedTo(r).length)).toEqual([1, 1]), { timeout: 15_000 });
     await settle();
 
-    // Then one message reaches the reviewers, each of them once, plus the sender's To copy.
-    const toReviewers = sink.messages.filter((m) => m.to.some((a) => [r1, r2].includes(a.toLowerCase())));
-    expect(toReviewers.length, `messages to the reviewers: ${JSON.stringify(sink.messages.map((m) => m.to))}`).toBe(1);
-    const envelope = toReviewers[0].to.map((a) => a.toLowerCase());
-    expect([...envelope].sort()).toEqual([FROM, r1, r2].sort());
-    const mail = readMessage(toReviewers[0]);
-    expect(mail.subject).toBe("Release plan is awaiting review");
-    // No reviewer sees another's address: they ride on the envelope only.
-    expect(mail.to).toBe(FROM);
-    expect(mail.headers.bcc).toBeUndefined();
-    expect(mail.headers.cc).toBeUndefined();
-    // And its link opens the document in the nest.
-    const link = mail.links.find((l) => l.includes(nestId));
-    expect(link, `links in the email: ${mail.links.join(", ")}`).toBeTruthy();
-    expect(new URL(link!).origin).toBe("http://localhost");
-    expect(decodeURIComponent(link!)).toContain(doc.data.node.id);
-    // And the message log holds it once, as sent, to both reviewers.
-    const rows = (await loggedEmails(r1)).filter((r) => recipientsOf(r).includes(r1) && /awaiting review/.test(r.subject ?? ""));
-    expect(rows.length, JSON.stringify(rows)).toBe(1);
-    expect(rows[0].status).toBe("sent");
-    expect(recipientsOf(rows[0]).sort()).toEqual([r1, r2].sort());
+    // Then each reviewer got exactly one message, addressed to them alone.
+    expect(sink.messages.map((m) => m.to.map((a) => a.toLowerCase())).sort()).toEqual([[r1], [r2]]);
+    for (const [reviewer, other] of [[r1, r2], [r2, r1]]) {
+      const raw = addressedTo(reviewer)[0];
+      const mail = readMessage(raw);
+      expect(mail.subject).toBe('Mail Admin needs you: review "Release plan"');
+      expect(mail.to).toContain(reviewer);
+      // No reviewer sees another's address.
+      expect(mail.headers.bcc).toBeUndefined();
+      expect(mail.headers.cc).toBeUndefined();
+      expect(raw.data.toLowerCase()).not.toContain(other);
+      expect(`${mail.text}${mail.html}`.toLowerCase()).not.toContain(other);
+      // And its link opens the document in the nest.
+      const link = mail.links.find((l) => decodeURIComponent(l).includes(doc.data.node.id));
+      expect(link, `links in the email: ${mail.links.join(", ")}`).toBeTruthy();
+      expect(new URL(link!).origin).toBe("http://localhost");
+      expect(link).toContain(nestId);
+      // And the message log holds it once, as sent, to that reviewer, without the nest's words (PO-1933 EX-68).
+      const rows = (await loggedEmails(reviewer)).filter((r) => recipientsOf(r).includes(reviewer));
+      expect(rows.map((r) => [r.status, recipientsOf(r), r.subject ?? null]), JSON.stringify(rows)).toEqual([["sent", [reviewer], null]]);
+    }
   });
 
   it("EX-3 the transport built from SMTP_URL carries the timeout and pool settings, and a non-ASCII subject decodes intact", async () => {
@@ -202,13 +224,15 @@ describe("PO-1811 email delivery over real SMTP", () => {
       const doc = await jsonRequest(app, "POST", `/nests/${nestId}/nodes`, { title, content: `# ${title}\n\nText.\n` }, adminKey);
       await settle(800);
       sink.clearMessages();
-      await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${encodeURIComponent(doc.data.node.id)}/submit-review`, {}, adminKey);
+      await throughTheGate(async () => {
+        await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${encodeURIComponent(doc.data.node.id)}/submit-review`, {}, adminKey);
+      });
       await vi.waitFor(() => expect(addressedTo(reviewer).length).toBeGreaterThan(0), { timeout: 15_000 });
       const raw = addressedTo(reviewer)[0];
       const subjectLine = /^Subject:.*(?:\r\n[ \t].*)*/im.exec(raw.data)?.[0] ?? "";
       // Then the header travels as 7-bit text and decodes to the exact title.
       expect(/^[\x20-\x7e\r\n\t]*$/.test(subjectLine), `raw header: ${subjectLine}`).toBe(true);
-      expect(readMessage(raw).subject).toBe(`${title} is awaiting review`);
+      expect(readMessage(raw).subject).toBe(`Mail Admin needs you: review "${title}"`);
     } finally {
       built.mockRestore();
       process.env.SMTP_URL = sinkUrl;
