@@ -208,7 +208,8 @@ describe("S3 context_ask_nest without a place (team chat off)", () => {
     const r = await callTool(app, "/mcp", "context_ask_nest", { nest: nestId, question: "What are the tiers?" }, tok);
     expect(r.isError).toBe(true);
     expect(r.all).toContain("DOCUMENT_NOT_FOUND");
-    expect(r.all).toContain("Not found");
+    // Refused at the nest gate, in the same words any non-member gets.
+    expect(r.all).toMatch(/not found/i);
     expect(model.calls).toHaveLength(0);
   });
 
