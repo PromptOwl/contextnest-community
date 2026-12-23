@@ -702,6 +702,13 @@ function engineToolSchema(op: string) {
   return { ...schema, properties };
 }
 
+/** An agent or skill node's construct block (PO-2043), stored as metadata.construct. */
+const CONSTRUCT_PROPERTY = {
+  type: "object",
+  description:
+    "Agent and skill nodes only: the construct block — name, tools, allowed-tools, reads, writes, mode, drive (communication | organization | delegation | observation | setup), source, runs (local | cloud). Each value a string or a list of strings; at most 4 KB. Replaces the stored block whole; null removes it.",
+};
+
 /**
  * The `view` argument of context_create / context_update (§1.12), taken from
  * the engine's own operation descriptor rather than written out here — the
@@ -1107,6 +1114,7 @@ export const TOOL_DEFINITIONS = [
             "Custom field values, field key → value (see context_fields for this nest's fields and their types). Validated against the definitions: select takes one option, multi_select a list of options, user an email on the nest, date YYYY-MM-DD, url an http(s) URL, checkbox true/false, number a number. null clears a field. Computed fields (time in status) can't be set.",
         },
         ...engineViewProperty("context_create"),
+        construct: CONSTRUCT_PROPERTY,
       },
       required: ["title", "content"],
     },
@@ -1220,6 +1228,7 @@ export const TOOL_DEFINITIONS = [
             "Custom field values, field key → value (see context_fields for this nest's fields and their types). Validated against the definitions: select takes one option, multi_select a list of options, user an email on the nest, date YYYY-MM-DD, url an http(s) URL, checkbox true/false, number a number. null clears a field; keys you leave out are untouched. Computed fields (time in status) can't be set.",
         },
         ...engineViewProperty("context_update"),
+        construct: CONSTRUCT_PROPERTY,
       },
       // Neither is required alone — one of them is (the engine catalog's
       // `.refine(id || title)`, which JSON Schema can't express here).
@@ -4081,6 +4090,7 @@ async function runTool(
                 folder: args.folder,
                 ...(args.fields !== undefined ? { fields: args.fields } : {}),
                 ...(args.view !== undefined ? { view: args.view } : {}),
+                ...(args.construct !== undefined ? { construct: args.construct } : {}),
               },
             ],
           },
@@ -4110,6 +4120,7 @@ async function runTool(
             ...taskFields,
             ...(args.fields !== undefined ? { fields: args.fields } : {}),
             ...(args.view !== undefined ? { view: args.view } : {}),
+            ...(args.construct !== undefined ? { construct: args.construct } : {}),
           },
           userEmail,
           // publish: false only makes the write stricter (a draft), never looser.
@@ -4206,6 +4217,7 @@ async function runTool(
             ...taskFields,
             ...(args.fields !== undefined ? { fields: args.fields } : {}),
             ...(args.view !== undefined ? { view: args.view } : {}),
+            ...(args.construct !== undefined ? { construct: args.construct } : {}),
           },
           userEmail,
         );

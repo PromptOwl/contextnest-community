@@ -3,6 +3,7 @@
  * disk + DB stay in lockstep across both surfaces. Handlers stay thin
  * (auth, parse, response shape); this module owns create/update/list.
  */
+import { parseConstruct, readConstruct, type Construct } from "./construct-fields.js";
 import { personaNames } from "../metacognition/managed.js";
 import { adminFolderRefusal, adminFolderPathRefusal } from "../surfaces/admin-folders.js";
 import { surfaceEditsHiddenFor, isHidden as isSurfaceHidden, HIDE_ALL as SURFACE_HIDE_ALL } from "../surfaces/draft-visibility.js";
@@ -890,6 +891,7 @@ export function toNodeResponse(node: ContextNode): NodeResponse {
         : undefined,
     model:
       (fm.metadata as any)?.model != null ? String((fm.metadata as any).model) : undefined,
+    ...(readConstruct(fm.metadata) ? { construct: readConstruct(fm.metadata) } : {}),
     prime: documentPrimeFlag(fm.metadata),
     always_include: documentAlwaysIncludeFlag(fm.metadata),
     ...(fm.type === "pdf" && fm.pdf ? { pdf: fm.pdf } : {}),
@@ -1994,6 +1996,11 @@ export interface CreateNodeInput extends TaskFieldsPatch {
    *  executes, its runtime label and its accountable owner, stored as
    *  `metadata.agent`. Agent nodes only. */
   agent?: { executes: string; runtime: string | null; owner: string };
+  /** One-line summary stored in frontmatter (engine `description`). */
+  description?: string;
+  /** Agent and skill nodes: the construct block (construct-fields.ts),
+   *  stored as `metadata.construct`. */
+  construct?: Construct | null;
 }
 
 export interface UpdateNodePatch extends TaskFieldsPatch {
@@ -2033,6 +2040,8 @@ export interface UpdateNodePatch extends TaskFieldsPatch {
   /** Replacement `view:` block (§1.12), for a node that is or is becoming
    *  type: view. Replaces the block wholesale; validated like create. */
   view?: unknown;
+  /** Agent and skill nodes: a replacement construct block; null removes it. */
+  construct?: Construct | null;
 }
 
 /**
@@ -2451,6 +2460,8 @@ async function createNodeOnce(
     throw new ValidationError(`a PDF upload creates a "pdf" node, not "${requestedType}"`);
   }
   if (input.view !== undefined) assertViewBlock(input.view, requestedType);
+  const construct = parseConstruct(input.construct, requestedType);
+  const description = input.description ? normalizeDescription(input.description) : undefined;
 
   assertModelId(input.model);
   for (const field of ["schedule", "model"] as const) {
@@ -2542,6 +2553,7 @@ async function createNodeOnce(
       ...(input.alwaysInclude === undefined ? {} : { always_include: input.alwaysInclude }),
       ...(input.original ? { original: input.original } : {}),
       ...(input.agent && input.type === "agent" ? { agent: input.agent } : {}),
+      ...(construct ? { construct } : {}),
       ...(input.sourceThread
         ? { source_thread: { node_id: input.sourceThread.node_id, thread_id: input.sourceThread.thread_id } }
         : {}),
@@ -2665,6 +2677,7 @@ async function createNodeOnce(
               ...(tags.length ? { tags } : {}),
               ...(input.status ? { status: input.status } : {}),
               ...(input.view !== undefined ? { view: input.view } : {}),
+              ...(description ? { description } : {}),
               metadata,
               publish: published,
               ...(publishNote ? { note: publishNote } : {}),
@@ -3449,8 +3462,9 @@ export async function updateNode(
           const metadata = { ...(node.frontmatter.metadata as any) };
           delete metadata.schedule;
           delete metadata.model;
+          delete metadata.construct;
           node = { ...node, frontmatter: { ...node.frontmatter, metadata } };
-          opInput.metadata = { ...(opInput.metadata as object), schedule: null, model: null };
+          opInput.metadata = { ...(opInput.metadata as object), schedule: null, model: null, construct: null };
         }
         node = { ...node, frontmatter: { ...node.frontmatter, type: patch.type as any } };
         opInput.type = patch.type;
@@ -3460,6 +3474,15 @@ export async function updateNode(
         assertViewBlock(patch.view, String(node.frontmatter.type || "document"));
         node = { ...node, frontmatter: { ...node.frontmatter, view: patch.view as any } };
         opInput.view = patch.view;
+      }
+      if (patch.construct !== undefined) {
+        // Validated against the type the node is becoming; replaced whole.
+        const construct = parseConstruct(patch.construct, String(node.frontmatter.type || "document"));
+        const metadata = { ...(node.frontmatter.metadata as any) };
+        if (construct) metadata.construct = construct;
+        else delete metadata.construct;
+        node = { ...node, frontmatter: { ...node.frontmatter, metadata } };
+        opInput.metadata = { ...(opInput.metadata as object), construct };
       }
       if (patch.schedule !== undefined) {
         if (!isRunnableType(node.frontmatter.type)) {

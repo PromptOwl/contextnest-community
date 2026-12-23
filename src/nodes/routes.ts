@@ -113,6 +113,11 @@ function viewFromBody(body: Record<string, unknown>): { view?: unknown } {
   return body.view === undefined ? {} : { view: body.view };
 }
 
+/** An agent or skill node's construct block (PO-2043); validated by the service. */
+function constructFromBody(body: Record<string, unknown>): { construct?: any } {
+  return body.construct === undefined ? {} : { construct: body.construct };
+}
+
 /** `?field.<key>=<value>` query params → the list's field filters. */
 function fieldFiltersFromQuery(q: Record<string, string>): Record<string, string> | undefined {
   const out: Record<string, string> = {};
@@ -300,6 +305,8 @@ nodeRoutes.post("/", async (c) => {
     parent?: string | null;
     fields?: Record<string, unknown>;
     view?: unknown;
+    description?: string;
+    construct?: unknown;
   }>();
 
   if (!body.title || !body.content) {
@@ -376,11 +383,13 @@ nodeRoutes.post("/", async (c) => {
             status: body.status,
             schedule: body.schedule,
             model: body.model,
+            description: body.description,
             folder: body.folder,
             prime: body.prime,
             alwaysInclude: body.always_include,
             ...customFieldsFromBody(body),
             ...viewFromBody(body),
+            ...constructFromBody(body),
           },
         ],
       },
@@ -399,6 +408,7 @@ nodeRoutes.post("/", async (c) => {
       status: body.status,
       schedule: body.schedule,
       model: body.model,
+      description: body.description,
       folder: body.folder,
       prime: body.prime,
       alwaysInclude: body.always_include,
@@ -406,6 +416,7 @@ nodeRoutes.post("/", async (c) => {
       ...taskFieldsFromInput(body),
       ...customFieldsFromBody(body),
       ...viewFromBody(body),
+            ...constructFromBody(body),
     },
     authorEmail,
   );
@@ -1078,6 +1089,7 @@ nodeRoutes.patch("/:nodeId{.+}", async (c) => {
       ...taskFieldsFromInput(body),
       ...customFieldsFromBody(body),
       ...viewFromBody(body),
+            ...constructFromBody(body),
     },
     authorEmail,
   );
