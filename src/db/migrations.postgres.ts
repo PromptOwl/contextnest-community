@@ -159,6 +159,7 @@ export const HISTORICAL_MIGRATIONS = [
   "114_distill_job_schedule",
   "121_account_notices",
   "123_surface_approval_dms",
+  "128_node_versions_read_index",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -202,6 +203,12 @@ const ONLINE_INDEXES: OnlineIndex[] = [
     replaces: "idx_notifications_user",
   },
   { name: "idx_notifications_subject", on: "notifications(subject_id)" },
+  // Migration 128 parity (PO-2058): covering index for the document list reads.
+  {
+    name: "idx_versions_read",
+    on: "node_versions(nest_id, node_id, version, author, status)",
+    replaces: "idx_versions_node",
+  },
 ];
 
 type IndexState = "absent" | "invalid" | "valid";
@@ -492,7 +499,6 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
       UNIQUE(nest_id, node_id, version)
     );
     ALTER TABLE node_versions ADD COLUMN IF NOT EXISTS client_json TEXT;
-    CREATE INDEX IF NOT EXISTS idx_versions_node ON node_versions(nest_id, node_id);
     -- Migration 034 (SQLite): the /me/drafts lookup — author + status.
     CREATE INDEX IF NOT EXISTS idx_versions_author_status
       ON node_versions(author, status);

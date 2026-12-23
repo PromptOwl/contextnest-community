@@ -202,7 +202,6 @@ export function runMigrations(db: Database.Database): void {
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       UNIQUE(nest_id, node_id, version)
     );
-    CREATE INDEX IF NOT EXISTS idx_versions_node ON node_versions(nest_id, node_id);
 
     -- Approved version pinning (which version AI tools serve)
     CREATE TABLE IF NOT EXISTS approved_versions (
@@ -3221,6 +3220,19 @@ export function runMigrations(db: Database.Database): void {
       if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
     })();
     recordMigration("123_surface_approval_dms");
+  }
+
+  // 128: covering index for the document list reads (PO-2058). The status,
+  //   last-editor and authorship queries group node_versions per node and read
+  //   version, author and status: served from the index, not the table.
+  //   idx_versions_node is a prefix of UNIQUE(nest_id, node_id, version), so it goes.
+  if (!hasMigration("128_node_versions_read_index")) {
+    db.exec(`
+      DROP INDEX IF EXISTS idx_versions_node;
+      CREATE INDEX IF NOT EXISTS idx_versions_read
+        ON node_versions(nest_id, node_id, version, author, status);
+    `);
+    recordMigration("128_node_versions_read_index");
   }
 }
 
