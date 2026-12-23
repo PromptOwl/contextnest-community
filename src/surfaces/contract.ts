@@ -225,6 +225,8 @@ export interface SurfaceConnector {
   readonly surface: Surface;
   /** Signature / JWT / provider auth; constant-time compare; replay window. */
   verify(request: Request): Promise<VerifyResult>;
+  /** The surface's own feature switch, when it has one: off, it takes no approval messages. */
+  enabled?(): boolean;
   normalize(event: unknown): SurfaceMessage[] | SurfaceSignal;
   members(install: SurfaceInstallRef, conversation: string): Promise<MembersResult>;
   /** Profile lookup for auto-match (Slack users.info, Teams member API). */
