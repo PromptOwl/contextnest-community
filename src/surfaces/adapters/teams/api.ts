@@ -18,8 +18,12 @@ import { getSecret } from "../../services/secret-store.js";
 export const GRAPH_API = "https://graph.microsoft.com/v1.0/";
 const SCOPES = { bot: "https://api.botframework.com/.default", graph: "https://graph.microsoft.com/.default" } as const;
 
-/** Bot Connector hosts Teams uses (public and government clouds). Anything else is refused. */
-const SERVICE_HOSTS = ["smba.trafficmanager.net", "smba.infra.gcc.teams.microsoft.com", "smba.infra.gov.teams.microsoft.us", "smba.infra.dod.teams.microsoft.us"];
+/**
+ * The Bot Connector host of the public Microsoft cloud. Government clouds
+ * (GCC, GCC High, DoD) sign with other keys this server doesn't fetch, so
+ * they are refused: public cloud only.
+ */
+const SERVICE_HOSTS = ["smba.trafficmanager.net"];
 
 export function allowedServiceUrl(url: unknown): url is string {
   if (typeof url !== "string") return false;

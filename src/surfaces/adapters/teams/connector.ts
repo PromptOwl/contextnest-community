@@ -26,7 +26,7 @@ import type {
   VerifyResult,
 } from "../../contract.js";
 import { SurfaceRateLimited } from "../../contract.js";
-import type { CardModel } from "../../core/card-model.js";
+import type { CardModel, CardOutcome } from "../../core/card-model.js";
 import { nameableReviewers } from "../../core/reviewers.js";
 import { REMEMBER_RE, SKIP_ME_RE } from "../../core/gate.js";
 import { getInstall, type InstallRow } from "../../services/install-store.js";
@@ -37,7 +37,7 @@ import { logCaught } from "../../log.js";
 import { botCall, graphGet, seg, teamsErrorCode } from "./api.js";
 import { verifyBotToken } from "./verify.js";
 import { adaptiveCard, attachment, defuse, proposalCard, type Audience } from "./cards.js";
-import { bfIdFor, channelRef, rememberUser, serviceUrlFor } from "./refs.js";
+import { bfIdFor, cardOf, channelRef, rememberCard, rememberUser, serviceUrlFor } from "./refs.js";
 
 type Card = Record<string, any>;
 const MAX_MEMBER_PAGES = 50;
@@ -178,17 +178,28 @@ export async function channelCard(installId: string, view: ProposalView): Promis
   return resolveCard(installId, proposalCard(m, a));
 }
 
-// Idempotency per proposal (the contract) and the last card each proposal showed
-// (an invoke answers with it). ponytail: per-server memory, bounded.
-const posted = new Map<string, { ref: CardRef; installId: string; card?: Card }>();
-function remember(proposalId: string, v: { ref: CardRef; installId: string; card?: Card }) {
-  posted.delete(proposalId);
-  posted.set(proposalId, v);
-  while (posted.size > 2000) posted.delete(posted.keys().next().value!);
+/**
+ * The card a proposal shows now, rebuilt from the database (any instance,
+ * after a restart): the decided card when `outcome` is given, else the base card.
+ */
+export async function cardFor(installId: string, proposalId: string, outcome: CardOutcome | null = null): Promise<Card | null> {
+  const { getProposal, getItems, buildCardModel } = await import("../../services/card-service.js");
+  const { getBindingRow } = await import("../../services/binding-service.js");
+  const p = await getProposal(proposalId);
+  const b = p ? await getBindingRow(p.binding_id) : null;
+  if (!p || !b || b.install_id !== installId) return null;
+  const m = await buildCardModel(p, b, await getItems(p.id), outcome);
+  const a = m.outcome ? { names: null, userIds: [] } : await audienceFor(installId, p.id);
+  return resolveCard(installId, proposalCard(m, a));
 }
-/** The card a proposal last showed in the channel, if this server rendered it. */
-export function lastCard(proposalId: string): Card | null {
-  return posted.get(proposalId)?.card ?? null;
+
+/** The card already posted for this proposal (idempotency, AC-CON-01): the proposal row, else the adapter's record. */
+async function postedRef(installId: string, proposalId: string): Promise<CardRef | null> {
+  const { getProposal, parseRef } = await import("../../services/card-service.js");
+  const p = await getProposal(proposalId);
+  const fromRow = p ? parseRef(p.card_ref) : null;
+  if (fromRow && fromRow.surface === "teams") return fromRow;
+  return (await cardOf(proposalId, installId))?.ref ?? null;
 }
 
 async function installOf(installId: string): Promise<InstallRow> {
@@ -239,13 +250,16 @@ function profileOf(m: Record<string, any>, tenant: string): SurfaceUserProfile {
   const memberTenant = typeof m.tenantId === "string" ? m.tenantId : null;
   const guest = String(m.userRole ?? "").toLowerCase() === "guest";
   const home = !!memberTenant && memberTenant === tenant;
+  const upn = typeof m.userPrincipalName === "string" && m.userPrincipalName.includes("@") ? m.userPrincipalName : null;
+  const mail = typeof m.email === "string" && m.email.includes("@") ? m.email : null;
   return {
     surface_user_id: String(m.aadObjectId),
     home_team_id: memberTenant,
     enterprise_id: null,
-    email: typeof m.email === "string" ? m.email : typeof m.userPrincipalName === "string" ? m.userPrincipalName : null,
-    // The tenant manages its members' addresses; a guest's or another tenant's is not vouched for.
-    email_confirmed: home && !guest ? true : null,
+    // Only the sign-in name (UPN) of a member of the install's own tenant is vouched
+    // for; Entra `mail` can be set by others, so it waits for review (as an unconfirmed Slack email).
+    email: upn ?? mail,
+    email_confirmed: home && !guest && !!upn ? true : null,
     is_restricted: guest,
     is_ultra_restricted: false,
     is_stranger: !home,
@@ -260,20 +274,26 @@ export function createTeamsConnector(): SurfaceConnector {
   return {
     surface: "teams",
 
-    /** /surfaces/teams/:installId/messages with a Bot Framework JWT for that install's app. */
+    /**
+     * /surfaces/teams/:installId/messages: a Bot Framework JWT for that install's
+     * app (else 401), from the bound tenant — or, before the claim, the tenant
+     * the credentials name (else 403).
+     */
     async verify(request: Request): Promise<VerifyResult> {
       const m = MESSAGES_PATH.exec(new URL(request.url).pathname);
-      if (!m) return { ok: false, status: 404 };
-      const install = await getInstall(m[1]);
-      if (!install || install.surface !== "teams") return { ok: false, status: 404 };
+      const install = m ? await getInstall(m[1]) : null;
+      if (!install || install.surface !== "teams" || (install.status !== "pending" && install.status !== "active")) return { ok: false, status: 401 };
       let activity: Record<string, any> = {};
       try {
         activity = (await request.clone().json()) as Record<string, any>;
       } catch {
-        return { ok: false, status: 400 };
+        activity = {};
       }
-      const ok = await verifyBotToken(request.headers.get("authorization"), await getSecret(install.id, "app_id"), activity.serviceUrl);
-      return ok ? { ok: true, install_id: install.id } : { ok: false, status: 401 };
+      if (!(await verifyBotToken(request.headers.get("authorization"), await getSecret(install.id, "app_id"), activity.serviceUrl))) return { ok: false, status: 401 };
+      const tenant = activityTenant(activity);
+      const want = install.status === "active" ? install.tenant_key : await getSecret(install.id, "tenant_id");
+      if (!tenant || !want || tenant !== want) return { ok: false, status: 403 };
+      return { ok: true, install_id: install.id };
     },
 
     normalize(event: unknown) {
@@ -350,23 +370,20 @@ export function createTeamsConnector(): SurfaceConnector {
     },
 
     async postProposal(binding: BindingRef, view: ProposalView): Promise<CardRef> {
-      const seen = posted.get(view.proposal_id);
-      if (seen) return seen.ref;
+      const seen = await postedRef(binding.install_id, view.proposal_id);
+      if (seen) return seen;
       const card = await channelCard(binding.install_id, view);
       const r = await postTo(binding.install_id, binding.conversation_id, view.thread_ref ?? null, { attachments: [attachment(card)] });
       const ref: CardRef = { surface: "teams", conversation: r.conversation, message_ref: r.id };
-      remember(view.proposal_id, { ref, installId: binding.install_id, card });
+      await rememberCard(binding.install_id, view.proposal_id, { surface: "teams", conversation: ref.conversation, message_ref: ref.message_ref });
       return ref;
     },
 
     async updateProposal(ref: CardRef, view: ProposalView): Promise<void> {
-      let installId = posted.get(view.proposal_id)?.installId ?? null;
-      if (!installId) {
-        const { getProposal } = await import("../../services/card-service.js");
-        const { getBindingRow } = await import("../../services/binding-service.js");
-        const p = await getProposal(view.proposal_id);
-        installId = p ? ((await getBindingRow(p.binding_id))?.install_id ?? null) : null;
-      }
+      const { getProposal } = await import("../../services/card-service.js");
+      const { getBindingRow } = await import("../../services/binding-service.js");
+      const p = await getProposal(view.proposal_id);
+      const installId = (p ? (await getBindingRow(p.binding_id))?.install_id : null) ?? (await cardOf(view.proposal_id))?.install_id ?? null;
       if (!installId) return;
       const card = await channelCard(installId, view);
       // In place (AC-TMS-10): updateActivity on the card's own conversation and id.
@@ -375,7 +392,6 @@ export function createTeamsConnector(): SurfaceConnector {
         id: ref.message_ref,
         attachments: [attachment(card)],
       });
-      remember(view.proposal_id, { ref, installId, card });
     },
 
     async deleteProposal(install: SurfaceInstallRef, ref: CardRef): Promise<void> {

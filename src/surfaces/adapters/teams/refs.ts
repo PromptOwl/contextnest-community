@@ -21,6 +21,30 @@ async function upsert(installId: string, kind: "install" | "channel" | "user", r
   );
 }
 
+/** The card posted for a proposal (kind `card`): written right after the post, before anything else. */
+export async function rememberCard(installId: string, proposalId: string, ref: { surface: "teams"; conversation: string; message_ref: string }): Promise<void> {
+  await getDb().run(
+    `INSERT INTO surface_teams_refs (install_id, kind, ref_id, card_ref, updated_at) VALUES (?, 'card', ?, ?, ?)
+     ON CONFLICT (install_id, kind, ref_id) DO UPDATE SET card_ref = excluded.card_ref, updated_at = excluded.updated_at`,
+    [installId, proposalId, JSON.stringify(ref), now()],
+  );
+}
+
+/** The card already posted for a proposal, and its install. */
+export async function cardOf(proposalId: string, installId?: string): Promise<{ install_id: string; ref: { surface: "teams"; conversation: string; message_ref: string } } | null> {
+  const r = (await getDb().get(
+    `SELECT install_id, card_ref FROM surface_teams_refs WHERE kind = 'card' AND ref_id = ?${installId ? " AND install_id = ?" : ""} ORDER BY updated_at DESC LIMIT 1`,
+    installId ? [proposalId, installId] : [proposalId],
+  )) as { install_id: string; card_ref: string | null } | undefined;
+  if (!r?.card_ref) return null;
+  try {
+    const ref = JSON.parse(r.card_ref);
+    return typeof ref?.message_ref === "string" && typeof ref?.conversation === "string" ? { install_id: r.install_id, ref: { surface: "teams", conversation: ref.conversation, message_ref: ref.message_ref } } : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface ChannelRef {
   channel_id: string;
   team_id: string | null;

@@ -7,7 +7,8 @@
  *  - issuer https://api.botframework.com, audience = this install's app id;
  *  - not expired (5 minutes of clock skew);
  *  - its `serviceurl` claim equals the activity's serviceUrl, and that URL is
- *    an allowlisted Bot Connector host.
+ *    the public-cloud Bot Connector host (public cloud only: the keys come
+ *    from the public-cloud metadata, so government clouds are refused).
  *
  * The OpenID document and the keys are fetched with fetch (no SDK) and kept
  * for a day; an unknown key id refreshes them at most once every 5 minutes.

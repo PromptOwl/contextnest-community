@@ -27,7 +27,7 @@ import { readMeta, signMeta } from "../../services/signed-meta.js";
 import { logCaught } from "../../log.js";
 import { botCall, seg, forgetTokens } from "./api.js";
 import { ADAPTIVE, VERB, confirmCard, editFormCard, proposalCard, rejectFormCard } from "./cards.js";
-import { activityTenant, audienceFor, lastCard, normalizeTeams, resolveCard, splitConversation, teamsText } from "./connector.js";
+import { activityTenant, audienceFor, cardFor, normalizeTeams, resolveCard, splitConversation, teamsText } from "./connector.js";
 import { rememberActivity, rememberChannel, rememberUser, teamChannels } from "./refs.js";
 
 type Card = Record<string, any>;
@@ -212,7 +212,10 @@ async function conversationUpdate(install: InstallRow, a: Record<string, any>): 
 async function channelActivity(install: InstallRow, a: Record<string, any>): Promise<void> {
   const out = normalizeTeams(a);
   if (!Array.isArray(out) || !out.length) return;
-  const eventId = `${a.type}:${String(a.id ?? "").slice(0, 90)}`;
+  // An edit is keyed on its time and text too: every edit of a message reaches the
+  // buffer (the latest text replaces what an earlier edit removed), a redelivery doesn't.
+  const version = a.type === "messageUpdate" ? `:${sha(`${String(a.timestamp ?? "")}\n${String(a.text ?? "")}`).slice(0, 24)}` : "";
+  const eventId = `${a.type}:${String(a.id ?? "").slice(0, 80)}${version}`;
   const seen = await getDb().run(
     "INSERT INTO surface_events_seen (install_id, event_id, received_at, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (install_id, event_id) DO NOTHING",
     [install.id, eventId, iso(), iso()],
@@ -252,7 +255,8 @@ function confirmValue(blocks: unknown[] | undefined): string | null {
 /** Answer a click from what the commit path said. */
 async function answer(install: InstallRow, proposalId: string | null, r: CommitResult | null, notes: Array<{ text: string; blocks?: unknown[] }>): Promise<ActivityResult> {
   if (r?.status === "done" && proposalId) {
-    const card = lastCard(proposalId);
+    // Rebuilt from the database: right on any instance and after a restart.
+    const card = await cardFor(install.id, proposalId, r.outcome);
     if (card) return cardBody(card);
   }
   const last = notes[notes.length - 1];
@@ -338,8 +342,7 @@ async function refreshFor(c: Click, proposalId: string | null): Promise<Activity
   if (!p || !b || b.install_id !== c.install.id || b.conversation_id !== c.origin.channel_id) return messageBody(orgOnly());
   const pending = (await getItems(p.id)).filter((i) => i.state === "pending");
   if (p.state !== "posted" || !pending.length) {
-    const card = lastCard(p.id);
-    return card ? cardBody(card) : messageBody("This proposal was already decided.");
+    return messageBody("This proposal was already decided.");
   }
   const link = await activeLink(c.install.id, c.user);
   const canEdit = link ? await reviewerCanEdit(p.nest_id, link.community_user_id, pending) : false;
@@ -361,6 +364,7 @@ async function openForm(c: Click, verb: "edit" | "reject", proposalId: string, o
     t: c.tenant,
     v: verb,
     l: (await activeLink(c.install.id, c.user))?.id,
+    s: c.install.id,
     x: Date.now() + 60 * 60_000,
   });
   if (!meta) return messageBody("Editing isn't available on this server right now.");
@@ -371,9 +375,9 @@ async function openForm(c: Click, verb: "edit" | "reject", proposalId: string, o
 /** Save an Edit or Reject card: the signed metadata must still match this person, proposal, nest and items. */
 async function saveForm(c: Click, verb: string, data: Record<string, any>): Promise<ActivityResult> {
   const refuse = messageBody("This card can't be used. Open the proposal again.");
-  const meta = readMeta(data.m);
+  const meta = readMeta(data.m, c.install.id);
   const kind = verb === VERB.editSave ? "edit" : "reject";
-  if (!meta || meta.k !== kind || meta.u !== c.user || (meta.t ?? null) !== (c.tenant ?? null) || c.tenant !== c.install.tenant_key) return refuse;
+  if (!meta || meta.s !== c.install.id || meta.k !== kind || meta.u !== c.user || (meta.t ?? null) !== (c.tenant ?? null) || c.tenant !== c.install.tenant_key) return refuse;
   const prop = meta.p ? await getProposal(meta.p) : null;
   if (!prop || prop.nest_id !== meta.n) return refuse;
   const items = await getItems(prop.id);

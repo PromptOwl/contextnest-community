@@ -24,8 +24,8 @@ import { createInstall, getInstall, type InstallRow } from "../../services/insta
 import { getSecret, secretPresence, setSecret, TEAMS_SECRET_NAMES } from "../../services/secret-store.js";
 import { isOrgAdmin, SERVER_ADMIN_DISCLOSURE } from "../../services/binding-service.js";
 import { logCaught } from "../../log.js";
-import { verifyBotToken } from "./verify.js";
-import { activityTenant } from "./connector.js";
+import { getConnector } from "../../registry.js";
+import { createTeamsConnector } from "./connector.js";
 import { handleActivity, newClaimCode, resetInstallCaches } from "./activities.js";
 import { buildTeamsManifest, messagingEndpoint } from "./manifest.js";
 
@@ -43,26 +43,17 @@ teamsPublicRoutes.post(
   async (c, next) => (teamsEnabled() ? next() : c.json({ error: "Not found" }, 404)),
   bodyLimit({ maxSize: MAX_TEAMS_BODY_BYTES, onError: (c) => c.json({ error: "Payload too large" }, 413) }),
   async (c) => {
-    const install = await getInstall(c.req.param("installId"));
-    const live = install && install.surface === "teams" && (install.status === "pending" || install.status === "active");
-    let activity: Record<string, any> = {};
+    // AC-TMS-01/02: the connector's one check (JWT, then tenant), before anything is read or written.
+    const v = await (getConnector("teams") ?? createTeamsConnector()).verify(c.req.raw);
+    if (!v.ok) return c.json({ error: v.status === 403 ? "Forbidden" : v.status === 400 ? "Bad request" : "Unauthorized" }, v.status as 400 | 401 | 403);
+    const install = await getInstall(v.install_id);
+    if (!install) return c.json({ error: "Unauthorized" }, 401);
+    const activity = (await c.req.json().catch(() => ({}))) as Record<string, any>;
     try {
-      activity = JSON.parse(await c.req.text()) as Record<string, any>;
-    } catch {
-      activity = {};
-    }
-    // AC-TMS-01: the JWT first, before anything is read or written.
-    const appId = live ? await getSecret(install!.id, "app_id") : null;
-    if (!live || !(await verifyBotToken(c.req.header("authorization"), appId, activity.serviceUrl))) return c.json({ error: "Unauthorized" }, 401);
-    // AC-TMS-02: only the bound tenant (or, before the claim, the tenant the credentials name).
-    const tenant = activityTenant(activity);
-    const want = install!.status === "active" ? install!.tenant_key : await getSecret(install!.id, "tenant_id");
-    if (!tenant || !want || tenant !== want) return c.json({ error: "Forbidden" }, 403);
-    try {
-      const out = await handleActivity(install!, activity);
+      const out = await handleActivity(install, activity);
       return c.json(out.body as any, out.status as any);
     } catch (err) {
-      logCaught("teams", err, { install: install!.id, call: `activity_${String(activity.type ?? "").slice(0, 20)}` });
+      logCaught("teams", err, { install: install.id, call: `activity_${String(activity.type ?? "").slice(0, 20)}` });
       return c.json({}, 200); // Teams would only retry it
     }
   },

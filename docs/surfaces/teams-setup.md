@@ -10,6 +10,7 @@ Nest reads new messages only. It never reads the channel history. Private and sh
 - `FEATURE_SURFACES=true` and `FEATURE_SURFACES_TEAMS=true` are set. See CONFIGURATION.md.
 - `PUBLIC_BASE_URL` is the HTTPS address that Teams can reach.
 - You can register an app in Microsoft Entra ID and upload a custom app in Teams.
+- Your tenant is in the public Microsoft cloud. Government clouds (GCC, GCC High, DoD) are not supported.
 
 ## 1. Make the install
 
