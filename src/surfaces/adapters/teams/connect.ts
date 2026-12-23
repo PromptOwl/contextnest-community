@@ -99,8 +99,8 @@ teamsConnectRoutes.get("/connection", async (c) => {
     install_url: appId ? installUrl(appId) : null,
     needs_install: needsInstall,
     install_prompt: needsInstall
-      ? "Teams couldn't deliver your approval requests. Install the Nest app in Teams, then they arrive there."
-      : "To get approval requests in Teams, install the Nest app in Teams.",
+      ? "Teams couldn't deliver your review requests. Install the Nest app in Teams, then they arrive there."
+      : "To get review requests in Teams, install the Nest app in Teams.",
   });
 });
 
