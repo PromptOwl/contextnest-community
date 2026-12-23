@@ -23,6 +23,7 @@
  */
 import type { MiddlewareHandler } from "hono";
 import type { AuthEnv } from "../auth/middleware.js";
+import { callerCanReadNode } from "../governance/access-guard.js";
 import { getApprovedVersion } from "../governance/version-service.js";
 import { decideDataTrust, findHtmlBlock, taskRowFor, blockIdOf, blockKindOf, servedBlocks, type Principal } from "./core.js";
 import { declaredWriteTo, decideWriteTrust, parseViaHeader, viewWritesKillSwitch, WRITE_CAPS, type Via } from "./write.js";
@@ -139,10 +140,22 @@ export const viewWriteGuard: MiddlewareHandler<AuthEnv> = async (c, next) => {
   const checked = await recheck(nestId, viewer, via);
   if (!checked.ok) return c.json(refuse(checked.reason), 403);
   if (write.kind === "rank" && write.id !== checked.board) return c.json(refuse("not_a_target"), 403);
-  if (!spend(`${userId}\n${nestId}\n${via.view.id}`)) return c.json({ error: "rate_limited" }, 429);
-  c.set("viaView", raw);
   const rankTask =
     write.kind === "rank" ? ((await c.req.json().catch(() => null)) as { task?: unknown } | null)?.task : undefined;
+  // The header narrows what may be written: an existing task must be one of
+  // the data block's rows, read as viewer ∩ authors.
+  const target = write.kind === "rank" ? rankTask : write.kind === "create" ? undefined : write.id;
+  // A rank body without a task is left to the route's own 400.
+  if (typeof target === "string") {
+    const row = await taskRowFor(checked.view, via.data, target, nestId, checked.principals, createViewDeps()).catch(() => null);
+    if (!row) {
+      // One the viewer can't read stays a 404, as without the header.
+      const readable = await callerCanReadNode(nestId, target, userId);
+      return readable ? c.json(refuse("not_a_row"), 403) : c.json({ error: "Not found" }, 404);
+    }
+  }
+  if (!spend(`${userId}\n${nestId}\n${via.view.id}`)) return c.json({ error: "rate_limited" }, 429);
+  c.set("viaView", raw);
 
   await next();
 

@@ -1064,6 +1064,9 @@ nodeRoutes.patch("/:nodeId{.+}", async (c) => {
   // base_version (MCP-shaped callers, the view bridge). One check, made by
   // updateNode inside the write lock; the two must agree when both are sent.
   const baseVersionHeader = c.req.header("X-Base-Version");
+  if (baseVersionHeader && !/^\d+$/.test(baseVersionHeader.trim())) {
+    throw new ValidationError("X-Base-Version must be a whole number");
+  }
   const headerBase = baseVersionHeader ? parseInt(baseVersionHeader, 10) : undefined;
   if (headerBase !== undefined && body.base_version !== undefined && headerBase !== body.base_version) {
     throw new ValidationError("base_version mismatch: the X-Base-Version header and the body's base_version differ");

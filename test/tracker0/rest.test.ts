@@ -14,7 +14,7 @@
 import { describe, it, expect, beforeAll, beforeEach, afterAll } from "vitest";
 import {
   boot, buildNest, readOnlyKey, withGrant, comments, boardRanks, loadApp, asSession,
-  T1, T3, VIA,
+  T1, T3, T4, VIA,
   type Ctx, type Nest, type User,
 } from "./fixture.js";
 
@@ -286,5 +286,31 @@ describe("EX-90 read-only key (AT-rokey-*)", () => {
     expect(r.status).toBe(403);
     expect(String(r.data.error).startsWith("This API key is read-only")).toBe(true);
     expect(await snapshot(plain)).toEqual(before);
+  });
+});
+
+describe("PO-1894 review fixes (PR #811)", () => {
+  it("REV-1 editor ed PATCH T4 (readable, never a row) with X-CN-Via-View → 403 not_a_row, and T4 is unchanged", async () => {
+    needsView();
+    const g = await buildNest(ctx);
+    const before = await g.node(T4);
+    const r = await call(g, session(ctx.u.ed), "PATCH", `/nodes/${T4}`, { due: "2026-12-31", base_version: before.version }, viaView);
+    expect(r.status).toBe(403);
+    expect(r.data).toEqual({ error: "view_write_refused", reason: "not_a_row" });
+    expect((await g.node(T4)).version).toBe(before.version);
+  });
+
+  it('REV-2 editor ed PATCH T1 with header X-Base-Version: "abc" → 400 "X-Base-Version must be a whole number", and T1 is unchanged', async () => {
+    const r = await call(plain, { key: ctx.u.ed.apiKey }, "PATCH", `/nodes/${T1}`, { due: "2026-12-31" }, { "X-Base-Version": "abc" });
+    expect(r.status).toBe(400);
+    expect(String(r.data.error)).toContain("X-Base-Version must be a whole number");
+    expect((await plain.node(T1)).version).toBe(4);
+  });
+
+  it('REV-3 editor ed PATCH T1 with stage:"doign" in a nest whose stages are todo, doing, done → 400 naming the stages, and T1 is unchanged', async () => {
+    const r = await call(plain, { key: ctx.u.ed.apiKey }, "PATCH", `/nodes/${T1}`, { stage: "doign", base_version: 4 });
+    expect(r.status).toBe(400);
+    expect(String(r.data.error)).toContain("stage must be one of: todo, doing, done");
+    expect((await plain.node(T1)).version).toBe(4);
   });
 });

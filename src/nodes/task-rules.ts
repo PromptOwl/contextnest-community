@@ -145,13 +145,18 @@ export function stageNamespaceOf(r: Pick<TaskRules, "default_stage_tag" | "exclu
 export function withStage(
   tags: readonly string[],
   stage: unknown,
-  rules: Pick<TaskRules, "default_stage_tag" | "exclusive_namespaces">,
+  rules: Pick<TaskRules, "default_stage_tag" | "exclusive_namespaces"> & { stage_order?: string[] },
 ): string[] {
   const ns = stageNamespaceOf(rules);
   if (!ns) throw new ValidationError("this nest has no stage column");
   const value = typeof stage === "string" ? bareTag(stage) : "";
   if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(value)) {
     throw new ValidationError("stage must be a stage name like \"doing\"");
+  }
+  // A nest with a set stage list: a typo must not make a new column.
+  const order = rules.stage_order ?? [];
+  if (order.length > 0 && !order.includes(value)) {
+    throw new ValidationError(`stage must be one of: ${order.join(", ")}`);
   }
   const next = `#${ns}:${value}`;
   const out: string[] = [];

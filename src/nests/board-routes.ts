@@ -90,6 +90,8 @@ boardRoutes.post("/:boardId/rank", async (c) => {
       throw new ValidationError("A rank move from a view must name its task in order.");
     }
     if (!(await callerCanReadNode(nestId, task, c.get("userId")))) return c.json({ error: "Not found" }, 404);
+    // ponytail: checked outside rankColumn's board lock, so a task edit can land
+    // in between. Rank writes board config, not the task; lock both if that matters.
     const current = await headConflict(nestId, task, body.base_version as number);
     if (current !== null) {
       return c.json(
