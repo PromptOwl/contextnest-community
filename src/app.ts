@@ -110,6 +110,8 @@ import { recipeRoutes } from "./nests/recipe-routes.js";
 import { templateRoutes } from "./nests/template-routes.js";
 import { surfacesRoutes, linkPageRoutes, signedOutLinkPage } from "./surfaces/routes.js";
 import { slackPublicRoutes } from "./surfaces/adapters/slack/routes.js";
+import { teamsPublicRoutes } from "./surfaces/adapters/teams/routes.js";
+import { createTeamsConnector } from "./surfaces/adapters/teams/connector.js";
 import { aboutSurfacesRoutes, ABOUT_SURFACES_PATH } from "./surfaces/about-page.js";
 import { surfacesEnabled } from "./surfaces/flags.js";
 import { getSettings as getSurfaceSettings, updateSettings as updateSurfaceSettings } from "./surfaces/services/settings-service.js";
@@ -2620,8 +2622,11 @@ export function createApp(): Hono<AuthEnv> {
   // the auth middleware. Its first middleware 404s everything under
   // /surfaces/slack while FEATURE_SURFACES is off.
   if (!getConnector("slack")) registerConnector(createSlackConnector());
+  if (!getConnector("teams")) registerConnector(createTeamsConnector());
   registerSurfacesLifecycle();
   app.route("/surfaces/slack", slackPublicRoutes);
+  // Teams' messaging endpoint: the Bot Framework JWT is the credential (PO-1050).
+  app.route("/surfaces/teams", teamsPublicRoutes);
   app.use("/surfaces/*", flexAuthMiddleware);
   app.route("/surfaces", surfacesRoutes);
   // A signed-out (or expired-session) browser GET gets a sign-in page, not 401 JSON.
