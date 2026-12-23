@@ -229,7 +229,7 @@ import {
   DEFAULT_LICENSE_CONTACT,
   type LicenseInfo,
 } from "./auth/license.js";
-import { runWithRequestCache } from "./shared/request-cache.js";
+import { markOAuthAppUser, runWithRequestCache } from "./shared/request-cache.js";
 import { countBilled, assertCanGrant, assertCanAddAccountOwner, planLimitMessage, billingConfirmed } from "./auth/seats.js";
 import { hasEntitlement } from "./auth/entitlements.js";
 import {
@@ -583,6 +583,9 @@ function oauthBearer(accepts: ReadonlyArray<Audience["kind"]>, fallThrough: Midd
     // What the person actually consented to — a consent screen that says
     // "read" while writes still work is a lie.
     c.set("oauthScope", scopes);
+    // The app reaches nests as the person is in them, never through the
+    // admin override (SF-10) — every access check below, MCP tools included.
+    markOAuthAppUser(grant.userId);
     if (audience.kind === "mcp") {
       // MCP grants are person-wide (a deep link only points the client at a
       // nest) and narrowed by oauthScope at tool dispatch, not a capability.

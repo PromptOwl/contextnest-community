@@ -8,7 +8,7 @@ import {
 } from "../governance/teams-service.js";
 import { teamRoleToPermission } from "../governance/roles.js";
 import { ANON_USER_ID } from "./constants.js";
-import { requestAccessCache } from "./request-cache.js";
+import { isOAuthAppUser, requestAccessCache } from "./request-cache.js";
 import { config } from "../config.js";
 import { parseAgentPrincipalEmail } from "../agents/principals.js";
 
@@ -166,7 +166,8 @@ export async function resolveNestAccess(
   userId: string,
   opts: { asMember?: boolean } = {},
 ): Promise<NestAccess> {
-  const access = await cachedNestAccessRaw(nestId, userId, opts);
+  const asMember = opts.asMember ?? isOAuthAppUser(userId);
+  const access = await cachedNestAccessRaw(nestId, userId, { asMember });
   return {
     ...access,
     rawPermission: access.permission,
