@@ -37,6 +37,9 @@ export interface PublishDoc {
   status?: string;
   schedule?: string;
   model?: string;
+  /** An agent or skill's construct keys (`ctx push`) — validated on apply. */
+  construct?: unknown;
+  description?: string;
   prime?: boolean;
   alwaysInclude?: boolean;
   /** Custom field values — validated on replay, like any create. */
@@ -168,6 +171,8 @@ export async function applyPublish(
           status: doc.status,
           schedule: doc.schedule,
           model: doc.model,
+          construct: doc.construct,
+          description: doc.description,
           prime: doc.prime,
           alwaysInclude: doc.alwaysInclude,
           ...(doc.fields !== undefined ? { fields: doc.fields } : {}),
