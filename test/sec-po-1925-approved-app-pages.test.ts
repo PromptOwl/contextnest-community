@@ -12,7 +12,7 @@
  * whose edits land as drafts.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setupTestEnv, createTestApp, registerUser, jsonRequest, authed, resetAuthRateLimit } from "./helpers.js";
 
@@ -128,17 +128,18 @@ describe("PO-1925 app pages only run their approved version", () => {
       expect(hostedHtml).not.toContain("NEVER-APPROVED-CODE");
       expect(hostedHtml).toMatch(WAITING);
       const raw = await get(`/nodes/${neverPage}?format=raw`, who);
+      expect(raw.status).toBe(404);
       expect(await raw.text()).not.toContain("NEVER-APPROVED-CODE");
     }
   });
 
-  it("SEC-3 ?v=<draft> on /hosted is refused or serves the approved version, never the draft", async () => {
+  it("SEC-3 ?v=<draft> on /hosted is refused with 404, never the draft", async () => {
     for (const who of [ed, owner]) {
       for (const q of [`?v=${draftV}`, `?v=${draftV}&embed=1`]) {
         const res = await get(`/nodes/${appPage}/hosted${q}`, who);
         const html = await res.text();
+        expect(res.status, q).toBe(404);
         expect(html, q).not.toContain("DRAFT-CODE");
-        if (res.status === 200) expect(html).toContain("APPROVED-CODE");
       }
       // The default is the approved version.
       const res = await get(`/nodes/${appPage}/hosted`, who);
@@ -328,7 +329,21 @@ describe("PO-1925 review round 1: ?v= and the ungoverned nest", () => {
     dropHistory(open, id.replace(/^nodes\//, ""));
     const res = await oget(`/nodes/${id}/hosted`);
     expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("private, no-store");
     expect(await res.text()).toContain("FRAGILE-RELEASE");
+  });
+
+  it("reconstruct failure: an out-of-band edit with the same version number is not served", async () => {
+    const id = await openArtifact("Tampered release", "<p>TAMPER-RELEASE</p>");
+    const slug = id.replace(/^nodes\//, "");
+    dropHistory(open, slug);
+    const doc = join(env.dataDir, "nests", open, "nodes", `${slug}.md`);
+    writeFileSync(doc, readFileSync(doc, "utf8").replace("TAMPER-RELEASE", "TAMPER-EDIT"));
+    (await import("../src/nodes/engine.js")).engineCache.evict(open);
+    const res = await oget(`/nodes/${id}/hosted`);
+    const html = await res.text();
+    expect(html).not.toContain("TAMPER-EDIT");
+    expect(html).toMatch(WAITING);
   });
 });
 

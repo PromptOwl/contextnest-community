@@ -194,6 +194,7 @@ async function rawArtifact(
     if (!(await canReadVersionNumber(nestId, nodeId, userId, userEmail, v, storage))) return missing();
   }
   const run = await readArtifact(nestId, nodeId, v);
+  c.header("Cache-Control", "private, no-store");
   if (run.html === null) {
     if (v !== undefined && run.refused === "version_not_approved") return missing();
     applyArtifactSandboxHeaders(c);

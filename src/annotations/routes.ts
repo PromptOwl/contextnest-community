@@ -277,7 +277,9 @@ annotationRoutes.get("/:nodeId{.+}/hosted", async (c) => {
   if (type !== null && type !== ARTIFACT_NODE_TYPE) {
     return c.json({ error: "Not a hosted artifact" }, 404);
   }
-  if (refused === "version_not_approved") return c.json({ error: "Version not found" }, 404);
+  if (version !== undefined && refused === "version_not_approved") return c.json({ error: "Version not found" }, 404);
+  // Same URL swaps waiting page → approved page on approval: never cache.
+  c.header("Cache-Control", "private, no-store");
   if (html === null) {
     applyArtifactSandboxHeaders(c);
     return c.html(AWAITING_REVIEW_HTML, 404);

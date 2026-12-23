@@ -422,8 +422,15 @@ export async function readArtifact(
     console.warn(`[annotations] reconstruct v${target} failed for ${nestId}/${nodeId}:`, err);
   }
   // The chain could not rebuild it: the on-disk copy stands in only when it
-  // IS that release (the approved version, not edited since).
-  if (liveExists && target === approvedVersion && liveVersion === target) return served(liveHtml);
+  // IS that release: same version number and the body hash the row sealed
+  // (an out-of-band edit does not bump the version).
+  if (liveExists && target === approvedVersion && liveVersion === target) {
+    const row = (await getDb().get(
+      "SELECT content_hash FROM node_versions WHERE nest_id = ? AND node_id = ? AND version = ?",
+      [nestId, nodeId, target],
+    )) as { content_hash: string } | undefined;
+    if (row?.content_hash === versions.hashContent(liveHtml)) return served(liveHtml);
+  }
   return none("version_not_approved");
 }
 
