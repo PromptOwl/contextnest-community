@@ -444,7 +444,9 @@ export function createTeamsConnector(): SurfaceConnector {
         return { conversation_id: replyTo.conversation_id, message_id: String(r.id ?? "") };
       }
       const out = await postDirect(await installOf(install.id), surfaceUserId, activity);
-      if (!out) throw new Error("no_teams_user");
+      // No team the bot knows has this person: they need the Nest app, the same as Teams' own
+      // not-installed error, so the Account card shows the install link (connect.ts BOT_NOT_INSTALLED).
+      if (!out) throw new Error("BotNotInConversationRoster");
       return { conversation_id: out.conversation, message_id: out.id };
     },
 
