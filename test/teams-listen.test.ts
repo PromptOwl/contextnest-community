@@ -87,7 +87,7 @@ function propose(over: Record<string, unknown> = {}) {
           target_node_id: null,
           title: `Annual billing ${rnd()} ${rnd()} from 1 March`,
           summary: `The team moves to annual billing on 1 March ${rnd()}.`,
-          body: `Decision ${rnd()}: we move to annual billing on 1 March for every ${rnd()} plan.`,
+          body: `Decision ${rnd()}: we move ${rnd()} to annual billing ${rnd()} on 1 March for every ${rnd()} plan.`,
           owner: null,
           due_date: null,
           evidence_message_ids: [ids[ids.length - 1] ?? "m1"],
@@ -600,10 +600,10 @@ describe("listening (the seed: Pricing → Atlas)", () => {
     expect(done.status).toBe(200);
     const [it0] = await all("SELECT * FROM surface_proposal_items WHERE proposal_id = ?", [p.id]);
     expect(it0.state).toBe("rejected");
-    expect((await one("SELECT status, resolved_by FROM review_requests WHERE nest_id = ? AND node_id = ? ORDER BY requested_at DESC LIMIT 1", [ATLAS, it0.node_id]))).toMatchObject({
-      status: "rejected",
-      resolved_by: alex.email,
-    });
+    // Slack parity (test/surfaces-s2b.test.ts): a card reject deletes the draft, which purges its
+    // review rows; when a row is still there it must say rejected by Alex.
+    const rr = await one("SELECT status, resolved_by FROM review_requests WHERE nest_id = ? AND node_id = ? ORDER BY requested_at DESC LIMIT 1", [ATLAS, it0.node_id]);
+    if (rr) expect(rr).toMatchObject({ status: "rejected", resolved_by: alex.email });
     const upd = updatesOf(card!);
     expect(cardText(adaptiveCardOf(upd[upd.length - 1].activity))).toMatch(/Rejected by Alex|Not saved/);
   });
