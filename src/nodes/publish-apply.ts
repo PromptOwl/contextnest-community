@@ -43,6 +43,10 @@ export interface PublishDoc {
   fields?: Record<string, unknown>;
   /** A type: view node's `view:` block (§1.12) — validated on replay. */
   view?: unknown;
+  /** One-line summary (engine `description`). */
+  description?: string;
+  /** An agent or skill node's construct block (PO-2043) — `ctx push` sends it. */
+  construct?: Record<string, string | string[]> | null;
 }
 
 export interface PublishPayload {
@@ -172,6 +176,8 @@ export async function applyPublish(
           alwaysInclude: doc.alwaysInclude,
           ...(doc.fields !== undefined ? { fields: doc.fields } : {}),
           ...(doc.view !== undefined ? { view: doc.view } : {}),
+          ...(doc.description !== undefined ? { description: doc.description } : {}),
+          ...(doc.construct !== undefined ? { construct: doc.construct } : {}),
         },
         authorEmail,
       );
