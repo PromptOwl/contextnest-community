@@ -3925,6 +3925,18 @@ async function purgeNodeKeyedRows(
   nestId: string,
   nodeId: string,
 ): Promise<void> {
+  // Inbox rows about this document that wait for an email (Email a nest,
+  // prd-s4 §3.6) have nothing left to open: they leave the email. A review or
+  // deletion row names its request, so it is found through the request,
+  // before the request rows go below. The inbox itself is untouched.
+  await tx.run(
+    `UPDATE notifications SET email_state = 'dropped_access'
+      WHERE nest_id = ? AND email_state IN ('pending', 'held')
+        AND (subject_id = ?
+             OR subject_id IN (SELECT id FROM review_requests WHERE nest_id = ? AND node_id = ?)
+             OR subject_id IN (SELECT id FROM deletion_requests WHERE nest_id = ? AND node_id = ?))`,
+    [nestId, nodeId, nestId, nodeId, nestId, nodeId],
+  );
   for (const [table, column] of NODE_KEYED_TABLES) {
     await tx.run(`DELETE FROM ${table} WHERE nest_id = ? AND ${column} = ?`, [
       nestId,

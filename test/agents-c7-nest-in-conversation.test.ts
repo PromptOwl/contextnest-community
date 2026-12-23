@@ -441,7 +441,10 @@ describe("AC-C7-04: off means off", () => {
       expect(r.status, `${method} ${path}`).toBe(404);
     }
     const names = await listTools(owner.apiKey);
-    for (const n of ["context_ask_nest", "context_agents", "context_handoff"]) expect(names).not.toContain(n);
+    for (const n of ["context_agents", "context_handoff"]) expect(names).not.toContain(n);
+    // Email a nest §5.8: asking the nest needs only Hootie, so context_ask_nest
+    // stays listed; with a place (above, `channel`) it is still refused.
+    expect(names).toContain("context_ask_nest");
     process.env.EXPERIMENTAL_AGENT_STREAM = "true";
     const on = await listTools(owner.apiKey);
     for (const n of ["context_ask_nest", "context_agents", "context_handoff"]) expect(on).toContain(n);

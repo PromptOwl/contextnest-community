@@ -22,6 +22,8 @@ const nest = {
   mcp_url: "https://nest.example.com/nests/n-1/mcp",
   server_mcp_url: "https://nest.example.com/mcp",
 };
+// The sign-in URL the tiles give (Email a nest §5.9): the nest's deep link.
+const deepLink = "https://nest.example.com/mcp/nests/n-1";
 const ctx = (over: Partial<TileContext> = {}): TileContext => ({
   nest,
   serverUrl: "https://nest.example.com",
@@ -36,9 +38,9 @@ describe("AC3: one tile per named harness, each with the nest's MCP URL", () => 
     const tiles = harnessTiles(ctx());
     expect(tiles.map((t) => t.id)).toEqual(["hootie", "claude", "duet", "muse", "grok", "hermes", "instinct", "goose"]);
     for (const t of tiles) {
-      expect(t.connectUrl === nest.mcp_url || t.connectUrl === nest.server_mcp_url).toBe(true);
+      expect(t.connectUrl === nest.mcp_url || t.connectUrl === deepLink).toBe(true);
       // Every tile shows this nest's own MCP URL somewhere in its body or as its URL.
-      expect(t.steps.includes(nest.mcp_url) || t.connectUrl === nest.mcp_url || t.steps.includes(nest.server_mcp_url)).toBe(true);
+      expect(t.steps.includes(nest.mcp_url) || t.connectUrl === nest.mcp_url || t.steps.includes(deepLink)).toBe(true);
     }
   });
 
@@ -48,11 +50,11 @@ describe("AC3: one tile per named harness, each with the nest's MCP URL", () => 
     }
   });
 
-  it("Claude uses sign-in on the server URL when OAuth is on, the nest URL with a header when it is off", () => {
+  it("Claude uses sign-in on the nest's deep link when OAuth is on, the nest URL with a header when it is off", () => {
     const on = harnessTiles(ctx()).find((t) => t.id === "claude")!;
     expect(on.auth).toBe("oauth");
     expect(on.steps).toContain("Add custom connector");
-    expect(on.steps).toContain(nest.server_mcp_url);
+    expect(on.steps).toContain(deepLink);
     const off = harnessTiles(ctx({ mcpOauthEnabled: false })).find((t) => t.id === "claude")!;
     expect(off.auth).toBe("key");
     expect(off.steps).toContain(nest.mcp_url);

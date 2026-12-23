@@ -32,7 +32,7 @@ import { bodyLimit } from "hono/body-limit";
 import { createHash } from "node:crypto";
 import { readPdfBinary } from "@promptowl/contextnest-engine";
 import type { NestStorage } from "@promptowl/contextnest-engine";
-import type { AuthEnv } from "../auth/middleware.js";
+import { writeCredential, type AuthEnv } from "../auth/middleware.js";
 import { config } from "../config.js";
 import {
   AppError,
@@ -97,12 +97,7 @@ pdfNodeRoutes.post(
     }
 
     // Before the body is read, so a held nest never fetches a URL for nothing.
-    await assertDocumentUploadNotGated({
-      nestId,
-      userId: c.get("userId"),
-      keyId: c.get("apiKeyId") ?? null,
-      agentSurface: false,
-    });
+    await assertDocumentUploadNotGated({ nestId, userId: c.get("userId"), ...writeCredential(c) });
     const { upload, fields } = await readUploadRequest(c, "pdf");
     const userEmail = await resolveCallerEmail(c.get("userId"));
     const saved = await savePdfUpload(nestId, upload, fields, userEmail, attributeRequest(c, undefined));

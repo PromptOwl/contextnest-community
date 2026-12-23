@@ -17,7 +17,7 @@
  */
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
-import type { AuthEnv } from "../auth/middleware.js";
+import { writeCredential, type AuthEnv } from "../auth/middleware.js";
 import { config } from "../config.js";
 import { PayloadTooLargeError } from "../shared/errors.js";
 import { attributeRequest } from "../shared/client-metadata.js";
@@ -67,12 +67,7 @@ officeNodeRoutes.post(
       }
     }
     // Before the body is read, so a held nest never fetches a URL for nothing.
-    await assertDocumentUploadNotGated({
-      nestId,
-      userId: c.get("userId"),
-      keyId: c.get("apiKeyId") ?? null,
-      agentSurface: false,
-    });
+    await assertDocumentUploadNotGated({ nestId, userId: c.get("userId"), ...writeCredential(c) });
     const { upload, fields } = await readUploadRequest(c, "office");
     const userEmail = await resolveCallerEmail(c.get("userId"));
     const saved = await saveOfficeUpload(nestId, upload, fields, userEmail, attributeRequest(c, undefined));

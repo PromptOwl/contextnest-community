@@ -374,6 +374,7 @@ export async function getHealth() {
     posthog_host?: string;
     /** Mail transport is set up — email/invite publish gates need it. */
     email_configured?: boolean;
+    welcome_emails_per_sharer_day?: number;
     /** Who may create nests; "admins" hides the create CTAs from everyone else. */
     nest_creation?: "admins" | "everyone";
     /** Who may widen a nest to public / org; "admins" = server admins only. */
@@ -1219,6 +1220,11 @@ export interface TaskRules {
 
 export interface NestSettings {
   stewardship_enabled: boolean;
+  /** "Email the nest" (Email a nest): people added may ask it by replying to its emails. */
+  email_replies?: boolean;
+  /** The server is set up for email replies (EMAIL_NEST_REPLIES and its settings). */
+  email_replies_available?: boolean;
+  email_limits?: { per_person_day: number; per_nest_day: number; asks_per_person_day: number };
   task_rules?: TaskRules;
   allow_self_approve: boolean;
   /** Review only prime documents; everything else self-publishes. */
@@ -1359,6 +1365,8 @@ export async function updateNestSettings(
     slack_link_access?: SlackLinkAccess;
     /** Owner / nest admin: the view the nest opens on (PO-1627). */
     opens_on?: "chat" | "documents" | "stream";
+    /** Owner / nest admin: "Email the nest". */
+    email_replies?: boolean;
   },
 ) {
   return request<NestSettings>(`/nests/${nestId}/settings`, {
@@ -4735,11 +4743,12 @@ export async function suggestPeople(q = "", forMention = false) {
 
 export async function addCollaborator(
   nestId: string,
-  data: { email?: string; user_id?: string; permission: string },
+  /** welcome_email / note: the welcome email for someone new (Email a nest). */
+  data: { email?: string; user_id?: string; permission: string; welcome_email?: boolean; note?: string },
   names?: Record<string, string>,
 ) {
   return tracked(
-    request(`/nests/${nestId}/collaborators`, {
+    request<{ collaborator: unknown; email?: string }>(`/nests/${nestId}/collaborators`, {
       method: "POST",
       body: JSON.stringify(data),
       names,
@@ -4990,10 +4999,52 @@ export async function listNestTeams(nestId: string) {
   }>(`/nests/${nestId}/teams`);
 }
 
-export async function shareNestWithTeam(nestId: string, teamId: string) {
-  return request(`/nests/${nestId}/teams`, {
+/** How often email comes (Email a nest, prd-s4 §3.7): an account mode, and a nest may override it. */
+export type EmailMode = "digest" | "digest_twice" | "now" | "off";
+export type NestEmailMode = EmailMode | "inherit";
+
+/** Your setting for emails about one nest: GET/PUT /nests/:id/email/me (MCP twin: context_nest_email). */
+export async function getNestEmailMe(nestId: string) {
+  return request<{ mode: NestEmailMode; subscribed: boolean }>(`/nests/${nestId}/email/me`);
+}
+
+export async function setNestEmailMe(nestId: string, mode: NestEmailMode) {
+  return request<{ mode: NestEmailMode; subscribed: boolean }>(`/nests/${nestId}/email/me`, {
+    method: "PUT",
+    body: JSON.stringify({ mode }),
+  });
+}
+
+export interface EmailSettings {
+  mode: EmailMode;
+  time_zone: string | null;
+  time_zone_source: "browser" | "manual" | null;
+  effective_zone: string;
+}
+
+/** Your account's email settings: GET/PATCH /me/email-settings (MCP twin: context_email_settings). */
+export async function getEmailSettings() {
+  return request<EmailSettings>("/me/email-settings");
+}
+
+export async function updateEmailSettings(body: { mode?: EmailMode; time_zone?: string; source?: "browser" | "manual" }) {
+  return request<EmailSettings>("/me/email-settings", { method: "PATCH", body: JSON.stringify(body) });
+}
+
+/** "I'm here": the app is visible and focused, so "needs you" emails wait (prd-s4 §5). */
+export async function postSeen() {
+  return request<{ ok: boolean }>("/me/seen", { method: "POST" });
+}
+
+export async function shareNestWithTeam(
+  nestId: string,
+  teamId: string,
+  /** The welcome email for members new to ContextNest (Email a nest). */
+  email?: { welcome_email: boolean; note?: string },
+) {
+  return request<{ teams: unknown; email?: Record<string, string> }>(`/nests/${nestId}/teams`, {
     method: "POST",
-    body: JSON.stringify({ team_id: teamId }),
+    body: JSON.stringify({ team_id: teamId, ...email }),
   });
 }
 

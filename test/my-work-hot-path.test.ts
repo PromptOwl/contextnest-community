@@ -105,7 +105,9 @@ describe("inbox access is checked per nest, not per document", () => {
 
   it("EX-3: a grant-only person sees only the rows for the document shared with them", async () => {
     const rows = await listNotifications(grantee.email, { unreadOnly: true, limit: 50 });
-    expect(rows.map((r) => r.node_id)).toEqual([docs[0]]);
+    // Email a nest rollup 2: the share itself also writes a doc_shared row (for the same document).
+    expect(rows.filter((r) => r.kind === "mention").map((r) => r.node_id)).toEqual([docs[0]]);
+    expect([...new Set(rows.map((r) => r.node_id))]).toEqual([docs[0]]);
   });
 });
 

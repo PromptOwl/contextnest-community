@@ -88,6 +88,12 @@ if (!isTestRun) {
   );
 }
 
+/** A whole number ≥ 1 from the environment, else the default. */
+function positiveInt(raw: string | undefined, fallback: number): number {
+  const n = parseInt(raw || "", 10);
+  return Number.isFinite(n) && n >= 1 ? n : fallback;
+}
+
 function dataRoot() {
   return process.env.DATA_ROOT || join(process.cwd(), "data");
 }
@@ -830,6 +836,72 @@ export const config = {
    * asked. Superadmin-editable (hootie_proactive); each person can turn it
    * off for themselves from the briefing card.
    */
+  /**
+   * Email a nest (PRD §5.2, §5.4). Durable daily caps, counted in the
+   * database (nest_email_log / hootie_asks) so a restart doesn't reset them.
+   * WELCOME_EMAILS_PER_SHARER_DAY: welcome emails one person can trigger per
+   * UTC day (each team member counts as one); past it the add still succeeds.
+   * ASK_PER_*: placeless Hootie asks (MCP, REST) per person (a hired agent
+   * counts against its hirer), per nest and per server, per UTC day. Panel
+   * turns are not counted.
+   */
+  get WELCOME_EMAILS_PER_SHARER_DAY(): number {
+    return positiveInt(process.env.WELCOME_EMAILS_PER_SHARER_DAY, 20);
+  },
+  get ASK_PER_PERSON_DAY(): number {
+    return positiveInt(process.env.ASK_PER_PERSON_DAY, 100);
+  },
+  get ASK_PER_NEST_DAY(): number {
+    return positiveInt(process.env.ASK_PER_NEST_DAY, 500);
+  },
+  get ASK_PER_SERVER_DAY(): number {
+    return positiveInt(process.env.ASK_PER_SERVER_DAY, 2000);
+  },
+  /**
+   * Signs the stateless unsubscribe links in nest emails (PRD §5.3.3). Unset →
+   * a key derived from the server's secrets master key (src/shared/secret-box.ts),
+   * so links work with nothing to configure. Changing it invalidates old links.
+   */
+  get EMAIL_UNSUB_SECRET(): string {
+    return process.env.EMAIL_UNSUB_SECRET || "";
+  },
+  /**
+   * Email a nest, rollup 2 (PRD §5.3, §10.3): replies to nest emails go to
+   * Hootie. Needs all four: the switch, the reply domain SES receives for,
+   * the SNS topic SES publishes inbound mail to (POST /email/inbound/sns
+   * accepts only that topic), and the secret that signs reply addresses.
+   * Changing EMAIL_REPLY_SECRET invalidates every reply address.
+   */
+  get EMAIL_NEST_REPLIES(): boolean {
+    return process.env.EMAIL_NEST_REPLIES === "true";
+  },
+  get EMAIL_REPLY_DOMAIN(): string {
+    return (process.env.EMAIL_REPLY_DOMAIN || "").trim().toLowerCase();
+  },
+  get EMAIL_INBOUND_TOPIC_ARN(): string {
+    return (process.env.EMAIL_INBOUND_TOPIC_ARN || "").trim();
+  },
+  get EMAIL_REPLY_SECRET(): string {
+    return process.env.EMAIL_REPLY_SECRET || "";
+  },
+  /** "2": accept only SNS SignatureVersion 2 (SHA256). Unset: 1 or 2. Set the topic's SignatureVersion to 2 first. */
+  get EMAIL_SNS_SIGNATURE_VERSION(): string {
+    return (process.env.EMAIL_SNS_SIGNATURE_VERSION || "").trim();
+  },
+  /** Emailed questions per person per nest, per nest, and per server, per UTC day (PRD §5.4). */
+  get EMAIL_ASK_PER_PERSON_DAY(): number {
+    return positiveInt(process.env.EMAIL_ASK_PER_PERSON_DAY, 20);
+  },
+  get EMAIL_ASK_PER_NEST_DAY(): number {
+    return positiveInt(process.env.EMAIL_ASK_PER_NEST_DAY, 200);
+  },
+  get EMAIL_ASK_PER_SERVER_DAY(): number {
+    return positiveInt(process.env.EMAIL_ASK_PER_SERVER_DAY, 1000);
+  },
+  /** Refusal emails the whole server sends per hour (PRD §5.3.10); past it they are logged, not sent. */
+  get EMAIL_REFUSALS_PER_SERVER_HOUR(): number {
+    return positiveInt(process.env.EMAIL_REFUSALS_PER_SERVER_HOUR, 100);
+  },
   get HOOTIE_PROACTIVE(): boolean {
     return process.env.HOOTIE_PROACTIVE !== "false";
   },

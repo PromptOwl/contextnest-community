@@ -7,6 +7,7 @@ import { surfacesS2bDdl, surfacesS2bAlterPostgres } from "../surfaces/schema-ddl
 import { surfacesS3Ddl, surfacesS3AlterPostgres, seedItemKindsPostgres } from "../surfaces/schema-ddl-s3.js";
 import { connectSlackPostgres } from "../surfaces/schema-ddl-connect.js";
 import { approvalDmsPostgres } from "../surfaces/schema-ddl-approvals.js";
+import { emailNestDdl, emailNestR2Ddl, emailNestR2Data, EMAIL_NEST_R2_COLUMNS } from "../email-nest/schema-ddl.js";
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
 import { DISTILL_JOB_COLUMNS, DISTILL_JOB_SCHEDULE_COLUMNS, DISTILL_JOB_SCHEDULE_INDEX, DISTILL_SCHEDULE_COLUMNS, DISTILL_SCHEDULES_DDL } from "../distill/schema-ddl.js";
 import { CONNECTIONS_DDL } from "../connections/schema-ddl.js";
@@ -159,6 +160,8 @@ export const HISTORICAL_MIGRATIONS = [
   "114_distill_job_schedule",
   "121_account_notices",
   "123_surface_approval_dms",
+  "124_email_nest",
+  "125_email_gate",
   "126_onboarding_recipe_pick",
   "128_node_versions_read_index",
   "129_node_index_assignee",
@@ -1896,6 +1899,21 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
   // Migration 123 parity: Approvals in Slack (PO-1762). The DM rows and the
   // admin switch "Send approvals to people in Slack". Idempotent.
   await db.exec(approvalDmsPostgres(NOW));
+
+  // Migration 124 parity: Email a nest, rollup 1 (PRD §8). Idempotent.
+  await db.exec(emailNestDdl());
+
+  // Migration 125 parity: Email a nest, rollup 2 (reply addresses, email
+  // modes, the gate). Idempotent: columns IF NOT EXISTS, the gate's start
+  // time ON CONFLICT DO NOTHING, rollup 1's opt-outs moved (not copied).
+  for (const [table, column, type] of EMAIL_NEST_R2_COLUMNS) {
+    await db.exec(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${column} ${type}`);
+  }
+  await db.exec(emailNestR2Ddl());
+  // One transaction, so a crash between the copy and the delete loses no opt-out (N-9).
+  await db.transaction(async (tx) => {
+    for (const step of emailNestR2Data(new Date().toISOString())) await tx.run(step.sql, step.params as any[]);
+  });
 
   // Migration 005 parity: anon-owned nests default to public visibility.
   await db.run(

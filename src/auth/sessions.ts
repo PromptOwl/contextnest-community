@@ -22,7 +22,7 @@ import { getDb } from "../db/client.js";
 import { nowExpr } from "../db/sql.js";
 import { ForbiddenError } from "../shared/errors.js";
 import { forwardedTrust } from "../shared/trusted-proxies.js";
-import { revokeAllForUser } from "./oauth-store.js";
+import { resolveAccessToken, revokeAllForUser } from "./oauth-store.js";
 
 export const SESSION_COOKIE = "cnst_session";
 const SESSION_TTL_DAYS = 30;
@@ -143,9 +143,16 @@ export async function sessionGuard(c: Context, userId: string): Promise<() => Pr
 /**
  * The same, for whichever credential authenticated the request: the session
  * (sessionGuard), and for a request that came in on an API key, that the key
- * still exists and is still this user's. Deleting a key ends what it opened.
+ * still exists and is still this user's. Deleting a key ends what it opened,
+ * and so does disconnecting an OAuth app.
  */
 export async function credentialGuard(c: Context, userId: string): Promise<() => Promise<boolean>> {
+  // An app signed in with OAuth (PO-1969) has no key and no session: what it
+  // opened lives as long as its token does. Disconnecting the app ends it.
+  if (c.get("oauthScope") !== undefined) {
+    const token = (c.req.header("Authorization") ?? "").replace(/^Bearer /, "");
+    return async () => (await resolveAccessToken(token).catch(() => null))?.userId === userId;
+  }
   const sessionAlive = await sessionGuard(c, userId);
   const keyId = (c.get("apiKeyId") as string | null | undefined) ?? null;
   if (!keyId) return sessionAlive;

@@ -5,7 +5,8 @@ import { nestSetup, setupAccessOf } from "./setup-service.js";
 import { backfillTicketNumbers } from "../nodes/ticket-backfill.js";
 import { syncTicketCounters } from "../nodes/ticket-numbers.js";
 import { Hono } from "hono";
-import type { AuthEnv } from "../auth/middleware.js";
+import { emailRepliesSettings, setNestEmailReplies } from "../email-nest/replies.js";
+import { writeCredential, type AuthEnv } from "../auth/middleware.js";
 import { isNestMember } from "../channels/channel-service.js";
 import {
   resolveNestPermission,
@@ -405,7 +406,7 @@ nestRoutes.post("/", async (c) => {
 
   const nest = await createNest(c.get("userId"), body.name, body.description);
   if (!ref) return c.json({ nest: withParsedBranding(nest) }, 201);
-  const recipe = await applyRecipe(nest.id, ref, c.get("userId"), { keyId: c.get("apiKeyId") ?? null, agentSurface: false });
+  const recipe = await applyRecipe(nest.id, ref, c.get("userId"), writeCredential(c));
   return c.json({ nest: withParsedBranding(nest), recipe }, 201);
 });
 
@@ -844,6 +845,8 @@ nestRoutes.get("/:nestId/settings", async (c) => {
     slack_link_access: await nestSlackLinkAccess(nestId),
     // Which view the nest opens on: chat, documents or stream (PO-1627).
     opens_on: await nestOpensOn(nestId),
+    // Email to this nest (Email a nest): whether people may ask it by replying.
+    ...(await emailRepliesSettings(nestId)),
     ...(await nestOrgContributions(nestId)),
   });
 });
@@ -880,12 +883,21 @@ nestRoutes.patch("/:nestId/settings", async (c) => {
     require_push_confirmation?: boolean;
     creator_is_reviewer?: boolean;
     review_sla_hours?: number | null;
+    email_replies?: boolean;
     access_log_enabled?: boolean;
     org_contributions?: unknown;
     org_domains?: unknown;
     slack_link_access?: unknown;
     opens_on?: unknown;
   }>();
+
+  // Email to the nest (prd.md §5, §12, EX-72): the owner, an admin, or the
+  // license-admin; another superadmin's override doesn't count. Checked before
+  // anything in the body is written.
+  if (body.email_replies !== undefined) {
+    const { mayChangeNestEmailReplies, NEST_SETTINGS_NOT_ADMIN } = await import("../email-nest/member.js");
+    if (!(await mayChangeNestEmailReplies(nestId, userId))) return c.json({ error: NEST_SETTINGS_NOT_ADMIN }, 403);
+  }
 
   // What a Slack account link does to nest access (PO-1624). Checked before
   // anything in the body is written, like the SLA below.
@@ -1055,6 +1067,7 @@ nestRoutes.patch("/:nestId/settings", async (c) => {
   if (orgPatch) await setOrgContributions(nestId, orgPatch);
   if (slackLinkAccess) await setSlackLinkAccess(nestId, slackLinkAccess);
   if (opensOn) await setNestOpensOn(nestId, opensOn);
+  if (typeof body.email_replies === "boolean") await setNestEmailReplies(nestId, body.email_replies);
 
   return c.json({
     stewardship_enabled: await isStewardshipEnabled(nestId),
@@ -1070,6 +1083,7 @@ nestRoutes.patch("/:nestId/settings", async (c) => {
     access_log_enabled: await nestAccessLogEnabled(nestId),
     slack_link_access: await nestSlackLinkAccess(nestId),
     opens_on: await nestOpensOn(nestId),
+    ...(await emailRepliesSettings(nestId)),
     ...(await nestOrgContributions(nestId)),
     wiped,
   });

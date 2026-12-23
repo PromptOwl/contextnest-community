@@ -10,6 +10,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 interface Store {
   open: boolean;
   access: Map<string, Promise<unknown>>;
+  /** The user an OAuth app acts for (PO-1969 SF-10): resolves as a member. */
+  appUserId?: string;
 }
 
 const scope = new AsyncLocalStorage<Store>();
@@ -22,6 +24,17 @@ export async function runWithRequestCache<T>(fn: () => Promise<T>): Promise<T> {
     store.open = false;
     store.access.clear();
   }
+}
+
+/** This request is an MCP OAuth app acting for `userId`: every access check for
+ *  that user skips the admin override (REST does this per route). */
+export function markOAuthAppUser(userId: string): void {
+  const store = scope.getStore();
+  if (store) store.appUserId = userId;
+}
+
+export function isOAuthAppUser(userId: string): boolean {
+  return scope.getStore()?.appUserId === userId;
 }
 
 /** The open request's access memo, or null outside a request. */
