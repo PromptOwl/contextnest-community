@@ -160,6 +160,7 @@ export const HISTORICAL_MIGRATIONS = [
   "114_distill_job_schedule",
   "121_account_notices",
   "123_surface_approval_dms",
+  "124_surface_teams_refs",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
