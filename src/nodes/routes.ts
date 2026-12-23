@@ -86,6 +86,7 @@ import {
   fieldsOfRaw,
   setStoredFields,
   canSeeEditors,
+  type ConstructBlock,
 } from "./service.js";
 import {
   addRelation,
@@ -290,7 +291,7 @@ nodeRoutes.post("/", async (c) => {
     status?: string;
     schedule?: string;
     model?: string;
-    construct?: unknown;
+    construct?: ConstructBlock | null;
     description?: string;
     folder?: string;
     prime?: boolean;

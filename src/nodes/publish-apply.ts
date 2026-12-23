@@ -14,7 +14,7 @@
  * rows. Nothing here hand-assembles a document.
  */
 import { writeInstructions } from "../nests/instructions-service.js";
-import { createNode, derivedNodeId } from "./service.js";
+import { createNode, derivedNodeId, type ConstructBlock } from "./service.js";
 import { trackEvent } from "../telemetry/tracker.js";
 import { config } from "../config.js";
 import {
@@ -37,8 +37,9 @@ export interface PublishDoc {
   status?: string;
   schedule?: string;
   model?: string;
-  /** An agent or skill's construct keys (`ctx push`) — validated on apply. */
-  construct?: unknown;
+  /** An agent or skill's construct keys (`ctx push`) — validated on apply;
+   *  null clears the block. */
+  construct?: ConstructBlock | null;
   description?: string;
   prime?: boolean;
   alwaysInclude?: boolean;
