@@ -27,6 +27,7 @@ import { revokeAllForUser } from "./oauth-store.js";
 export const SESSION_COOKIE = "cnst_session";
 const SESSION_TTL_DAYS = 30;
 const SESSION_TTL_SECS = SESSION_TTL_DAYS * 24 * 60 * 60;
+const SESSION_SEEN_WRITE_MS = 5 * 60_000;
 
 function newSessionId(): string {
   // 32 bytes = 256 bits of entropy. Hex-encoded so it fits cleanly in
@@ -82,15 +83,16 @@ export async function createSession(userId: string, userAgent?: string): Promise
 
 /**
  * Look up a session by id. Returns the user_id if the session exists
- * and is not expired; null otherwise. Bumps `last_seen_at` so admins
- * can see active sessions in the DB. Expired rows are deleted lazily.
+ * and is not expired; null otherwise. Bumps `last_seen_at` (Teammates
+ * "last active") at most once per SESSION_SEEN_WRITE_MS. Expired rows are
+ * deleted lazily.
  */
 export async function resolveSession(id: string): Promise<string | null> {
   const db = getDb();
   const row = await db.get(
-    `SELECT user_id, expires_at FROM sessions WHERE id = ?`,
+    `SELECT user_id, expires_at, last_seen_at FROM sessions WHERE id = ?`,
     [id],
-  ) as { user_id: string; expires_at: string } | undefined;
+  ) as { user_id: string; expires_at: string; last_seen_at: string | null } | undefined;
 
   if (!row) return null;
   if (new Date(row.expires_at).getTime() <= Date.now()) {
@@ -98,10 +100,17 @@ export async function resolveSession(id: string): Promise<string | null> {
     return null;
   }
 
-  await db.run(
-    `UPDATE sessions SET last_seen_at = ${nowExpr(db)} WHERE id = ?`,
-    [id],
-  );
+  // Stored as UTC "YYYY-MM-DD HH:MM:SS" (nowExpr). One write per request was
+  // a top database cost (PO-2025); a value up to 5 min old is enough.
+  const seen = row.last_seen_at ? Date.parse(row.last_seen_at.replace(" ", "T") + "Z") : NaN;
+  // Unparseable or in the future (clock skew) counts as stale.
+  const age = Date.now() - seen;
+  if (!(age >= 0 && age < SESSION_SEEN_WRITE_MS)) {
+    await db.run(
+      `UPDATE sessions SET last_seen_at = ${nowExpr(db)} WHERE id = ?`,
+      [id],
+    );
+  }
 
   return row.user_id;
 }

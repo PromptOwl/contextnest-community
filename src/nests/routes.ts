@@ -1,6 +1,6 @@
 import { cleanTaskRules } from "../nodes/task-rules.js";
 import { applyRecipe, assertRecipe, parseRecipeRef } from "./recipe-service.js";
-import { DOCUMENTS_ONLY_SQL, NOT_ARCHIVED_SQL } from "../governance/stream-service.js";
+import { NOT_ARCHIVED_SQL } from "../governance/stream-service.js";
 import { nestSetup, setupAccessOf } from "./setup-service.js";
 import { backfillTicketNumbers } from "../nodes/ticket-backfill.js";
 import { syncTicketCounters } from "../nodes/ticket-numbers.js";
@@ -62,12 +62,12 @@ import {
   setDoneTags,
   nestRequiresPushConfirmation,
   setRequirePushConfirmation,
+  documentCountsByNest,
 } from "./service.js";
 import {
   registerImportedDocuments,
   stageImportedFiles,
   isDerivedAnnotationsNode,
-  DERIVED_ANNOTATIONS_SUFFIX,
 } from "../nodes/service.js";
 import {
   listUnsyncedFolders,
@@ -84,7 +84,6 @@ import {
   resolveGrantRoles,
 } from "../governance/stewardship-service.js";
 import { getDb } from "../db/client.js";
-import { suffixOf } from "../db/sql.js";
 import { config } from "../config.js";
 import { isLicenseAdminUserId } from "../auth/license.js";
 import { ANON_USER_ID } from "../shared/constants.js";
@@ -303,29 +302,11 @@ nestRoutes.get("/", async (c) => {
   // which is what "recent activity" means for a nest — the nests row itself
   // only carries created_at.
   //
-  // The derived `— Annotations` projections are excluded from the COUNT but
-  // NOT from the rows: they are machine-maintained nodes that every listing
-  // hides (isDerivedAnnotationsNode), so counting them made a card read one
-  // document high per commented artifact — permanently, which is what a stale
-  // cache looks like. A conditional COUNT rather than a WHERE, because
-  // MAX(created_at) comes from the same scan and a comment IS activity on the
-  // nest: dropping those rows would make a just-discussed nest look untouched.
-  // Channels and conversations are chat, not documents (the stream's
-  // DOCUMENTS_ONLY_SQL): every nest has #general (PO-1853), and a new one must
-  // still read "0 documents".
-  const docRows = (await db.all(
-    `SELECT v.nest_id AS nest_id,
-            COUNT(DISTINCT CASE
-              WHEN ${suffixOf(db, "v.node_id", DERIVED_ANNOTATIONS_SUFFIX.length)} <> ?
-               AND ${DOCUMENTS_ONLY_SQL}
-               AND ${NOT_ARCHIVED_SQL}
-              THEN v.node_id END) AS c,
-            MAX(v.created_at) AS last_activity
-       FROM node_versions v GROUP BY v.nest_id`,
-    [DERIVED_ANNOTATIONS_SUFFIX],
-  )) as Array<{ nest_id: string; c: number; last_activity: string | null }>;
-  const docByNest = new Map(docRows.map((r) => [r.nest_id, Number(r.c)]));
-  const activityByNest = new Map(docRows.map((r) => [r.nest_id, r.last_activity]));
+  // Annotations, channels and conversations are left out of the count but
+  // not of last activity (see documentCountsByNest). Only the caller's nests.
+  const counts = await documentCountsByNest(deduped.map((n) => n.id));
+  const docByNest = new Map([...counts].map(([id, v]) => [id, v.count]));
+  const activityByNest = new Map([...counts].map(([id, v]) => [id, v.lastActivity]));
   const collabRows = (await db.all(
     "SELECT nest_id, COUNT(*) AS c FROM nest_collaborators GROUP BY nest_id",
   )) as Array<{ nest_id: string; c: number }>;
