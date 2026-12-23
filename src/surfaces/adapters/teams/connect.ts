@@ -16,8 +16,9 @@
  * the browser session and user (`surface_oauth_states`, purpose
  * `teams_connect`). The ID token is checked against Microsoft's published keys
  * (signature, audience, expiry, issuer = its own tenant) and the nonce. Only
- * a member (not a guest) of the connected tenant can link. Microsoft's user
- * tokens are used once, to read the tenant's name, and never kept.
+ * a member (not a guest, by Graph /me userType) of the connected tenant can
+ * link. Microsoft's user tokens are used once, to read the account type and
+ * the tenant's name, and never kept.
  */
 import { Hono, type Context } from "hono";
 import { createHash, randomBytes, timingSafeEqual } from "crypto";
@@ -45,6 +46,11 @@ const CONNECT_LIMIT = { max: 20, windowMs: 60 * 60_000 };
 const CONNECT_RETURN = "/account";
 const ACCOUNT_LINK = { href: "/account", label: "Back to Account" };
 const NOTHING = "Nothing was connected.";
+/** Microsoft's answer when the person hasn't installed the Nest app in personal scope. */
+export const BOT_NOT_INSTALLED = "BotNotInConversationRoster";
+
+/** A sign-in result: a Teams page in a browser (with the way back to Account), JSON otherwise. */
+const page = (c: C, status: number, message: string, extra: Record<string, unknown> = {}) => done(c, status, message, extra, { link: ACCOUNT_LINK, title: "Teams" });
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -81,7 +87,8 @@ teamsConnectRoutes.get("/connection", async (c) => {
   const failed = active
     ? ((await getDb().get("SELECT error FROM surface_approval_dms WHERE link_id = ? ORDER BY created_at DESC LIMIT 1", [active.id])) as { error: string | null } | undefined)
     : undefined;
-  const needsInstall = !!failed?.error;
+  // Only Teams' "bot not installed" answer; a 429 or 5xx says nothing about the install.
+  const needsInstall = failed?.error === BOT_NOT_INSTALLED;
   return c.json({
     available: true,
     install_id: install.id,
@@ -126,21 +133,23 @@ teamsConnectRoutes.get("/connect/start", async (c) => {
   const userId = c.get("userId");
   const bindingHash = sessionBinding(c);
   if (!bindingHash || !credentialMayContribute(c)) {
-    return done(c, 403, "Open Connect Teams from your Account page in a signed-in browser, not with an API key.", {}, { link: ACCOUNT_LINK });
+    return page(c, 403, "Open Connect Teams from your Account page in a signed-in browser, not with an API key.");
   }
   const install = await teamsInstall();
-  if (!install) return done(c, 409, "Teams isn't connected to ContextNest yet. Ask an administrator to connect your organization.", {}, { link: ACCOUNT_LINK });
-  if (!config.PUBLIC_BASE_URL) return done(c, 422, "Teams can't connect yet. Ask a server admin to set the public base URL (Server settings → Basic).", {}, { link: ACCOUNT_LINK });
-  if (await activeLinkForUser(install.id, userId)) return done(c, 409, "You're already connected to Teams. Disconnect first to connect a different Microsoft account.", {}, { link: ACCOUNT_LINK });
+  if (!install) return page(c, 409, "Teams isn't connected to ContextNest yet. Ask an administrator to connect your organization.");
+  if (!config.PUBLIC_BASE_URL) return page(c, 422, "Teams can't connect yet. Ask a server admin to set the public base URL (Server settings → Basic).");
+  if (await activeLinkForUser(install.id, userId)) return page(c, 409, "You're already connected to Teams. Disconnect first to connect a different Microsoft account.");
   const appId = await getSecret(install.id, "app_id");
-  if (!appId || !(await getSecret(install.id, "app_password"))) return done(c, 409, "An administrator must finish setting up the Teams app before you can connect.", {}, { link: ACCOUNT_LINK });
+  if (!appId || !(await getSecret(install.id, "app_password"))) return page(c, 409, "An administrator must finish setting up the Teams app before you can connect.");
   // An abuse guard, not a quota (per process, as Connect Slack's).
-  if (!tryConsume(`teams-connect:${userId}`, CONNECT_LIMIT)) return done(c, 429, "Too many Connect Teams attempts. Try again in an hour.", {}, { link: ACCOUNT_LINK });
+  if (!tryConsume(`teams-connect:${userId}`, CONNECT_LIMIT)) return page(c, 429, "Too many Connect Teams attempts. Try again in an hour.");
 
   const state = randomBytes(32).toString("base64url");
   const nonce = randomBytes(16).toString("base64url");
   const verifier = randomBytes(32).toString("base64url");
   const now = Date.now();
+  // No PKCE verifier outlives its state: expired sign-ins go now (the purge sweep also removes them).
+  await getDb().run("DELETE FROM surface_oauth_states WHERE purpose = ? AND expires_at <= ?", [CONNECT_PURPOSE, iso(now)]);
   await getDb().run(
     `INSERT INTO surface_oauth_states (state_hash, install_id, org_id, user_id, session_hash, nest_id, expires_at, created_at, return_to, purpose, nonce_hash, pkce_verifier)
      VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`,
@@ -178,22 +187,22 @@ teamsConnectRoutes.get("/connect/callback", async (c) => {
   const msError = c.req.query("error");
   if (msError) {
     const cancelled = msError === "access_denied";
-    return done(c, 400, cancelled ? `You cancelled the Microsoft sign-in. ${NOTHING}` : `Microsoft returned an error: ${msError.slice(0, 100)}. ${NOTHING} Try again from your Account page.`, {}, { link: ACCOUNT_LINK });
+    return page(c, 400, cancelled ? `You cancelled the Microsoft sign-in. ${NOTHING}` : `Microsoft returned an error: ${msError.slice(0, 100)}. ${NOTHING} Try again from your Account page.`);
   }
   const bindingHash = sessionBinding(c);
-  if (!state || !code || !bindingHash) return done(c, 400, `This sign-in link isn't valid. ${NOTHING} Start again from your Account page.`, {}, { link: ACCOUNT_LINK });
+  if (!state || !code || !bindingHash) return page(c, 400, `This sign-in link isn't valid. ${NOTHING} Start again from your Account page.`);
   const row = (await getDb().get("SELECT * FROM surface_oauth_states WHERE state_hash = ?", [sha(state)])) as StateRow | undefined;
   const sameSession = !!row && sameHex(row.session_hash, bindingHash) && row.user_id === c.get("userId");
   if (!row || row.purpose !== CONNECT_PURPOSE || !row.nonce_hash || !row.pkce_verifier || row.used_at || Date.parse(row.expires_at) <= Date.now() || !sameSession) {
-    return done(c, 403, `This sign-in link expired, was already used, or was opened in a different browser. ${NOTHING} Start again from your Account page.`, {}, { link: ACCOUNT_LINK });
+    return page(c, 403, `This sign-in link expired, was already used, or was opened in a different browser. ${NOTHING} Start again from your Account page.`);
   }
   const used = await getDb().run("UPDATE surface_oauth_states SET used_at = ?, pkce_verifier = NULL WHERE state_hash = ? AND used_at IS NULL", [iso(Date.now()), row.state_hash]);
-  if (used.changes === 0) return done(c, 403, `This sign-in link was already used. ${NOTHING}`, {}, { link: ACCOUNT_LINK });
+  if (used.changes === 0) return page(c, 403, `This sign-in link was already used. ${NOTHING}`);
   const install = (await getDb().get("SELECT * FROM surface_installs WHERE id = ?", [row.install_id])) as InstallRow | undefined;
-  if (!install || install.surface !== "teams" || install.status !== "active") return done(c, 404, `Teams is no longer connected to ContextNest. ${NOTHING}`, {}, { link: ACCOUNT_LINK });
+  if (!install || install.surface !== "teams" || install.status !== "active") return page(c, 404, `Teams is no longer connected to ContextNest. ${NOTHING}`);
   const appId = await getSecret(install.id, "app_id");
   const secret = await getSecret(install.id, "app_password");
-  if (!appId || !secret) return done(c, 409, `The Teams app isn't set up on this server any more. ${NOTHING}`, {}, { link: ACCOUNT_LINK });
+  if (!appId || !secret) return page(c, 409, `The Teams app isn't set up on this server any more. ${NOTHING}`);
 
   let tok: Record<string, any>;
   try {
@@ -216,21 +225,21 @@ teamsConnectRoutes.get("/connect/callback", async (c) => {
     if (!res.ok) throw new Error(str(tok.error) || `http_${res.status}`);
   } catch (err) {
     logCaught("connect", err, { install: install.id, call: "teams_token" }, "warn");
-    return done(c, 502, `Microsoft didn't accept the sign-in. ${NOTHING} Try again from your Account page.`, {}, { link: ACCOUNT_LINK });
+    return page(c, 502, `Microsoft didn't accept the sign-in. ${NOTHING} Try again from your Account page.`);
   }
   // The user token proves who signed in and reads the tenant's name; it is never stored.
   return finish(c, row, install, appId, str(tok.id_token), str(tok.access_token));
 });
 
 async function finish(c: C, row: StateRow, install: InstallRow, appId: string, idToken: string, userToken: string): Promise<Response> {
-  const unverified = () => done(c, 403, `Microsoft's sign-in couldn't be verified. ${NOTHING} Try again from your Account page.`, {}, { link: ACCOUNT_LINK });
+  const unverified = () => page(c, 403, `Microsoft's sign-in couldn't be verified. ${NOTHING} Try again from your Account page.`);
   if (!idToken) return unverified();
   let jwks;
   try {
     ({ jwks } = await discover(`${MS_LOGIN}${install.tenant_key}/v2.0`));
   } catch (err) {
     logCaught("connect", err, { install: install.id, call: "teams_discovery" }, "warn");
-    return done(c, 502, `ContextNest couldn't reach Microsoft to check the sign-in. ${NOTHING} Try again in a minute.`, {}, { link: ACCOUNT_LINK });
+    return page(c, 502, `ContextNest couldn't reach Microsoft to check the sign-in. ${NOTHING} Try again in a minute.`);
   }
   let claims: JWTPayload;
   try {
@@ -246,11 +255,16 @@ async function finish(c: C, row: StateRow, install: InstallRow, appId: string, i
   if (!str(claims.nonce) || !sameHex(sha(str(claims.nonce)), row.nonce_hash!)) return unverified();
 
   if (tid !== install.tenant_key) {
-    return done(c, 403, `This organization isn't connected to ContextNest. ${NOTHING} Sign in with your account in the organization your team connected, or ask an administrator.`, {}, { link: ACCOUNT_LINK });
+    return page(c, 403, `This organization isn't connected to ContextNest. ${NOTHING} Sign in with your account in the organization your team connected, or ask an administrator.`);
   }
-  // A guest account in the tenant (Entra `acct` 1): guests can't connect, as in Slack.
-  if (claims.acct === 1) {
-    return done(c, 403, `Guest accounts can't connect to ContextNest. ${NOTHING} Sign in with an account that belongs to your organization.`, {}, { link: ACCOUNT_LINK });
+  // Guests can't connect, as in Slack. Entra sends `acct` only as an optional
+  // claim, so Graph /me (User.Read) says the account's type; no answer, no link.
+  const kind = userToken ? await userType(userToken, install.id) : null;
+  if (kind === "Guest" || claims.acct === 1) {
+    return page(c, 403, `Guest accounts can't connect to ContextNest. ${NOTHING} Sign in with an account that belongs to your organization.`);
+  }
+  if (kind !== "Member") {
+    return page(c, 502, `ContextNest couldn't check your Microsoft account with Microsoft. ${NOTHING} Try again in a minute.`);
   }
   const tenantName = userToken ? await orgName(userToken, install.id) : null;
 
@@ -261,9 +275,9 @@ async function finish(c: C, row: StateRow, install: InstallRow, appId: string, i
   } catch (err) {
     if (!(err instanceof ConnectRefused)) throw err;
     if (err.code === "linked_to_someone_else") {
-      return done(c, 409, `That Microsoft account is already linked to another ContextNest account. ${NOTHING} Ask an administrator to remove that link first.`, {}, { link: ACCOUNT_LINK });
+      return page(c, 409, `That Microsoft account is already linked to another ContextNest account. ${NOTHING} Ask an administrator to remove that link first.`);
     }
-    return done(c, 409, `You're already connected to another Microsoft account. ${NOTHING} Disconnect first to connect a different one.`, {}, { link: ACCOUNT_LINK });
+    return page(c, 409, `You're already connected to another Microsoft account. ${NOTHING} Disconnect first to connect a different one.`);
   }
   if (tenantName && tenantName !== install.team_name) {
     await getDb()
@@ -277,7 +291,19 @@ async function finish(c: C, row: StateRow, install: InstallRow, appId: string, i
     to.searchParams.set("teams", "connected");
     return c.redirect(`${to.pathname}${to.search}`, 302);
   }
-  return done(c, 200, message, { link_id: link.id, install_id: install.id, created });
+  return page(c, 200, message, { link_id: link.id, install_id: install.id, created });
+}
+
+/** The signed-in account's userType ("Member" or "Guest") from Graph /me; null when the read fails. */
+async function userType(userToken: string, installId: string): Promise<string | null> {
+  try {
+    const res = await fetch(`${GRAPH_API}me?$select=userType`, { headers: { Authorization: `Bearer ${userToken}` }, redirect: "error", signal: AbortSignal.timeout(10_000) });
+    if (!res.ok) throw new Error(`http_${res.status}`);
+    return str(((await res.json()) as { userType?: unknown }).userType) || null;
+  } catch (err) {
+    logCaught("connect", err, { install: installId, call: "teams_me" }, "warn");
+    return null;
+  }
 }
 
 /** The tenant's display name (Graph /organization, readable with User.Read). */

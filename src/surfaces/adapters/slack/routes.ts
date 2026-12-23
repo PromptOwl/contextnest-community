@@ -452,7 +452,8 @@ const REFUSED_NO_TOKEN = "Nest was not connected. No token was kept and nothing 
 /** Fixed same-origin links only; never built from request input. */
 const SETUP_LINK = { href: "/control-room?section=setup", label: "Back to Setup" };
 const SETTINGS_LINK = { href: "/settings", label: "Open Server settings" };
-export type DoneOpts = { steps?: string[]; link?: { href: string; label: string } };
+/** `title`: the result page's title, by surface (default Slack). */
+export type DoneOpts = { steps?: string[]; link?: { href: string; label: string }; title?: string };
 
 const escHtml = (s: string) => s.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]!);
 
@@ -463,7 +464,7 @@ export function done(c: C, status: number, message: string, extra: Record<string
   const steps = opts.steps?.length ? `<p><b>How to fix it:</b></p><ol>${opts.steps.map((s) => `<li>${escHtml(s)}</li>`).join("")}</ol>` : "";
   const link = opts.link ? `<p><a href="${opts.link.href}">${escHtml(opts.link.label)}</a></p>` : "";
   return c.html(
-    `<!doctype html><meta charset="utf-8"><title>Slack</title><body style="font-family:system-ui;line-height:1.5;max-width:560px;margin:48px auto;padding:0 16px"><p>${escHtml(message)}</p>${steps}${link}</body>`,
+    `<!doctype html><meta charset="utf-8"><title>${escHtml(opts.title ?? "Slack")}</title><body style="font-family:system-ui;line-height:1.5;max-width:560px;margin:48px auto;padding:0 16px"><p>${escHtml(message)}</p>${steps}${link}</body>`,
     status as any,
   );
 }

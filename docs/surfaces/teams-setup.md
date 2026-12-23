@@ -64,7 +64,7 @@ The guard checks that every reader of the nest is in the channel. If not, Nest r
 A document submitted for review can reach each reviewer as a Teams message. The reviewer approves, requests changes or rejects it on the card. This is the same as approvals in Slack.
 
 1. In the app registration, go to **Authentication**. Add a **Web** platform with this redirect URI: `PUBLIC_BASE_URL/surfaces/teams/connect/callback`.
-2. Under **API permissions**, keep **Microsoft Graph → User.Read** (delegated). Grant admin consent for your tenant.
+2. Under **API permissions**, keep **Microsoft Graph → User.Read** (delegated). Grant admin consent for your tenant. User.Read is the only permission Connect Teams needs: ContextNest uses it once at sign-in to read the account type (`/me` userType, to refuse guests) and the organization's name. You don't need to add the optional `acct` claim.
 3. Each person opens **Account** in ContextNest and clicks **Connect Teams**. They sign in with Microsoft. Guests and accounts from other organizations can't connect.
 4. Each person installs the Nest app for themselves in Teams. Without it, Teams refuses the message and the person gets the email only. The Account page shows the install link.
 
