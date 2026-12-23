@@ -26,8 +26,8 @@ export async function runWithRequestCache<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-/** This request is an OAuth app acting for `userId`: every access check for
- *  that user skips the admin override, on REST and MCP alike. */
+/** This request is an MCP OAuth app acting for `userId`: every access check for
+ *  that user skips the admin override (REST does this per route). */
 export function markOAuthAppUser(userId: string): void {
   const store = scope.getStore();
   if (store) store.appUserId = userId;

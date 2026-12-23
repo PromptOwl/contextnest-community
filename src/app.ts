@@ -583,10 +583,11 @@ function oauthBearer(accepts: ReadonlyArray<Audience["kind"]>, fallThrough: Midd
     // What the person actually consented to — a consent screen that says
     // "read" while writes still work is a lie.
     c.set("oauthScope", scopes);
-    // The app reaches nests as the person is in them, never through the
-    // admin override (SF-10) — every access check below, MCP tools included.
-    markOAuthAppUser(grant.userId);
     if (audience.kind === "mcp") {
+      // An MCP app reaches nests as the person is in them, never through the
+      // admin override (SF-10), in every tool. REST applies it per route at
+      // the nest gate, so an admin's app keeps nest metadata there (EX-7).
+      markOAuthAppUser(grant.userId);
       // MCP grants are person-wide (a deep link only points the client at a
       // nest) and narrowed by oauthScope at tool dispatch, not a capability.
       c.set("nestScope", null);
