@@ -212,6 +212,10 @@ async function evaluate(input: {
 const SHARED_REFUSED =
   "This channel is shared with another organization (Slack Connect). Nest does not save notes from shared channels unless a nest admin turns on external capture for this channel, and even then its cards never show nest text there.";
 
+/** members() reason for a channel kind Nest can't guard in this version (Teams private and shared channels). */
+export const UNSUPPORTED_CHANNEL = "unsupported_channel";
+const UNSUPPORTED_REFUSED = "Nest can't read private or shared channels yet, so this channel can't be connected. Connect a standard channel.";
+
 /** Settings that can never apply to this conversation → 422. */
 function assertApplicable(conv: ConversationInfo | null, explicitPublicBind: boolean): void {
   if (!explicitPublicBind || !conv) return;
@@ -347,6 +351,14 @@ async function assertMayInspect(actorUserId: string, ev: Evaluation, installId: 
   // po-1810: while the workspace's profile read runs, every bind waits, whatever the conversation,
   // so the answer reveals nothing about one (M5).
   if (profilesWarming(installId)) throw new ConflictError(PROFILES_WARMING);
+  // PO-1050 (AC-TMS-06): a channel kind the adapter can't guard (a Teams private or shared
+  // channel) is refused with the reason. The adapter says so only for a channel in a team the
+  // bot is in, so the answer tells a nest admin no more than the Teams client does.
+  if (!ev.members.known && ev.members.reason === UNSUPPORTED_CHANNEL) {
+    // Ids only: the channel's name and id stay out of the log.
+    console.warn(`[surfaces] guard refused a bind: reason=${UNSUPPORTED_CHANNEL} install=${installId}`);
+    throw new GuardRefusedError(UNSUPPORTED_REFUSED, ev.guard);
+  }
   if (!ev.members.known || !ev.conversation) throw new NotFoundError(CONVERSATION_NOT_FOUND);
   if (!ev.conversation.is_private && ev.conversation.kind !== "dm") return;
   if (ev.mapped.some((m) => !m.is_bot && m.community_user_id === actorUserId)) return;

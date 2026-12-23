@@ -149,6 +149,11 @@ async function upsertProfile(installId: string, p: SurfaceUserProfile): Promise<
   }
 }
 
+/** Write profiles a connector already read (a Teams roster page) into the cache. Re-checks nothing. */
+export async function cacheProfiles(installId: string, profiles: SurfaceUserProfile[]): Promise<void> {
+  for (const p of profiles) await upsertProfile(installId, p);
+}
+
 /**
  * Cached profile (≤ 24h), else fetched through the connector and cached.
  * `noStale`: a failed fetch gives null, never the expired row (the guard's member read).

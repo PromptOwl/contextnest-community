@@ -6662,6 +6662,24 @@ export const disconnectSlack = (installId: string) =>
   request<{ ok: boolean; link_id: string }>(`/surfaces/slack/connection?install_id=${encodeURIComponent(installId)}`, { method: "DELETE" });
 /** A browser navigation: the server answers with a redirect to Sign in with Slack. */
 export const slackConnectStartUrl = (installId: string) => `/surfaces/slack/connect/start?install_id=${encodeURIComponent(installId)}`;
+/** PO-2014: the Account page's Teams card (404 when Teams is off on this server). */
+export interface TeamsConnection {
+  available: boolean;
+  install_id?: string;
+  tenant_id?: string | null;
+  tenant_name?: string | null;
+  state: SlackConnectionState;
+  connection: { link_id: string; aad_object_id: string; method: string; approvals_dm: boolean; since: string } | null;
+  install_url?: string | null;
+  needs_install?: boolean;
+  install_prompt?: string;
+}
+export const getTeamsConnection = () => request<TeamsConnection>("/surfaces/teams/connection");
+export const setTeamsApprovalsDm = (on: boolean) =>
+  request<{ link_id: string; approvals_dm: boolean }>("/surfaces/teams/connection", { method: "PATCH", body: JSON.stringify({ approvals_dm: on }) });
+export const disconnectTeams = () => request<{ ok: boolean; link_id: string }>("/surfaces/teams/connection", { method: "DELETE" });
+/** A browser navigation: the server answers with a redirect to Microsoft sign-in. */
+export const teamsConnectStartUrl = () => "/surfaces/teams/connect/start";
 /** Who a Slack user is in ContextNest. A server admin lists every link. */
 export interface SurfacesLink {
   id: string;

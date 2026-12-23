@@ -133,7 +133,7 @@ type Approver = Required<Pick<SurfaceConnector, "sendApproval" | "updateApproval
 /** A surface takes approvals when its connector can both send and update them. */
 function approverFor(surface: Surface): Approver | null {
   const c = getConnector(surface);
-  return c?.sendApproval && c.updateApproval ? (c as Approver) : null;
+  return c?.sendApproval && c.updateApproval && (c.enabled?.() ?? true) ? (c as Approver) : null;
 }
 
 interface Transport {

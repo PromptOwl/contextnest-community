@@ -46,7 +46,7 @@ import { adminFolderRefusal, ADMIN_FOLDER_REFUSAL } from "../admin-folders.js";
 import { getInstall, homeTenant, type InstallRow } from "./install-store.js";
 import { activeLink, resolveActor } from "./identity-service.js";
 import { listenerFolders, listenerFor } from "./listener-service.js";
-import { getItems, getProposal, mentionFor, nestName, updateCardOnce, type ItemRow, type ProposalRow } from "./card-service.js";
+import { MENTIONABLE_ID, getItems, getProposal, mentionFor, nestName, updateCardOnce, type ItemRow, type ProposalRow } from "./card-service.js";
 import { canReviewAll, eligibleReviewers } from "./routing-service.js";
 import { guardKey } from "./window-guard-key.js";
 import { safeErrorMessage } from "./judge-failure.js";
@@ -131,7 +131,7 @@ export async function notReviewerNote(p: ProposalRow, binding: BindingRow, items
   const { eligible, members } = await eligibleReviewers(p, binding, items);
   const names = nameableReviewers(eligible, [...members.keys()])
     .map((u) => members.get(u))
-    .filter((s): s is string => !!s && /^[A-Z0-9_]+$/.test(s))
+    .filter((s): s is string => !!s && MENTIONABLE_ID.test(s))
     .map((s) => `<@${s}>`);
   if (!names.length) return `Only reviewers of ${nest} can approve this. A ${nest} reviewer can approve it from their My pending.`;
   return `Only reviewers of ${nest} can approve this. ${names.join(", ")} can, and they're in this channel.`;
@@ -351,12 +351,12 @@ async function approveOne(req: CommitRequest, a: Extract<Authorized, { ok: true 
       const doc = await storage.readDocument(item.node_id);
       if (await isPrimeDocument(item.nest_id, (doc.frontmatter.tags || []) as string[], doc.frontmatter.metadata)) throw new Error("prime");
       const body = String(doc.body ?? "");
-      const cut = body.lastIndexOf("\n\n---\n_Source:");
+      const cut = provenanceAt(body);
       const provenance = cut >= 0 ? body.slice(cut) : "";
       await updateNode(
         item.nest_id,
         item.node_id,
-        { title: edit.title, content: `${edit.body.trim()}${provenance}`, changeNote: "Reviewer edit before approval (from Slack)", client: clientMeta(req, a, item, true) },
+        { title: edit.title, content: `${edit.body.trim()}${provenance}`, changeNote: `Reviewer edit before approval (from ${surfaceLabel(a.install.surface)})`, client: clientMeta(req, a, item, true) },
         a.email,
         { reviewerEdit: true },
       );
@@ -365,7 +365,7 @@ async function approveOne(req: CommitRequest, a: Extract<Authorized, { ok: true 
       nestId: item.nest_id,
       nodeId: item.node_id,
       approvedBy: a.email,
-      note: edit ? "Approved with reviewer edits (from Slack)" : "Approved from Slack",
+      note: edit ? `Approved with reviewer edits (from ${surfaceLabel(a.install.surface)})` : `Approved from ${surfaceLabel(a.install.surface)}`,
       baseUrl: config.PUBLIC_BASE_URL || undefined,
       client: clientMeta(req, a, item, !!edit),
       ...(edit ? { withEdits: true } : {}),
@@ -548,7 +548,7 @@ async function rejectOne(req: CommitRequest, a: Extract<Authorized, { ok: true }
   if (!item.node_id) return false;
   if (!(await claimItem(item.id, `reject:${reason ?? "none"}`, { surfaceUserId: req.surfaceUserId, userId: a.userId, surface: a.install.surface }))) return false;
   try {
-    await reject({ nestId: item.nest_id, nodeId: item.node_id, rejectedBy: a.email, note: reason ? REASON_LABELS[reason] : "Rejected from Slack", baseUrl: config.PUBLIC_BASE_URL || undefined });
+    await reject({ nestId: item.nest_id, nodeId: item.node_id, rejectedBy: a.email, note: reason ? REASON_LABELS[reason] : `Rejected from ${surfaceLabel(a.install.surface)}`, baseUrl: config.PUBLIC_BASE_URL || undefined });
   } catch (err) {
     logRefusal("reject", item, err);
     await releaseClaim(item.id);
@@ -673,6 +673,19 @@ export async function commit(req: CommitRequest): Promise<CommitResult> {
   return { status: "done", outcome };
 }
 
+/**
+ * Where a draft's provenance footer starts ("---" then "_Source: …_", or since
+ * PO-1554 "_From what Priya said. Source: …_"), or -1. The editor never sees it,
+ * and an edit keeps it.
+ */
+export function provenanceAt(body: string): number {
+  // From the last "---" back: a later "---" and italic line in the body can't hide the footer.
+  for (let cut = body.lastIndexOf("\n\n---\n_"); cut >= 0; cut = cut > 0 ? body.lastIndexOf("\n\n---\n_", cut - 1) : -1) {
+    if (/^\n\n---\n_(From what [^\n]* said\. )?Source:/.test(body.slice(cut))) return cut;
+  }
+  return -1;
+}
+
 /** At most this many other documents are read to check an edit (INFO e). */
 export const EDIT_CHECK_MAX_DOCS = 300;
 
@@ -725,7 +738,7 @@ export async function editableItems(items: ItemRow[]): Promise<Array<{ id: strin
         const { storage } = await engineCache.get(it.nest_id);
         const d = await storage.readDocument(it.node_id);
         body = String(d.body ?? "");
-        const cut = body.lastIndexOf("\n\n---\n_Source:");
+        const cut = provenanceAt(body);
         if (cut >= 0) body = body.slice(0, cut);
       } catch (err) {
         logCaught("commit", err, { nest: it.nest_id, call: "edit_draft_read" }, "warn");

@@ -7,6 +7,7 @@ import { surfacesS2bDdl, surfacesS2bAlterPostgres } from "../surfaces/schema-ddl
 import { surfacesS3Ddl, surfacesS3AlterPostgres, seedItemKindsPostgres } from "../surfaces/schema-ddl-s3.js";
 import { connectSlackPostgres } from "../surfaces/schema-ddl-connect.js";
 import { approvalDmsPostgres } from "../surfaces/schema-ddl-approvals.js";
+import { teamsRefsDdl } from "../surfaces/schema-ddl-teams.js";
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
 import { DISTILL_JOB_COLUMNS, DISTILL_JOB_SCHEDULE_COLUMNS, DISTILL_JOB_SCHEDULE_INDEX, DISTILL_SCHEDULE_COLUMNS, DISTILL_SCHEDULES_DDL } from "../distill/schema-ddl.js";
 import { CONNECTIONS_DDL } from "../connections/schema-ddl.js";
@@ -159,6 +160,7 @@ export const HISTORICAL_MIGRATIONS = [
   "114_distill_job_schedule",
   "121_account_notices",
   "123_surface_approval_dms",
+  "124_surface_teams_refs",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -1881,6 +1883,9 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
   // Migration 123 parity: Approvals in Slack (PO-1762). The DM rows and the
   // admin switch "Send approvals to people in Slack". Idempotent.
   await db.exec(approvalDmsPostgres(NOW));
+
+  // Migration 124 parity: Microsoft Teams refs (PO-1050). Idempotent.
+  await db.exec(teamsRefsDdl(NOW));
 
   // Migration 005 parity: anon-owned nests default to public visibility.
   await db.run(

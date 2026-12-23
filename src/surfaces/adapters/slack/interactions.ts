@@ -14,7 +14,6 @@
  *    else is refused with no state change (AC-CMT-07);
  *  - `response_url` is only ever a hooks.slack.com URL (SSRF fence).
  */
-import { createHmac, timingSafeEqual } from "crypto";
 import { config } from "../../../config.js";
 import { getDb } from "../../../db/client.js";
 import { track } from "../../services/work.js";
@@ -28,7 +27,7 @@ import { bootBinding, consentToReturn, getBindingRow, isOrgAdmin, type BindingRo
 import { publishHome } from "../../services/home-service.js";
 import { setPersonalDm } from "../../services/dm-service.js";
 import { completePendingInvite, inviteBack } from "../../services/invite-service.js";
-import { modalKey } from "../../services/window-guard-key.js";
+import { signMeta, readMeta } from "../../services/signed-meta.js";
 import { getItems, getProposal, nestName } from "../../services/card-service.js";
 import { PICKABLE_REASONS, type RejectReason } from "../../core/card-model.js";
 import { isCardVerb, type CardCommitVerb, type CommitVerb } from "../../core/identity-rules.js";
@@ -36,6 +35,8 @@ import { ACTION, VIEW, renderBootModal, renderEditModal, renderRejectModal, vali
 import { botToken } from "./connector.js";
 import { slackCall, slackErrorCode } from "./api.js";
 import { logCaught } from "../../log.js";
+
+export { signMeta, readMeta };
 
 export interface HandlerResult {
   status: number;
@@ -96,27 +97,7 @@ function originOf(p: Record<string, any>): Origin {
   };
 }
 
-// ─── signed modal metadata ───────────────────────────────────────────────────
-
-interface Meta {
-  k: "edit" | "reject" | "boot" | "review";
-  p?: string;
-  /** review: the approval DM the dialog is for, and which note it takes. */
-  d?: string;
-  rk?: "changes" | "reject";
-  /** review: the version the dialog was opened for (B2). */
-  rv?: number;
-  i?: string[];
-  n?: string;
-  f?: string;
-  b?: string;
-  u: string;
-  t: string | null;
-  v?: CommitVerb;
-  /** Security L3: the identity link the dialog was authorised under. */
-  l?: string;
-  x: number;
-}
+// ─── signed modal metadata (services/signed-meta.ts, shared with Teams) ──────
 
 /**
  * A review decision from a DM. It runs after Slack has had its 200, so a failure it doesn't
@@ -135,30 +116,6 @@ async function decideOrSay(req: Parameters<typeof decideFromDm>[0]): Promise<voi
 /** B2: the version a review DM button or dialog names, if it is a real one. */
 function shownVersion(x: unknown): number | undefined {
   return typeof x === "number" && Number.isInteger(x) && x > 0 ? x : undefined;
-}
-
-export function signMeta(m: Meta): string | null {
-  const key = modalKey();
-  if (!key) return null;
-  const body = Buffer.from(JSON.stringify(m)).toString("base64url");
-  return `${body}.${createHmac("sha256", key).update(body).digest("base64url")}`;
-}
-
-export function readMeta(raw: unknown): Meta | null {
-  const key = modalKey();
-  if (!key || typeof raw !== "string") return null;
-  const [body, mac] = raw.split(".");
-  if (!body || !mac) return null;
-  const want = Buffer.from(createHmac("sha256", key).update(body).digest("base64url"));
-  const got = Buffer.from(mac);
-  if (want.length !== got.length || !timingSafeEqual(want, got)) return null;
-  try {
-    const m = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as Meta;
-    if (typeof m.x !== "number" || m.x < Date.now()) return null;
-    return m;
-  } catch {
-    return null;
-  }
 }
 
 const DIALOG_FAILED_NOTE = "Couldn't open the dialog. Try again.";
@@ -231,6 +188,7 @@ async function openDialog(install: InstallRow, p: Record<string, any>, verb: "ed
     t: originOf(p).team_id,
     v: verb,
     l: (await activeLink(install.id, user))?.id,
+    s: install.id,
     x: Date.now() + 60 * 60_000,
   });
   if (!meta) {
@@ -253,7 +211,7 @@ async function openReviewNote(install: InstallRow, p: Record<string, any>, dmId:
   if (!a.ok) return;
   // B2: the dialog is pinned to the version it was opened for; an edit while the note is typed refuses the submit.
   const rv = version ?? Number(a.dm.version);
-  const meta = signMeta({ k: "review", d: a.dm.id, rk: action, rv, u: user, t: originOf(p).team_id, l: a.linkId, x: Date.now() + 60 * 60_000 });
+  const meta = signMeta({ k: "review", d: a.dm.id, rk: action, rv, u: user, t: originOf(p).team_id, l: a.linkId, s: install.id, x: Date.now() + 60 * 60_000 });
   if (!meta) {
     await responder(install, p).note("Sending back or rejecting from Slack isn't available on this server right now. Open it in ContextNest.");
     return;
@@ -290,7 +248,7 @@ export async function startBoot(install: InstallRow, binding: BindingRow, user: 
     await note(await generalRefusal(install));
     return;
   }
-  const meta = signMeta({ k: "boot", b: binding.id, u: user, t: install.team_id, x: Date.now() + 30 * 60_000 });
+  const meta = signMeta({ k: "boot", b: binding.id, u: user, t: install.team_id, s: install.id, x: Date.now() + 30 * 60_000 });
   if (!meta || !(await openView(install, triggerId, renderBootModal(meta, binding.conversation_name)))) await note(DIALOG_FAILED_NOTE);
 }
 
@@ -470,7 +428,7 @@ function inputValue(values: Record<string, any>, blockId: string): string | null
 
 async function onViewSubmission(install: InstallRow, p: Record<string, any>): Promise<HandlerResult> {
   const view = (p.view ?? {}) as Record<string, any>;
-  const meta = readMeta(view.private_metadata);
+  const meta = readMeta(view.private_metadata, install.id);
   const user = String(p.user?.id ?? "");
   const team = p.team?.id ? String(p.team.id) : null;
   const refuse: HandlerResult = { status: 403, body: { error: "This dialog can't be used." } };

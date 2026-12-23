@@ -14,7 +14,7 @@ import { logCaught } from "./log.js";
 import { getSessionIdFromRequest } from "../auth/sessions.js";
 import { credentialMayContribute } from "../governance/org-contribution.js";
 import { AppError, ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
-import { surfacesEnabled, hostedEnabled } from "./flags.js";
+import { surfacesEnabled, hostedEnabled, teamsEnabled } from "./flags.js";
 import { config } from "../config.js";
 import {
   UnprocessableError,
@@ -179,6 +179,8 @@ surfacesRoutes.get("/status", async (c) => {
       // the one the public member page shows; hosted = one-click install on.
       org_name: config.SURFACES_ORG_NAME ?? null,
       slack_hosted: hostedEnabled(),
+      // PO-1050: Control room shows the Teams card only when Teams is on.
+      teams_enabled: teamsEnabled(),
       // Accounts are matched to Slack members only within the connection's email domains.
       shared_deployment: config.SHARED_DEPLOYMENT,
       disclosure: SERVER_ADMIN_DISCLOSURE,
@@ -541,12 +543,15 @@ linkPageRoutes.post("/:token", async (c) => {
 // ─── S2a: Slack install routes, settings, verdict log ──────────────────────
 
 import { slackAdminRoutes } from "./adapters/slack/routes.js";
+import { teamsAdminRoutes } from "./adapters/teams/routes.js";
 import { slackConnectRoutes, workspacesWithNames } from "./adapters/slack/connect.js";
 import { getSettings } from "./services/settings-service.js";
 import { SettingsError } from "./core/settings.js";
 import { listWindows } from "./services/report-service.js";
 
 surfacesRoutes.route("/slack", slackAdminRoutes);
+// Microsoft Teams (PO-1050): install, credentials, tenant claim, app manifest. 404 unless FEATURE_SURFACES_TEAMS.
+surfacesRoutes.route("/teams", teamsAdminRoutes);
 // Connect Slack (PO-1762): a person links their own Slack account from the Account page.
 surfacesRoutes.route("/slack", slackConnectRoutes);
 

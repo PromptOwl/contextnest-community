@@ -15,10 +15,23 @@ import { escapeMrkdwn } from "../adapters/slack/blockkit.js";
 import { aboutSurfacesUrl } from "../about-page.js";
 import { getSettings } from "./settings-service.js";
 import { errorCode } from "../log.js";
+import type { Surface } from "../contract.js";
 
 /** Nest names are capped in the notice so a long one can't crowd out the disclosure and the link. */
 export const NOTICE_NEST_MAX = 80;
 const capName = (s: string) => (s.length > NOTICE_NEST_MAX ? `${s.slice(0, NOTICE_NEST_MAX - 1)}…` : s);
+
+/** How to ask Nest to keep something, and how to stop it in a channel, by surface. */
+const ASK_LINE: Record<Surface, string> = {
+  slack: "React 🧠 to a message to ask Nest to keep it.",
+  teams: 'To ask Nest to keep a thread, mention Nest in it and say "remember this".',
+  email: "",
+};
+const STOP_LINE: Record<Surface, string> = {
+  slack: "To stop it in this channel, type /nest leave.",
+  teams: "To stop it in this channel, ask a team owner to remove the Nest app from the team.",
+  email: "",
+};
 
 /** A mention by Slack id, so any app name (or a later rename) reads right. */
 const botMention = (botUserId: string | null) => (botUserId && /^[A-Z0-9]+$/.test(botUserId) ? `<@${botUserId}>` : null);
@@ -30,10 +43,10 @@ const botMention = (botUserId: string | null) => (botUserId && /^[A-Z0-9]+$/.tes
  * number that page shows. Every argument is required, so no caller can state
  * a default retention by leaving one out.
  */
-export const enableNotice = (nest: string, aboutUrl: string | null, ttlHours: number, botUserId: string | null) =>
+export const enableNotice = (nest: string, aboutUrl: string | null, ttlHours: number, botUserId: string | null, surface: Surface = "slack") =>
   `${botMention(botUserId) ?? "This app"} is now listening here for ${escapeMrkdwn(capName(nest))}. It stays quiet unless something looks worth keeping, and then proposes it for a named person to approve. ` +
   `What it keeps: only summaries a named person approves; messages are cleared within ${ttlHours} hours. ` +
-  `React 🧠 to a message to ask Nest to keep it. Mention ${botMention(botUserId) ?? "this app"} and say "skip me" and it won't use your messages. ${SERVER_ADMIN_DISCLOSURE}` +
+  `${ASK_LINE[surface]} Mention ${botMention(botUserId) ?? "this app"} and say "skip me" and it won't use your messages. ${SERVER_ADMIN_DISCLOSURE}` +
   (aboutUrl ? ` <${aboutUrl}|How Nest handles your messages>` : "");
 
 /**
@@ -60,7 +73,7 @@ export async function postEnableNotice(bindingId: string): Promise<NoticeOutcome
     // nothing now (the claim is released below, as when Slack refuses) rather
     // than state a default that may not hold here.
     const ttl = (await getSettings()).buffer_ttl_hours;
-    await c.postNotice(bindingRef(b), enableNotice(await nestName(b.nest_id), aboutSurfacesUrl(), ttl, install!.bot_user_id));
+    await c.postNotice(bindingRef(b), enableNotice(await nestName(b.nest_id), aboutSurfacesUrl(), ttl, install!.bot_user_id, install!.surface));
     return "posted";
   } catch (err) {
     // No message text or names: the binding id and the error's code only (po-1447).
@@ -79,10 +92,10 @@ export async function postEnableNotice(bindingId: string): Promise<NoticeOutcome
  * handling the same event send it once. Best effort: a failure is logged
  * with a code only and the claim is released.
  */
-const joinNotice = (nest: string, aboutUrl: string | null, ttlHours: number, botUserId: string | null) =>
+const joinNotice = (nest: string, aboutUrl: string | null, ttlHours: number, botUserId: string | null, surface: Surface = "slack") =>
   `${botMention(botUserId) ?? "This app"} listens in this channel for ${escapeMrkdwn(capName(nest))}. It stays quiet unless something looks worth keeping, and then proposes it for a named person to approve. ` +
   `What it keeps: only summaries a named person approves; messages are cleared within ${ttlHours} hours. ` +
-  `To leave yourself out, mention ${botMention(botUserId) ?? "this app"} and say "skip me". To stop it in this channel, type /nest leave. ${SERVER_ADMIN_DISCLOSURE}` +
+  `To leave yourself out, mention ${botMention(botUserId) ?? "this app"} and say "skip me". ${STOP_LINE[surface]} ${SERVER_ADMIN_DISCLOSURE}` +
   (aboutUrl ? ` <${aboutUrl}|How Nest handles your messages>` : "");
 
 export async function noticeJoiner(installId: string, conversationId: string, surfaceUserId: string): Promise<"sent" | "already" | "not_needed" | "failed"> {
@@ -104,7 +117,7 @@ export async function noticeJoiner(installId: string, conversationId: string, su
   if (claim.changes !== 1) return "already";
   try {
     const ttl = (await getSettings()).buffer_ttl_hours;
-    await c.sendNote(bindingRef(b), surfaceUserId, joinNotice(await nestName(b.nest_id), aboutSurfacesUrl(), ttl, install.bot_user_id));
+    await c.sendNote(bindingRef(b), surfaceUserId, joinNotice(await nestName(b.nest_id), aboutSurfacesUrl(), ttl, install.bot_user_id, install.surface));
     return "sent";
   } catch (err) {
     console.warn(`[surfaces] join notice not sent for binding ${b.id}: code=${errorCode(err)}`);
