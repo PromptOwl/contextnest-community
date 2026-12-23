@@ -11,6 +11,9 @@ export function surfacesEnabled(): boolean {
   return config.FEATURE_SURFACES && config.FEATURE_WORKFLOW_PLANE && config.FEATURE_METACOGNITION;
 }
 
+/** Microsoft Teams (PO-1050): FEATURE_SURFACES_TEAMS on top of Surfaces. Off → every Teams route 404s. */
+export const teamsEnabled = (): boolean => surfacesEnabled() && config.FEATURE_SURFACES_TEAMS;
+
 /** The server's one Slack app (its keys in Server settings → Surfaces or Control room → Setup)
  *  is live whenever Surfaces is. Lives here so core routes don't import an adapter's routes. */
 export const hostedEnabled = (): boolean => surfacesEnabled();

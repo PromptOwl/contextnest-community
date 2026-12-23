@@ -958,6 +958,10 @@ export const config = {
   get FEATURE_SURFACES(): boolean {
     return process.env.FEATURE_SURFACES === "true";
   },
+  /** Microsoft Teams on Surfaces (PO-1050). Off by default; needs FEATURE_SURFACES too. */
+  get FEATURE_SURFACES_TEAMS(): boolean {
+    return process.env.FEATURE_SURFACES_TEAMS === "true";
+  },
   /** AES-256 key (base64 or hex, 32 bytes) for the Surfaces chat buffer. Unset → nothing is buffered. */
   get SURFACES_BUFFER_KEY(): string | undefined {
     return process.env.SURFACES_BUFFER_KEY;

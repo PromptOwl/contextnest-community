@@ -6,6 +6,7 @@ import { surfacesS2bDdl, surfacesS2bAlterSqlite } from "../surfaces/schema-ddl-s
 import { surfacesS3Ddl, surfacesS3AlterSqlite, seedItemKindsRebuildSqlite, SEED_ITEM_NEWEST_KIND } from "../surfaces/schema-ddl-s3.js";
 import { identityLinksRebuildSqlite, IDENTITY_LINK_NEWEST_METHOD, CONNECT_SLACK_SQLITE_COLUMNS, ensureActiveLinkPerUserIndexSqlite } from "../surfaces/schema-ddl-connect.js";
 import { approvalDmsDdl, APPROVAL_DM_SETTINGS_COLUMN } from "../surfaces/schema-ddl-approvals.js";
+import { teamsRefsDdl } from "../surfaces/schema-ddl-teams.js";
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
 import { DISTILL_JOB_COLUMNS, DISTILL_JOB_SCHEDULE_COLUMNS, DISTILL_JOB_SCHEDULE_INDEX, DISTILL_SCHEDULE_COLUMNS, DISTILL_SCHEDULES_DDL } from "../distill/schema-ddl.js";
 import { CONNECTIONS_DDL } from "../connections/schema-ddl.js";
@@ -3221,6 +3222,14 @@ export function runMigrations(db: Database.Database): void {
       if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
     })();
     recordMigration("123_surface_approval_dms");
+  }
+
+  // 124: Microsoft Teams on Surfaces (PO-1050). What the Teams adapter knows
+  //   about a tenant's channels and people, to call Teams back (ids and URLs
+  //   only). Shared DDL with Postgres (src/surfaces/schema-ddl-teams.ts).
+  if (!hasMigration("124_surface_teams_refs")) {
+    db.exec(teamsRefsDdl("(datetime('now'))"));
+    recordMigration("124_surface_teams_refs");
   }
 }
 
