@@ -46,7 +46,7 @@ import {
 } from "../nests/push-confirmation-service.js";
 import { resolveNodeGrant } from "../governance/grants-service.js";
 import { applyArtifactSandboxHeaders } from "../shared/artifact-sandbox.js";
-import { AWAITING_REVIEW_HTML, readArtifact } from "../annotations/service.js";
+import { AWAITING_REVIEW_HTML, readArtifact, versionParam } from "../annotations/service.js";
 import { ARTIFACT_NODE_TYPE } from "../annotations/types.js";
 import {
   nodeToMarkdown,
@@ -185,9 +185,7 @@ async function rawArtifact(
   response: any,
   servedVersion: number | null,
 ) {
-  const vRaw = c.req.query("v");
-  const vNum = vRaw !== undefined ? Number(vRaw) : NaN;
-  const v = Number.isFinite(vNum) && vNum > 0 ? Math.floor(vNum) : undefined;
+  const v = versionParam(c.req.query("v"));
   const missing = () => c.json({ error: "Version not found" }, 404);
   if (v !== undefined) {
     const { storage } = await engineCache.get(nestId);

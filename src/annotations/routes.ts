@@ -12,6 +12,7 @@ import {
   listThreads,
   syncAnnotationsNode,
   readArtifact,
+  versionParam,
   AWAITING_REVIEW_HTML,
   resolveHostedNodeId,
 } from "./service.js";
@@ -251,10 +252,7 @@ annotationRoutes.get("/:nodeId{.+}/hosted", async (c) => {
   }
 
   // Optional ?v=N pins a frozen snapshot; otherwise the approved version.
-  const vRaw = c.req.query("v");
-  const vNum = vRaw !== undefined ? Number(vRaw) : NaN;
-  const version =
-    Number.isFinite(vNum) && vNum > 0 ? Math.floor(vNum) : undefined;
+  const version = versionParam(c.req.query("v"));
   // A pinned snapshot is a read of that version (PO-1465): a visibility-only
   // reader may pin only a version the version list shows them.
   if (

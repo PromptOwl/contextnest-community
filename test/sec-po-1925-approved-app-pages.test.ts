@@ -20,6 +20,8 @@ type User = { apiKey: string; userId: string; email: string };
 
 const OWNER = "owner@sec1925.test";
 const ED = "ed@sec1925.test";
+const READER = "reader@sec1925.test";
+const ADMIN = "admin@sec1925.test"; // server admin, not a nest member
 
 const APPROVED = "<!doctype html><html><body><p>APPROVED-CODE</p><script>window.x=1</script></body></html>";
 const DRAFT = "<!doctype html><html><body><p>DRAFT-CODE</p><script>window.x=2</script></body></html>";
@@ -30,6 +32,8 @@ let env: ReturnType<typeof setupTestEnv>;
 let app: any;
 let owner: User;
 let ed: User;
+let reader: User;
+let admin: User;
 let nestId: string;
 let appPage: string; // approved vA, draft vD
 let neverPage: string; // never approved
@@ -53,13 +57,18 @@ async function createAsEd(body: Record<string, unknown>): Promise<string> {
 
 beforeAll(async () => {
   env = setupTestEnv();
-  app = await createTestApp("key");
+  app = await createTestApp("key", { superAdmins: [ADMIN] });
   resetAuthRateLimit();
   owner = await registerUser(app, OWNER, "Owner");
   ed = await registerUser(app, ED, "Ed");
+  await resetAuthRateLimit(); // /auth/register is rate limited per window
+  reader = await registerUser(app, READER, "Reader");
+  await resetAuthRateLimit();
+  admin = await registerUser(app, ADMIN, "Admin");
   const nest = await jsonRequest(app, "POST", "/nests", { name: "Sec 1925" }, owner.apiKey);
   nestId = nest.data.nest.id;
   expect((await req("POST", "/collaborators", { email: ED, permission: "write" }, owner.apiKey)).status).toBeLessThan(300);
+  expect((await req("POST", "/collaborators", { email: READER, permission: "read" }, owner.apiKey)).status).toBeLessThan(300);
   const nestPath = join(env.dataDir, "nests", nestId);
   mkdirSync(nestPath, { recursive: true });
   writeFileSync(join(nestPath, "stewards.yaml"), `nest:\n  - email: ${OWNER}, role: reviewer, can_approve: true\n`);
@@ -188,6 +197,29 @@ describe("PO-1925 app pages only run their approved version", () => {
     const html = await res.text();
     expect(html).toContain("APPROVED-CODE");
     expect(html).not.toContain("DRAFT-CODE");
+  });
+
+  it("access table: a reader, a non-member server admin and a signed-out caller never run the draft or a never-approved page", async () => {
+    for (const who of [reader, admin]) {
+      for (const path of [`/nodes/${appPage}/hosted?v=${draftV}`, `/nodes/${appPage}?format=raw&v=${draftV}`]) {
+        const res = await get(path, who);
+        expect(res.status, `${who.email} ${path}`).toBe(404);
+        expect(await res.text()).not.toContain("DRAFT-CODE");
+      }
+      for (const path of [`/nodes/${appPage}/hosted`, `/nodes/${appPage}?format=raw`, frame(edView)]) {
+        expect(await (await get(path, who)).text(), `${who.email} ${path}`).not.toContain("DRAFT-CODE");
+      }
+      for (const path of [`/nodes/${neverPage}/hosted`, `/nodes/${neverPage}?format=raw`, frame(neverView)]) {
+        expect(await (await get(path, who)).text(), `${who.email} ${path}`).not.toContain("NEVER-APPROVED-CODE");
+      }
+    }
+    for (const path of [`/nodes/${appPage}/hosted?v=${draftV}`, `/nodes/${neverPage}/hosted`, `/nodes/${appPage}?format=raw`]) {
+      const res = await app.request(`/nests/${nestId}${path}`);
+      expect(res.status, path).toBeGreaterThanOrEqual(400);
+      const body = await res.text();
+      expect(body).not.toContain("DRAFT-CODE");
+      expect(body).not.toContain("NEVER-APPROVED-CODE");
+    }
   });
 
   it("SEC-4 the draft stays readable as a document: the JSON read and version history", async () => {
@@ -362,6 +394,22 @@ describe("PO-1925 review round 1: governed ?v= and reconstruct failure", () => {
       const res = await get(path, owner);
       expect(res.status, path).toBe(404);
       expect(await res.text()).not.toContain("PEND-DRAFT");
+    }
+  });
+
+  it("a superseded approved release stays servable: approve v1 and v2, ?v=v1 serves v1", async () => {
+    const id = await createAsEd({ title: "Two approvals", type: "artifact", content: "<p>REL-V1</p>" });
+    expect((await req("POST", `/nodes/${id}/submit-review`, {}, ed.apiKey)).status).toBe(201);
+    expect((await req("POST", `/nodes/${id}/approve`, {}, owner.apiKey)).status).toBe(200);
+    const v1 = Number((await get(`/nodes/${id}/hosted`, owner)).headers.get("x-artifact-snapshot"));
+    expect((await req("PATCH", `/nodes/${id}`, { content: "<p>REL-V2</p>" }, ed.apiKey)).status).toBe(200);
+    expect((await req("POST", `/nodes/${id}/submit-review`, {}, ed.apiKey)).status).toBe(201);
+    expect((await req("POST", `/nodes/${id}/approve`, {}, owner.apiKey)).status).toBe(200);
+    expect(await (await get(`/nodes/${id}/hosted`, owner)).text()).toContain("REL-V2");
+    for (const path of [`/nodes/${id}/hosted?v=${v1}`, `/nodes/${id}?format=raw&v=${v1}`]) {
+      const res = await get(path, owner);
+      expect(res.status, path).toBe(200);
+      expect(await res.text()).toContain("REL-V1");
     }
   });
 

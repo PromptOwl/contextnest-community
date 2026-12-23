@@ -347,6 +347,12 @@ export const AWAITING_REVIEW_HTML =
  * created threads to it, plus the node `type` for kind enforcement. Reading a
  * draft as a document (node read, version history) does not come here.
  */
+/** `?v=N` as /hosted and `?format=raw` read it: a positive integer, else none. */
+export function versionParam(raw: string | undefined): number | undefined {
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
+}
+
 export async function readArtifact(
   nestId: string,
   nodeId: string,
@@ -419,7 +425,7 @@ export async function readArtifact(
   try {
     return served(bodyOnly(nodeId, await versionManager.reconstructVersion(nodeId, target)));
   } catch (err) {
-    console.warn(`[annotations] reconstruct v${target} failed for ${nestId}/${nodeId}:`, err);
+    console.error(`[annotations] reconstruct v${target} failed for ${nestId}/${nodeId}:`, err);
   }
   // The chain could not rebuild it: the on-disk copy stands in only when it
   // IS that release: same version number and the body hash the row sealed
