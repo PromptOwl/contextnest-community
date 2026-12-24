@@ -472,7 +472,8 @@ export default function MyWorkPage() {
         .filter((r) => !r.ok)
         .map((r) => `${titleOf.get(`${o.nestId}:${r.nodeId}`) ?? "One document"}: ${r.error || "Unknown reason"}`),
     );
-    const skipped = [...leftSelection.current.values()];
+    // Not the ones this batch decided: a live re-read can drop those from the list before the reply is back.
+    const skipped = [...leftSelection.current].filter(([key]) => !titleOf.has(key)).map(([, title]) => title);
     leftSelection.current.clear();
     const result = bulkReviewToast({ verb, succeeded, reasons, skipped });
     if (result.level === "success") toast.success(result.title);
