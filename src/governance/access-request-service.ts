@@ -51,7 +51,6 @@ import {
 import { dispatchEvent } from "../notify/dispatch.js";
 import { personaHomeNests } from "../metacognition/store.js";
 import { notifyNestEvent } from "../notify/notify.js";
-import { sendEmailToRecipient } from "../notify/email.js";
 import { isConversationId } from "../chat/containers.js";
 
 export type AccessTargetType = "node" | "folder" | "nest";
@@ -903,6 +902,7 @@ async function notifyAccessRequested(request: AccessRequest, baseUrl?: string): 
       "access_requested",
       request.id,
       `${request.requested_by} asked for ${levelWord(request.level)} access to ${label}${noteText}`,
+      request.requested_by,
     );
     // Channels get an excerpt: the full note is in the inbox and the email,
     // and a short line keeps one person's text from taking over a channel.
@@ -918,17 +918,6 @@ async function notifyAccessRequested(request: AccessRequest, baseUrl?: string): 
       message: line,
     });
     void notifyNestEvent(request.nest_id, `:key: ${line}`, undefined, { skipEmail: true });
-    if (admins.length > 0) {
-      void sendEmailToRecipient(admins, {
-        status: "access_requested",
-        docTitle: ctx.docTitle,
-        path: ctx.path,
-        link: ctx.link,
-        actor: request.requested_by,
-        permission: request.level,
-        note: request.note,
-      }, { nestId: request.nest_id });
-    }
   } catch (err) {
     console.error("[notify] access request fan-out failed", request.nest_id, request.id, err);
   }
@@ -959,6 +948,7 @@ async function notifyInviteRequested(request: AccessRequest, baseUrl?: string): 
       "access_requested",
       request.id,
       `${asker} asked ${inviteWhat(request, ctx.docTitle, "")}${noteText}`,
+      asker,
     );
     const line = `${asker} asked ${inviteWhat(request, ctx.docTitle, "*")}${excerpt(request.note)}`;
     void dispatchEvent({
@@ -969,17 +959,6 @@ async function notifyInviteRequested(request: AccessRequest, baseUrl?: string): 
       message: line,
     });
     void notifyNestEvent(request.nest_id, `:key: ${line}`, undefined, { skipEmail: true });
-    if (admins.length > 0) {
-      void sendEmailToRecipient(admins, {
-        status: "access_requested",
-        docTitle: ctx.docTitle,
-        path: ctx.path,
-        link: ctx.link,
-        actor: asker,
-        permission: request.level,
-        note: `Invite ${request.requested_by}${request.note ? `: ${request.note}` : ""}`,
-      }, { nestId: request.nest_id });
-    }
   } catch (err) {
     console.error("[notify] invite request fan-out failed", request.nest_id, request.id, err);
   }
@@ -1003,6 +982,7 @@ async function notifyInviteDecided(request: AccessRequest, baseUrl?: string): Pr
         approved
           ? `${by} approved your ask ${inviteWhat(request, ctx.docTitle, "")}`
           : `${by} did not approve your ask ${inviteWhat(request, ctx.docTitle, "")}${noteText}`,
+        request.resolved_by,
       );
     }
     void dispatchEvent({
@@ -1036,16 +1016,8 @@ async function notifyAccessDecided(request: AccessRequest, baseUrl?: string): Pr
         approved
           ? `${by} approved your request to ${levelWord(request.level)} ${label} — you can make your change now`
           : `${by} denied your request to ${levelWord(request.level)} ${label}${noteText}`,
+        request.resolved_by,
       );
-      void sendEmailToRecipient(request.requested_by, {
-        status: approved ? "access_approved" : "access_denied",
-        docTitle: ctx.docTitle,
-        path: ctx.path,
-        link: ctx.link,
-        actor: by,
-        permission: request.level,
-        note: request.resolution_note,
-      }, { nestId: request.nest_id });
     }
     void dispatchEvent({
       kind: approved ? "access_approved" : "access_denied",

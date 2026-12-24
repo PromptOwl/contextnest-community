@@ -3001,7 +3001,9 @@ describe("round 8: reset link, email fail-closed, sign-in alerts", () => {
         i = src.indexOf("sendEmailToRecipient(", i + 1);
       }
     }
-    expect(n).toBeGreaterThanOrEqual(19);
+    // Email a nest rollup 2 (prd-s4 §3.2): per-event emails became inbox rows sent by the one email
+    // gate, so there are fewer send sites (gate, welcome, email answers, invites, publish) — 6, not 19.
+    expect(n).toBeGreaterThanOrEqual(6);
     expect(missing).toEqual([]);
   });
 

@@ -71,6 +71,7 @@ import { htmlWriteGuard, htmlWriteNotice } from "../nodes/html-artifact.js";
 import { documentWebUrl } from "../shared/web-links.js";
 import { inputJsonSchema } from "@promptowl/contextnest-engine/api";
 import { addCollaborator } from "../nests/sharing-service.js";
+import { parseNote, shareEmailLine } from "../email-nest/share.js";
 import { holdWriteIfGated } from "../nests/push-confirmation-service.js";
 import {
   getInstructionsRevision,
@@ -166,6 +167,7 @@ import { nestChatEnabled } from "../chat/settings.js";
 import { isMyWorkTool, runMyWorkTool } from "./my-work-tools.js";
 import { isStreamTool, runStreamTool } from "./stream-tools.js";
 import { OPENS_ON_TOOL, runOpensOnTool } from "./opens-on-tool.js";
+import { EMAIL_SETTINGS_TOOL, NEST_EMAIL_TOOL, runEmailSettingsTool, runNestEmailTool } from "./nest-email-tool.js";
 import { isNestStreamTool, runNestStreamTool } from "./nest-stream-tool.js";
 import { NEST_SETUP_TOOL, runNestSetupTool } from "./nest-setup-tool.js";
 import { CONVERT_TOOL, CONVERT_TOOL_DEFINITION, runConvertTool } from "./convert-tool.js";
@@ -175,7 +177,7 @@ import { maskUnopenableLinks } from "../site/markdown.js";
 import { isMessageTool, runMessageTool } from "./message-tools.js";
 import { messageHitsForDocumentSearch } from "../channels/message-search.js";
 import { isMemoryTool, runMemoryTool } from "./memory-tools.js";
-import { isNestAgentTool, runNestAgentTool } from "./nest-agent-tools.js";
+import { ASK_NEST_TOOL, askReadOnlyRefusal, isNestAgentTool, runNestAgentTool } from "./nest-agent-tools.js";
 import { dropReservedAgent } from "../agents/reserved.js";
 import { isHireTool, runHireTool } from "./hire-tools.js";
 import { channelsHint } from "./channel-tools.js";
@@ -523,6 +525,9 @@ export const MCP_READ_TOOLS = new Set<string>([
   ...SURFACES_READ_TOOL_NAMES,
   // Agent control room reads (po-1186): ledger, trace, export, rollups.
   ...AGENT_READ_TOOL_NAMES,
+  // Email a nest: reading your own email settings (setting them refuses a read key).
+  "context_nest_email",
+  "context_email_settings",
   // per-nest read tools
   "context_init",
   "context_instructions_history",
@@ -1812,6 +1817,12 @@ export const TOOL_DEFINITIONS = [
           type: "string",
           description: "Access level: read (viewer, default), write (editor), or admin",
         },
+        welcome_email: {
+          type: "boolean",
+          description:
+            "Send the welcome email to a person new to ContextNest (default true). Ignored for people who already use it; they see the nest in the app and in their next email digest.",
+        },
+        note: { type: "string", description: "A note for the welcome email (at most 500 characters). Used only when a welcome email goes out." },
       },
       required: ["email"],
     },
@@ -1919,6 +1930,12 @@ export const TOOL_DEFINITIONS = [
         team_id: { type: "string", description: "Team id (share, unshare), from list." },
         name: { type: "string", description: "The new team's name (create)." },
         members: { type: "array", items: { type: "string" }, description: "Emails of people already in this nest (create)." },
+        welcome_email: {
+          type: "boolean",
+          description:
+            "share: send the welcome email to members new to ContextNest (default true). Ignored for people who already use it; they see the nest in the app and in their next email digest.",
+        },
+        note: { type: "string", description: "share: a note for the welcome emails (at most 500 characters)." },
       },
       required: ["action"],
     },
@@ -2591,15 +2608,19 @@ async function runNestTeamsTool(
       return { text: `Made the team "${made.team.name}" (${made.team.members.length} people) and shared this nest with it.`, data: made };
     }
     if (action === "share") {
-      const refs = await teams.shareTeamWithNest({
+      const note = parseNote(args.note);
+      if ("error" in note) return toolError(note.error, "VALIDATION_FAILED");
+      const { teams: refs, email } = await teams.shareTeamWithNest({
         nestId: ctx.nestId,
         teamId,
         callerUserId: ctx.userId,
         allowAdmin: await isLicenseAdminUserId(ctx.userId),
         baseUrl: ctx.baseUrl,
+        welcome: args.welcome_email !== false,
+        note: note.note,
       });
       const name = refs.find((r) => r.teamId === teamId)?.teamName ?? teamId;
-      return { text: `Shared this nest with the team "${name}".`, data: { teams: refs } };
+      return { text: `Shared this nest with the team "${name}".`, data: { teams: refs, email } };
     }
     const refs = await teams.unshareTeamFromNest({ nestId: ctx.nestId, teamId });
     return { text: "Unshared the team from this nest.", data: { teams: refs } };
@@ -2910,6 +2931,7 @@ async function runTool(
   // allowlisted read tools; every write/governance tool (and any unrecognised
   // one, fail-safe) is refused in prose, before the tool does any work.
   if (ctx.capability === "read" && !MCP_READ_TOOLS.has(toolName)) {
+    if (toolName === ASK_NEST_TOOL) return toolError(askReadOnlyRefusal("key"), "UNAUTHORIZED_ACTION");
     return `This API key is read-only and cannot call "${toolName}". Read-only keys may only read, query, search, and export. Mint a read-write key for changes.`;
   }
 
@@ -5500,13 +5522,18 @@ async function runTool(
         return toolError("You don't have permission to share this nest. Sharing needs write access — ask a nest admin or the owner.", "UNAUTHORIZED_ACTION");
       }
       const permission = (args.permission as string) || "read";
+      const note = parseNote(args.note);
+      if ("error" in note) return toolError(note.error, "VALIDATION_FAILED");
       try {
-        await addCollaborator({
+        const { email } = await addCollaborator({
           nestId: ctx.nestId,
           email: args.email,
           permission,
           grantedByEmail: ctx.userEmail,
           callerPermission,
+          baseUrl: ctx.baseUrl,
+          welcome: args.welcome_email !== false,
+          note: note.note,
         });
         const label =
           permission === "admin"
@@ -5514,7 +5541,7 @@ async function runTool(
             : permission === "write"
               ? "editor"
               : "viewer";
-        return `Shared this nest with **${args.email}** as ${label}.`;
+        return { text: `Shared this nest with **${args.email}** as ${label}.${shareEmailLine(email)}`, data: { email } };
       } catch (err: any) {
         if (err instanceof BillingConfirmError || err instanceof PlanLimitError) throw err;
         return toolError(`Failed to share nest: ${err.message}`, "VALIDATION_FAILED");
@@ -5645,6 +5672,13 @@ async function runTool(
       // Where the nest opens (PO-1627): always registered (mcp/routes.ts).
       if (toolName === OPENS_ON_TOOL) {
         return runOpensOnTool(args, ctx);
+      }
+      // A person's own nest-email switch (Email a nest): always registered.
+      if (toolName === NEST_EMAIL_TOOL) {
+        return runNestEmailTool(args, ctx);
+      }
+      if (toolName === EMAIL_SETTINGS_TOOL) {
+        return runEmailSettingsTool(args, { userId: ctx.userId, capability: ctx.capability, onlyNestId: ctx.nestId, perNest: true, keyScoped: ctx.crossNest === false });
       }
       // The nest's Stream (PO-1629): always registered (mcp/routes.ts).
       if (isNestStreamTool(toolName)) {

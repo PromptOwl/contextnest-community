@@ -19,6 +19,7 @@ import { buildTitleMap, folderForNode } from "../governance/title-resolver.js";
 import { ensureNestConfig, fillStageFlow } from "../nests/service.js";
 import type { DatabaseAdapter } from "./adapter.js";
 import { insertOrIgnore, nowExpr } from "./sql.js";
+import { assigneeKeyOf } from "../nodes/task-fields.js";
 
 /**
  * Run `fix` once per nest, once per deployment (gated by `migrationId`). A nest
@@ -63,6 +64,32 @@ export function backfillNestConfigFiles(db: DatabaseAdapter): Promise<void> {
  *  the stage tags its tasks use. Nests that use no stage tags are left alone. */
 export function backfillTaskStageFlow(db: DatabaseAdapter): Promise<void> {
   return eachNestOnce(db, "008_backfill_task_stage_flow", "task stages", (id) => fillStageFlow(id));
+}
+
+/** One-shot (PO-2058): fill node_index.assignee for rows written before the
+ *  column existed. In JS, not SQL: one malformed row must not stop the start,
+ *  and SQL LOWER differs from the JS lowercasing the writers use. */
+export async function backfillNodeIndexAssignee(db: DatabaseAdapter): Promise<void> {
+  const id = "009_backfill_node_index_assignee";
+  if (await db.get("SELECT id FROM schema_migrations WHERE id = ?", [id])) return;
+  const rows = (await db.all(
+    `SELECT nest_id, node_id, frontmatter_json FROM node_index
+      WHERE assignee IS NULL AND frontmatter_json LIKE '%"assignee"%'`,
+  )) as Array<{ nest_id: string; node_id: string; frontmatter_json: string }>;
+  let filled = 0;
+  for (const r of rows) {
+    let key: string | null = null;
+    try {
+      key = assigneeKeyOf(JSON.parse(r.frontmatter_json)?.metadata);
+    } catch {
+      continue;
+    }
+    if (!key) continue;
+    await db.run("UPDATE node_index SET assignee = ? WHERE nest_id = ? AND node_id = ?", [key, r.nest_id, r.node_id]);
+    filled++;
+  }
+  await db.run(insertOrIgnore(db, "INSERT INTO schema_migrations (id) VALUES (?)"), [id]);
+  console.log(`[backfill] node_index assignee: filled ${filled} of ${rows.length} rows`);
 }
 
 const MIGRATION_ID = "005_backfill_node_versions_from_history";

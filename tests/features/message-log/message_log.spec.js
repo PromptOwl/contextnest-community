@@ -611,47 +611,56 @@ test.describe('Message log', { tag: ['@regression', '@area-retrieval-visibility'
     }
 
     // ── A message carrying key-shaped strings is stored redacted ──
-    // The nest name rides in the share email's subject and body.
+    // The nest name rides in the "added you" inbox notice's text. A share to an
+    // address new to ContextNest also sends the sign-in email (temp password,
+    // ?invite= link) and the welcome email, which the log keeps as metadata
+    // only (Email a nest PRD §5.7: no subject, no body). An existing user gets
+    // no email at the share any more (prd-s4 §3.2, EX-211): the inbox notice
+    // goes into their digest, so the notice is what carries the nest name.
     const fakeKey = `cnst_${'a1b2c3d4'.repeat(3)}`;
     const fakeProvider = `sk-${'q9w8e7r6'.repeat(3)}`;
     const base = commonFunction.generateEntityName('msg-redact');
     const nest = await api.createNest(`${base} ${fakeKey} ${fakeProvider}`);
-    await api.addCollaborator(nest.id, secondaryRole.email, 'read');
+    await api.addCollaborator(nest.id, `${base.toLowerCase()}@example.com`, 'read');
 
-    let logged = null;
+    let logged = [];
     await expect
       .poll(
         async () => {
-          const { data } = await api.request('GET', `/admin/messages?q=${encodeURIComponent(base)}&channel=email&limit=20`);
-          logged = data.messages[0] ?? null;
-          return !!logged;
+          const { data } = await api.request('GET', `/admin/messages?q=${encodeURIComponent(base)}&limit=20`);
+          logged = data.messages ?? [];
+          return logged.some((m) => m.channel === 'inbox') && logged.some((m) => m.channel === 'email');
         },
         { timeout: 60_000, intervals: [2_000, 5_000] }
       )
       .toBe(true);
-    expect(logged.subject).toContain('cnst_[REDACTED]');
-    expect(logged.subject).toContain('sk-[REDACTED]');
-    expect(logged.subject).not.toContain(fakeKey);
-    expect(logged.subject).not.toContain(fakeProvider);
-    const { data: detail } = await api.request('GET', `/admin/messages/${logged.id}`);
-    const stored = `${detail.message.subject}\n${detail.message.body ?? ''}`;
-    expect(stored).not.toContain(fakeKey);
-    expect(stored).not.toContain(fakeProvider);
-    expect(stored, 'no credential left in a link').not.toMatch(/[?&](token|t|code|key|secret|password|invite_token|share_token)=(?!\[REDACTED\])[^\s&"'<>]{6,}/i);
+    for (const m of logged) {
+      const { data: detail } = await api.request('GET', `/admin/messages/${m.id}`);
+      const stored = `${detail.message.subject ?? ''}\n${detail.message.body ?? ''}`;
+      expect(stored, `${m.channel} message`).not.toContain(fakeKey);
+      expect(stored, `${m.channel} message`).not.toContain(fakeProvider);
+      expect(stored, 'no credential left in a link').not.toMatch(/[?&](token|t|code|key|secret|password|invite_token|share_token)=(?!\[REDACTED\])[^\s&"'<>]{6,}/i);
+      if (m.channel === 'inbox') {
+        expect(detail.message.body).toContain('cnst_[REDACTED]');
+        expect(detail.message.body).toContain('sk-[REDACTED]');
+      }
+    }
 
     // ── And the page shows it redacted ──
     await ml.gotoAndRead();
     await ml.nextRead(() => ml.search.fill(base), { where: (q) => q.q === base });
     await ml.waitIdle();
     await expect(ml.rows.first()).toBeVisible();
-    await expect(ml.table).toContainText('cnst_[REDACTED]');
-    // The Subject cell shows the stored subject (also its tooltip), then " · <nest>":
-    // the nest's live name, which this test chose to carry the keys — not stored message text.
-    const subject = ml.cell(0, 'Subject');
-    await expect(subject).toContainText('cnst_[REDACTED]');
-    expect(await subject.getAttribute('title')).not.toContain(fakeKey);
+    // The Subject cell shows the stored subject, then " · <nest>": the nest's
+    // live name, which this test chose to carry the keys — not stored message text.
     const shown = (await ml.table.innerText()).split(nest.name).join('');
     expect(shown).not.toContain(fakeKey);
+    expect(shown).not.toContain(fakeProvider);
+    const notice = ml.rows.filter({ hasText: 'Nest invite notification' }).first();
+    await ml.nextRead(() => notice.click(), { kind: 'detail' });
+    await ml.dialog.waitFor({ state: 'visible' });
+    await expect(ml.dialogBody).toContainText('cnst_[REDACTED]');
+    await expect(ml.dialogBody).not.toContainText(fakeKey);
   });
 
   test('CN-MSG-023: requesting a non-existent message returns "Message not found." and is recorded in the Access log', async ({ primary_user }) => {

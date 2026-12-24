@@ -32,6 +32,7 @@ import { getDb } from "../db/client.js";
 import { insertOrIgnore, insertOrReplace, jsonTextValues, nowExpr } from "../db/sql.js";
 import type { Querier, SqlParam } from "../db/adapter.js";
 import { folderOfId } from "../shared/node-id.js";
+import { assigneeKeyOf } from "./task-fields.js";
 
 /** A stored row, before it is rehydrated into a ContextNode. */
 interface IndexRow {
@@ -40,8 +41,8 @@ interface IndexRow {
 }
 
 const INSERT_COLS =
-  "(nest_id, node_id, folder, title, type, status, updated_at, frontmatter_json, manifest_json)";
-const INSERT_VALUES = "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
+  "(nest_id, node_id, folder, title, type, status, updated_at, frontmatter_json, manifest_json, assignee)";
+const INSERT_VALUES = "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 /** Postgres upsert body — mirrors SQLite's INSERT OR REPLACE full-row swap. */
 const UPSERT_SET = [
   "folder = excluded.folder",
@@ -51,6 +52,7 @@ const UPSERT_SET = [
   "updated_at = excluded.updated_at",
   "frontmatter_json = excluded.frontmatter_json",
   "manifest_json = excluded.manifest_json",
+  "assignee = excluded.assignee",
 ].join(", ");
 
 /** The column values for one document, in INSERT_COLS order after nest_id. */
@@ -68,6 +70,8 @@ function rowValues(node: ContextNode): SqlParam[] {
     // update and the checkpoint read the nest from here instead of crawling
     // the storage mount (see indexedManifest).
     JSON.stringify(manifestEntry(node)),
+    // My Work looks tasks up by this (PO-2058).
+    assigneeKeyOf(fm.metadata),
   ];
 }
 
@@ -95,6 +99,10 @@ function safeParse(json: string): ContextNode["frontmatter"] {
 /** LIKE pattern for an archived row: the engine writes `archived` as an object and
  *  removes the key on restore. One pattern, so every count and check agrees. */
 export const ARCHIVED_LIKE = `%"archived":{%`;
+
+/** Id suffix of a derived annotations node (see isDerivedAnnotationsNode). Here,
+ *  not in nodes/service, so nests/service can use it without an import cycle. */
+export const DERIVED_ANNOTATIONS_SUFFIX = "--annotations";
 
 /**
  * Mirror one written document, or drop its row when `node` is null (deleted).

@@ -1,20 +1,23 @@
 /**
  * Mail journey: the emails that bring a person in — CN-JRNY-002
  *
- * One story through the two emails the product sends a person, on one
- * server, with nothing stubbed between the app and the SMTP socket:
+ * One story through the email that brings a person in and the review that
+ * then waits for them, on one server, with nothing stubbed between the app and the SMTP socket:
  *
  *   server admin    invites a person by email from Teammates
  *   invited member  gets one email, opens its link and signs in with the
  *                   password it carries
  *   nest owner      makes them the nest's reviewer and asks for a review
- *   reviewer        gets one "awaiting review" email, opens the document from
- *                   its link and publishes it (Publish since #769; the stored
- *                   review status is still `approved`)
+ *   reviewer        finds the review in My Work (no email at the event: a
+ *                   "needs you" email goes out when its 15-minute window
+ *                   closes, PO-1936), opens the document by its link and
+ *                   publishes it (Publish since #769; the stored review status
+ *                   is still `approved`)
  *
  * PO-1811 upgrades nodemailer (address parsing, the envelope, header encoding
  * and the transport), so this is the journey e2e for EX-3. The REST-level
- * twin is test/email-delivery-real-smtp.test.ts.
+ * twin, test/email-delivery-real-smtp.test.ts, closes the window and checks
+ * the review email itself: one per reviewer, with a link to the document.
  *
  * Conventions
  * -----------
@@ -55,7 +58,7 @@ test.describe('Mail journey', { tag: ['@regression', '@area-keys-connect-and-hea
     }
   });
 
-  test('CN-JRNY-002 EX-3 an invited person signs in from the emailed link and password, and a reviewer opens the review from the emailed link', { tag: ['@po-1811'] }, async ({
+  test('CN-JRNY-002 EX-3 an invited person signs in from the emailed link and password, and a reviewer finds the review in My Work and publishes it', { tag: ['@po-1811'] }, async ({
     primary_user,
     commonFunction,
     browser,
@@ -143,23 +146,20 @@ test.describe('Mail journey', { tag: ['@regression', '@area-keys-connect-and-hea
       await expect.poll(async () => (await owner.latestReview(nest.id, doc.id))?.status ?? null, WRITE).toBe('pending');
     });
 
-    let reviewLink = '';
-    await test.step('reviewer: gets one "awaiting review" email linking the document', async () => {
-      const awaiting = async () => (await messagesTo(email)).filter((m) => m.subject.includes(title) && /awaiting review/i.test(m.subject));
-      await expect.poll(async () => (await awaiting()).length, { ...WRITE, message: `an "awaiting review" email to ${email}` }).toBeGreaterThan(0);
-      const mails = await awaiting();
-      expect(mails, 'awaiting-review emails to the reviewer').toHaveLength(1);
-      // The reviewer is on the envelope once; no other reviewer's address shows.
-      expect(mails[0].envelopeTo.filter((a) => a.toLowerCase() === email)).toHaveLength(1);
-      expect(mails[0].headers.bcc, 'a Bcc header in the delivered message').toBeUndefined();
-      reviewLink = mails[0].links.find((l) => l.includes(nest.id) && decodeURIComponent(l).includes(doc.id)) ?? '';
-      expect(reviewLink, `links in the email: ${mails[0].links.join(', ')}`).not.toBe('');
-      expect(new URL(reviewLink).origin).toBe(new URL(baseURL).origin);
+    await test.step('reviewer: the review waits in My Work, and no email went out at the event', async () => {
+      const waiting = async () => {
+        const res = await person.request.get('/me/notifications?unread=true', WRITE);
+        expect(res.status()).toBe(200);
+        return ((await res.json()).notifications ?? []).filter((n) => n.nest_id === nest.id && n.kind === 'review_requested');
+      };
+      await expect.poll(async () => (await waiting()).length, { ...WRITE, message: `a review request in ${email}'s inbox` }).toBe(1);
+      // Only the invite has been mailed to them.
+      expect((await messagesTo(email)).map((m) => m.subject), 'emails to the reviewer').toHaveLength(1);
     });
 
-    await test.step('reviewer: opens the document from the emailed link and publishes it', async () => {
+    await test.step('reviewer: opens the document by its link and publishes it', async () => {
       const review = new DocumentReviewPage(person);
-      await review.openLink(reviewLink);
+      await review.openLink(`/?nest=${nest.id}&doc=${encodeURIComponent(doc.id)}`);
       await expect(review.title).toContainText(title);
       // The link lands on the review: the reviewer's decision is on screen.
       await expect(review.publishButton).toBeVisible(WRITE);

@@ -75,6 +75,9 @@ export function nestKeyVerdict(
 
   // Agent entry points — already filtered to the key's nest (buildNestIndex).
   if (path === "/mcp") return { allowed: true };
+  // The nest deep link (PRD §5.9): the handler answers a key scoped to another
+  // nest with the same no-access reply as everyone without access.
+  if (/^\/mcp\/nests\/[^/]+$/.test(path)) return { allowed: true };
   if (path === "/index" && isGet) return { allowed: true };
 
   // Read-only cross-nest views — each narrows itself to the key's nest.

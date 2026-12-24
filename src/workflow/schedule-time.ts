@@ -27,8 +27,8 @@ export function isTimeZone(tz: string): boolean {
   }
 }
 
-/** Wall-clock parts of an instant in a zone. */
-function partsIn(ms: number, tz: string) {
+/** Wall-clock parts of an instant in a zone (shared with the email gate's local days and slots). */
+export function partsIn(ms: number, tz: string) {
   const p = Object.fromEntries(
     new Intl.DateTimeFormat("en-US", {
       timeZone: tz,
@@ -53,7 +53,7 @@ function offsetAt(ms: number, tz: string): number {
 }
 
 /** The instant a local wall-clock time happens in a zone (a time in a DST gap lands just after it). */
-function instantOf(y: number, m: number, d: number, hh: number, mm: number, tz: string): number {
+export function instantOf(y: number, m: number, d: number, hh: number, mm: number, tz: string): number {
   const guess = Date.UTC(y, m - 1, d, hh, mm);
   const first = guess - offsetAt(guess, tz);
   const at = guess - offsetAt(first, tz);

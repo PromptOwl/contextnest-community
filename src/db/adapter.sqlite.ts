@@ -5,6 +5,7 @@ import type {
   RunResult,
   SqlParam,
 } from "./adapter.js";
+import { noteStatement } from "../shared/request-cache.js";
 
 /**
  * SQLite adapter backed by a single synchronous `better-sqlite3` connection.
@@ -27,20 +28,36 @@ export class SqliteAdapter implements DatabaseAdapter {
   constructor(private readonly db: Database.Database) {}
 
   async get<T = any>(sql: string, params: SqlParam[] = []): Promise<T | undefined> {
-    return this.db.prepare(sql).get(...(params as any[])) as T | undefined;
+    try {
+      return this.db.prepare(sql).get(...(params as any[])) as T | undefined;
+    } finally {
+      noteStatement(sql);
+    }
   }
 
   async all<T = any>(sql: string, params: SqlParam[] = []): Promise<T[]> {
-    return this.db.prepare(sql).all(...(params as any[])) as T[];
+    try {
+      return this.db.prepare(sql).all(...(params as any[])) as T[];
+    } finally {
+      noteStatement(sql);
+    }
   }
 
   async run(sql: string, params: SqlParam[] = []): Promise<RunResult> {
-    const info = this.db.prepare(sql).run(...(params as any[]));
-    return { changes: info.changes };
+    try {
+      const info = this.db.prepare(sql).run(...(params as any[]));
+      return { changes: info.changes };
+    } finally {
+      noteStatement(sql);
+    }
   }
 
   async exec(sql: string): Promise<void> {
-    this.db.exec(sql);
+    try {
+      this.db.exec(sql);
+    } finally {
+      noteStatement(sql);
+    }
   }
 
   async transaction<T>(fn: (tx: Querier) => Promise<T>): Promise<T> {
@@ -50,6 +67,7 @@ export class SqliteAdapter implements DatabaseAdapter {
         // `this` is a valid Querier; fn resolves synchronously for SQLite.
         const result = await fn(this);
         this.db.exec("COMMIT");
+        noteStatement("COMMIT");
         return result;
       } catch (err) {
         try {
@@ -58,6 +76,7 @@ export class SqliteAdapter implements DatabaseAdapter {
           // Ignore rollback errors (e.g. no active transaction); surface the
           // original failure below.
         }
+        noteStatement("ROLLBACK");
         throw err;
       }
     };

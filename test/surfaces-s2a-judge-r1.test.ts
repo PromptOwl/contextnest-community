@@ -689,7 +689,9 @@ describe("§13 folders", () => {
     expect(notices.length).toBe(1);
     expect(JSON.parse(notices[0].detail)).toEqual({ windows: 1 });
     expect(JSON.stringify(notices)).not.toMatch(/decision number/);
-    expect(sentEmails.some((m) => /nowhere to propose/i.test(m.subject))).toBe(true);
+    // Email a nest rollup 2 (prd-s4 §3.2): the alert is an inbox row for the admins, emailed in their digest.
+    expect(sentEmails.some((m) => /nowhere to propose/i.test(m.subject))).toBe(false);
+    expect((await all("SELECT id FROM notifications WHERE kind = 'surfaces_notice' AND subject_id = ?", [notices[0].id])).length).toBeGreaterThan(0);
   });
 
   it("§13 / AC-SEED-06 (early): no folder-path literal appears anywhere in src/surfaces", async () => {
@@ -962,7 +964,9 @@ describe("po-1407: a judge failure says why (window, run, ledger, trace, MCP, lo
     expect(n.audience).toBe("admins");
     expect(JSON.parse(n.detail)).toEqual({ windows: 1 });
     expect(JSON.stringify(notices)).not.toMatch(/credit balance|Anthropic|litellm|PLATYPUS/i);
-    expect(sentEmails.some((m) => /out of credit/i.test(m.subject))).toBe(true);
+    // Email a nest rollup 2 (prd-s4 §3.2): the alert is an inbox row for the admins, emailed in their digest.
+    expect(sentEmails.some((m) => /out of credit/i.test(m.subject))).toBe(false);
+    expect((await all("SELECT id FROM notifications WHERE kind = 'surfaces_notice' AND subject_id = ?", [n.id])).length).toBeGreaterThan(0);
     const led = await jsonRequest(app, "GET", `/nests/${F}/ledger?${new URLSearchParams({ ...range(), binding: a.bindingId })}`, undefined, root.apiKey);
     expect(led.data.entries.find((x: any) => x.entry_id === `win_${a.w.id}`).verdict.reason_code).toBe("model_billing");
   });

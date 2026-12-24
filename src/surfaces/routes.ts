@@ -9,7 +9,7 @@
  */
 import { Hono, type Context } from "hono";
 import { createHmac, timingSafeEqual } from "crypto";
-import type { AuthEnv } from "../auth/middleware.js";
+import { writeCredential, type AuthEnv } from "../auth/middleware.js";
 import { logCaught } from "./log.js";
 import { getSessionIdFromRequest } from "../auth/sessions.js";
 import { credentialMayContribute } from "../governance/org-contribution.js";
@@ -763,7 +763,7 @@ surfacesRoutes.post("/seeds/apply", async (c) => {
       dryRun: bool(b.dry_run, "dry_run") ?? false,
       actorUserId: c.get("userId"),
       // S7-R2 M1: a key's writes honour the nest's push-confirmation gate.
-      credential: { keyId: c.get("apiKeyId") ?? null, agentSurface: false },
+      credential: writeCredential(c),
     });
     return c.json(out);
   } catch (err) {
