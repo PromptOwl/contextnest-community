@@ -156,6 +156,22 @@ describe("PO-1875 R20 — a closed edit, resubmitted and approved", () => {
     await runsWith(n, rule, BASE);
   });
 
+  it("R20d sent back, resubmitted, then keep_days is edited during that review: both edits are under review, and both go live", async () => {
+    const { n, rule } = await liveRule();
+    await edit(n, rule, { prompt: NEW });
+    await sendBack(n, rule);
+    await openMemory(n, rule);
+    await docAction(n, n.p.dana, rule, "submit-review");
+    await openMemory(n, rule);
+    expect((await stored(n, rule)).pending?.config.prompt, "the resubmitted edit shows as pending").toBe(NEW);
+    await edit(n, rule, { keep_days: 200 });
+    expect(await docText(n, rule), "NEW is still under review").toContain(NEW);
+    await approve(n, rule);
+    await openMemory(n, rule);
+    expect((await stored(n, rule)).config).toMatchObject({ prompt: NEW, keep_days: 200 });
+    await runsWith(n, rule, NEW);
+  });
+
   it("R20c (guard) sent back and never resubmitted: BASE stays live through several ticks and Memory reads", async () => {
     const { n, rule } = await liveRule();
     await edit(n, rule, { prompt: NEW });

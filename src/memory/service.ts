@@ -394,8 +394,19 @@ export async function syncApproval(rule: RuleRec, now = nowIso()): Promise<{ inR
   // Under the document's lock: a decision writes its review and its approved version separately.
   const { open, body } = await withNodeWriteLock(nodeWriteKey(rule.nestId, rule.nodeId), async () => {
     const open = !!(await getPendingReview(rule.nestId, rule.nodeId));
+    if (open && !rule.pending && rule.state.sentBack) return { open, body: (await (await engineCache.get(rule.nestId)).storage.readDocument(rule.nodeId)).body };
     return { open, body: open || settled ? null : await approvedBodyOrNull(rule.nestId, rule.nodeId) };
   });
+  const back = rule.state.sentBack;
+  if (open && back && body && isRuleDoc(body, back.name, back.config)) {
+    // The same draft was resubmitted: it is the pending edit again.
+    const saved = await changeRule(rule.nestId, rule.id, (r) => {
+      if (r.pending || JSON.stringify(r.state.sentBack) !== JSON.stringify(back)) return;
+      r.pending = back;
+      r.state.sentBack = null;
+    });
+    Object.assign(rule, saved);
+  }
   if (open || settled) return { inReview: open };
   const seen = JSON.stringify(rule);
   const decide = (r: RuleRec) => {

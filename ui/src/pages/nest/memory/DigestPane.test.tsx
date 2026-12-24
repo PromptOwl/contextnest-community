@@ -104,6 +104,7 @@ const dom = vi.hoisted(() => {
   const win: any = { document, HTMLIFrameElement: class {}, addEventListener() {}, removeEventListener() {}, location: { href: "http://localhost/", protocol: "http:", pathname: "/", search: "", hash: "", origin: "http://localhost" } };
   document.defaultView = win.window = win;
   Object.assign(globalThis, { window: win, document, IS_REACT_ACT_ENVIRONMENT: true });
+  (globalThis as any).navigator ??= { userAgent: "node" }; // Node 20 (CI) has none, and react-dom reads it
   return { document, N };
 });
 
