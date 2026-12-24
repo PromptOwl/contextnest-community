@@ -10,7 +10,7 @@
  * of them, so a rule and its review_by change apply together or not at all.
  */
 import * as core from "../memory/core.js";
-import { MemoryError, assertWritable, noteVersion, ruleCard } from "../memory/service.js";
+import { MemoryError, assertWritable, hasReviewByField, noteVersion, ruleCard } from "../memory/service.js";
 import { listRules } from "../memory/store.js";
 import { mcpEntryTool, mcpRegistry, admitted, callAs, type RegistryContext } from "./mcp-provider.js";
 import type { Proposal } from "./confirm.js";
@@ -96,6 +96,10 @@ export async function memoryProposal(
     };
   }
   if (tool === "context_create") {
+    if (!(await hasReviewByField(nest.id, typeof args.type === "string" ? args.type : undefined))) {
+      // No review_by field here: the note saves without a date instead of being refused.
+      return { title: shown.title, args: { ...args, review_by: "" }, run: "memory_capture", ref: {}, fields: shown.fields };
+    }
     const given = (args.fields as Record<string, unknown> | undefined)?.review_by;
     const text = `${String(args.title ?? "")}\n${String(args.content ?? "")}`;
     const date = typeof given === "string" && DATE.test(given) ? given : core.resolveReviewBy(text, core.isoDay(Date.now()), "UTC");

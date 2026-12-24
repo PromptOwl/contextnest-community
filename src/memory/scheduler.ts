@@ -11,16 +11,8 @@ import * as core from "./core.js";
 import { autoPauseOf, capState, managerIds, notify, syncApproval } from "./service.js";
 import { runRule } from "./runner.js";
 import { MemoryError } from "./service.js";
-import { allLiveRules, getRule, nowIso, saveRule, type RuleRec } from "./store.js";
+import { allLiveRules, changeRule, nowIso } from "./store.js";
 import { writesAllowed } from "../auth/free-tier.js";
-
-/** Change a rule as it stands now, never a copy loaded earlier in the tick (a run or a decision may have saved since). */
-async function updateRule(stale: RuleRec, change: (r: RuleRec) => void): Promise<void> {
-  const fresh = await getRule(stale.nestId, stale.id);
-  if (!fresh || fresh.removedAt) return;
-  change(fresh);
-  await saveRule(fresh);
-}
 
 export async function tickMemoryScheduler(): Promise<Array<{ rule_id: string; run_id?: string; skipped?: string }>> {
   const now = nowIso();
@@ -32,8 +24,7 @@ export async function tickMemoryScheduler(): Promise<Array<{ rule_id: string; ru
       if ((await syncApproval(rule, now)).inReview) continue;
       const paused = await autoPauseOf(rule, now);
       if (paused && !rule.state.pauseNotified.includes(paused.digest.id)) {
-        rule.state.pauseNotified.push(paused.digest.id);
-        await updateRule(rule, (r) => {
+        await changeRule(rule.nestId, rule.id, (r) => {
           if (!r.state.pauseNotified.includes(paused.digest.id)) r.state.pauseNotified.push(paused.digest.id);
         });
         for (const uid of await managerIds(rule.nestId)) {
@@ -50,7 +41,7 @@ export async function tickMemoryScheduler(): Promise<Array<{ rule_id: string; ru
       if (!slot) continue;
       const skip = rule.state.paused ? "paused" : paused ? "auto_paused" : (await capState(rule.nestId, now)).hit ? "cap_reached" : null;
       if (skip) {
-        await updateRule(rule, (r) => {
+        await changeRule(rule.nestId, rule.id, (r) => {
           if (!r.state.lastSlot || Date.parse(r.state.lastSlot) < Date.parse(slot)) r.state.lastSlot = slot;
         });
         out.push({ rule_id: rule.id, skipped: skip });
@@ -59,8 +50,8 @@ export async function tickMemoryScheduler(): Promise<Array<{ rule_id: string; ru
       const r = await runRule(rule.nestId, rule.id, null, slot);
       out.push({ rule_id: rule.id, run_id: r.run_id });
     } catch (err) {
-      // Another tick or replica already ran this slot: nothing to do (runner.ts re-reads under the lock).
-      if (err instanceof MemoryError && (err.code === "slot_already_run" || err.code === "already_running")) {
+      // Another tick or replica already ran this slot, or the nest was archived since: nothing to do.
+      if (err instanceof MemoryError && ["slot_already_run", "already_running", "nest_archived"].includes(err.code)) {
         out.push({ rule_id: rule.id, skipped: err.code });
         continue;
       }

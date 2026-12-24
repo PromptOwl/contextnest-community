@@ -13,18 +13,21 @@
 import { randomUUID } from "crypto";
 import { getDb } from "../db/client.js";
 import { engineCache } from "../nodes/engine.js";
+import { approvedBodyOrNull } from "../nodes/readable-body.js";
+import { nodeWriteKey, withNodeWriteLock } from "../shared/node-write-lock.js";
 import { resolveNestAccess, isServerAdminUserId } from "../shared/access.js";
 import { getStewardsForNest } from "../governance/stewardship-service.js";
 import { filterAccessible } from "../governance/access-guard.js";
 import { getPendingReview, submitForReview, withdrawReviewAsSystem } from "../governance/review-service.js";
 import { listAgents } from "../metacognition/store.js";
-import { storedFieldsOf } from "../nodes/custom-fields.js";
-import { LockedError } from "../shared/errors.js";
+import { createFieldDefinition, listFieldDefinitions, storedFieldsOf } from "../nodes/custom-fields.js";
+import { ConflictError, LockedError } from "../shared/errors.js";
 import { writesAllowed } from "../auth/free-tier.js";
 import { config } from "../config.js";
 import * as core from "./core.js";
 import {
   addEvent,
+  changeRule,
   closeDigest,
   DIGEST_TARGET,
   emptyState,
@@ -38,7 +41,6 @@ import {
   listRules,
   nowIso,
   putSettings,
-  saveRule,
   updateEventData,
   type DigestLineRec,
   type DigestRec,
@@ -123,6 +125,13 @@ async function memberRole(nestId: string, userId: string): Promise<{ role: strin
   const superadmin = await isServerAdminUserId(userId);
   const role = access.isPublicReader ? "none" : access.permission;
   return { role, superadmin };
+}
+
+/** An editor or higher: who `canMemory` lets decide a digest sent to them. */
+async function canDecide(nestId: string, userId: string): Promise<boolean> {
+  // Not memberRole: its superadmin lookup is not needed here, and My Work asks this once per open digest.
+  const access = await resolveNestAccess(nestId, userId, { asMember: true }).catch(() => null);
+  return !!access?.exists && !access.isPublicReader && ["write", "admin", "owner"].includes(access.permission);
 }
 
 /** A sealed personal nest or a channel's own nest: nobody asks their way in (governance/access-request-service.ts). */
@@ -258,11 +267,15 @@ export interface Routing {
   tags: Record<string, string>;
 }
 
+/** Each folder's and tag's steward, skipping one who may not decide a digest (a reader), so it never lands where nobody can act. */
 export async function stewardMap(nestId: string): Promise<Routing> {
   const out: Routing = { folders: {}, tags: {} };
+  const able = new Map<string, boolean>();
   for (const s of await getStewardsForNest(nestId)) {
     const id = s.userId ?? (await personByEmail(s.userEmail))?.id;
     if (!id) continue;
+    if (!able.has(id)) able.set(id, await canDecide(nestId, id));
+    if (!able.get(id)) continue;
     if (s.scope === "document" && s.nodePattern) {
       const folder = `/${s.nodePattern.replace(/^nodes\//, "").replace(/\/+$/, "")}`;
       out.folders[folder] ??= id;
@@ -351,43 +364,64 @@ function ruleDocBody(name: string, c: core.ForgetRuleConfig): string {
     "",
     "## Instructions",
     "",
-    c.prompt,
-    "",
-    "```json",
-    JSON.stringify(c, null, 2),
-    "```",
+    ruleDocConfig(c),
   ].join("\n");
 }
 
-/** Has the rule's agent document an approved, current version? Applies an approved edit. */
+/** The part of the document that is the rule: its prompt and its settings. */
+const ruleDocConfig = (c: core.ForgetRuleConfig) => [c.prompt, "", "```json", JSON.stringify(c, null, 2), "```"].join("\n");
+
+/** Is this text the rule document of this name and config? A reviewer may reword what is around them while approving. */
+function isRuleDoc(text: string, name: string, c: core.ForgetRuleConfig): boolean {
+  const lf = (t: string) => t.replace(/\r\n/g, "\n").trim();
+  return lf(text).startsWith(`# ${name}\n`) && lf(text).includes(lf(ruleDocConfig(c)));
+}
+
+/** The last edit goes live when the approved document holds exactly that edit, and never otherwise. */
+function applyIfApproved(r: RuleRec, approvedBody: string | null): void {
+  const edit = r.pending ?? r.state.sentBack;
+  if (!edit || approvedBody === null || !isRuleDoc(approvedBody, edit.name, edit.config)) return;
+  r.state = { ...core.runStateOnEdit(r.config, edit.config, r.state), sentBack: null };
+  r.config = edit.config;
+  r.name = edit.name;
+  r.pending = null;
+}
+
+/** Is the rule waiting for a review? Once it is decided, applies the approved edit or sets the refused one aside. */
 export async function syncApproval(rule: RuleRec, now = nowIso()): Promise<{ inReview: boolean }> {
   if (rule.removedAt) return { inReview: false };
-  let published = false;
-  try {
-    const doc = await (await engineCache.get(rule.nestId)).storage.readDocument(rule.nodeId);
-    published = String(doc.frontmatter?.status ?? "") === "published";
-  } catch {
-    published = false;
+  const settled = !rule.pending && !rule.state.sentBack && !!rule.state.activatedAt;
+  // Under the document's lock: a decision writes its review and its approved version separately.
+  const { open, body } = await withNodeWriteLock(nodeWriteKey(rule.nestId, rule.nodeId), async () => {
+    const open = !!(await getPendingReview(rule.nestId, rule.nodeId));
+    return { open, body: open || settled ? null : await approvedBodyOrNull(rule.nestId, rule.nodeId) };
+  });
+  if (open || settled) return { inReview: open };
+  const seen = JSON.stringify(rule);
+  const decide = (r: RuleRec) => {
+    applyIfApproved(r, body);
+    if (r.pending) {
+      r.state.sentBack = r.pending;
+      r.pending = null;
+    }
+    // A new rule starts only on approved text: until then it waits, whatever happened to its review.
+    if (!r.state.activatedAt && body !== null && isRuleDoc(body, r.name, r.config)) {
+      r.state.activatedAt = now;
+      r.state.lastSlot ??= now;
+      r.state.anchor ??= core.nextSlot(r.config.cadence, now);
+    }
+  };
+  const preview = structuredClone(rule);
+  decide(preview);
+  if (JSON.stringify(preview) !== seen) {
+    const decided = JSON.stringify(rule.pending);
+    // Only the edit seen above is decided; one filed since waits for its own review.
+    const saved = await changeRule(rule.nestId, rule.id, (r) => {
+      if (JSON.stringify(r.pending) === decided) decide(r);
+    });
+    Object.assign(rule, saved);
   }
-  const pending = published ? await getPendingReview(rule.nestId, rule.nodeId) : null;
-  const inReview = !published || !!pending;
-  if (inReview) return { inReview };
-  let changed = false;
-  if (rule.pending) {
-    rule.state = core.runStateOnEdit(rule.config, rule.pending.config, rule.state) as typeof rule.state;
-    rule.config = rule.pending.config;
-    rule.name = rule.pending.name;
-    rule.pending = null;
-    changed = true;
-  }
-  if (!rule.state.activatedAt) {
-    rule.state.activatedAt = now;
-    rule.state.lastSlot ??= now;
-    rule.state.anchor ??= core.nextSlot(rule.config.cadence, now);
-    changed = true;
-  }
-  if (changed) await saveRule(rule);
-  return { inReview };
+  return { inReview: !rule.state.activatedAt };
 }
 
 /** The review queue approved a rule's agent document: activate it (or its edit) at the approval time. */
@@ -417,6 +451,7 @@ export async function createRule(nestId: string, caller: Caller, body: { kind?: 
   }
   const name = parseName(body.name);
   const config = parseConfig(body.config);
+  await ensureReviewByField(nestId, ctx.userId, config);
   const { createNode } = await import("../nodes/service.js");
   const created = await createNode(
     nestId,
@@ -452,6 +487,20 @@ function parseConfig(v: unknown): core.ForgetRuleConfig {
   }
 }
 
+/** Whether a note of this type can hold a review_by date: the nest defines the field. */
+export async function hasReviewByField(nestId: string, nodeType = "document"): Promise<boolean> {
+  return (await listFieldDefinitions(nestId)).some((d) => d.key === "review_by" && ["date", "text"].includes(d.type) && (d.applies_to.includes("*") || d.applies_to.includes(nodeType)));
+}
+
+/** A rule on review_by needs the field; its owner or admin may define fields, so saving the rule adds it. */
+async function ensureReviewByField(nestId: string, userId: string, c: core.ForgetRuleConfig): Promise<void> {
+  if (!c.due_when.review_by_passed || (await listFieldDefinitions(nestId)).some((d) => d.key === "review_by")) return;
+  await createFieldDefinition(nestId, userId, { key: "review_by", label: "Review by", type: "date", applies_to: ["*"] }).catch((err) => {
+    // Another rule saved at the same moment added it.
+    if (!(err instanceof ConflictError)) throw err;
+  });
+}
+
 async function liveRule(nestId: string, ruleId: string): Promise<RuleRec> {
   const rule = await getRule(nestId, ruleId);
   if (!rule || rule.removedAt) throw new MemoryError(404, "not_found", "Rule not found.");
@@ -460,19 +509,30 @@ async function liveRule(nestId: string, ruleId: string): Promise<RuleRec> {
 
 export async function updateRule(nestId: string, ruleId: string, caller: Caller, patch: Record<string, unknown>) {
   const ctx = await gate(nestId, caller, "manage");
+  // One edit of a rule at a time: each merges onto the one before, and one the review lock refuses writes nothing.
+  return withNodeWriteLock(`${nestId}::memory-rule:${ruleId}`, () => editRule(ctx, nestId, ruleId, patch));
+}
+
+async function editRule(ctx: Ctx, nestId: string, ruleId: string, patch: Record<string, unknown>) {
   const rule = await liveRule(nestId, ruleId);
+  await syncApproval(rule); // a rejected edit is not what this one builds on
   const base = rule.pending?.config ?? rule.config;
   const merged = { ...base, ...(patch.config && typeof patch.config === "object" ? (patch.config as object) : {}) } as Record<string, unknown>;
   for (const k of ["scope", "due_when", "prompt", "cadence", "keep_days", "max_output_tokens"]) if (patch[k] !== undefined) merged[k] = patch[k];
   const config = parseConfig(merged);
   const name = patch.name !== undefined ? parseName(patch.name) : rule.pending?.name ?? rule.name;
   const clears = core.changesWhatItLooksAt(rule.config, config) ? Object.keys(rule.state.nextLooks).length : 0;
+  await ensureReviewByField(nestId, ctx.userId, config);
   const { updateNode } = await import("../nodes/service.js");
   const res = await updateNode(nestId, rule.nodeId, { content: ruleDocBody(name, config), changeNote: "Forget rule edited" }, ctx.email, await ruleWriteOpts(nestId));
   await fileForReview(nestId, res, ctx.email);
-  rule.pending = { config, name };
-  await saveRule(rule);
-  const { inReview } = await syncApproval(rule);
+  const approvedBody = await approvedBodyOrNull(nestId, rule.nodeId);
+  const saved = await changeRule(nestId, rule.id, (r) => {
+    applyIfApproved(r, approvedBody); // the edit before this one, approved meanwhile
+    r.pending = { config, name };
+    r.state.sentBack = null;
+  });
+  const { inReview } = await syncApproval(saved);
   return {
     rule_id: rule.id,
     state: inReview ? "in_review" : "active",
@@ -489,8 +549,9 @@ export async function removeRule(nestId: string, ruleId: string, caller: Caller)
   const pending = await getPendingReview(nestId, rule.nodeId);
   if (pending) await withdrawReviewAsSystem({ nestId, reviewId: pending.id, reason: "Forget rule removed" });
   await archiveNode(nestId, rule.nodeId, ctx.email, { reason: "Forget rule removed" });
-  rule.removedAt = nowIso();
-  await saveRule(rule);
+  await changeRule(nestId, rule.id, (r) => {
+    r.removedAt = nowIso();
+  });
   return { rule_id: rule.id, removed: true };
 }
 
@@ -498,13 +559,14 @@ export async function pauseRule(nestId: string, ruleId: string, caller: Caller, 
   const ctx = await gate(nestId, caller, "manage");
   const rule = await liveRule(nestId, ruleId);
   const now = nowIso();
-  if (paused) rule.state.paused = { by: ctx.userId, at: now };
-  else {
-    rule.state.paused = null;
-    rule.state.resumedAt = now;
-  }
-  await saveRule(rule);
-  return (await forgetRows(ctx, [rule]))[0];
+  const saved = await changeRule(nestId, rule.id, (r) => {
+    if (paused) r.state.paused = { by: ctx.userId, at: now };
+    else {
+      r.state.paused = null;
+      r.state.resumedAt = now;
+    }
+  });
+  return (await forgetRows(ctx, [saved]))[0];
 }
 
 export async function setAutopilot(nestId: string, ruleId: string, caller: Caller, on: unknown) {
@@ -517,12 +579,11 @@ export async function setAutopilot(nestId: string, ruleId: string, caller: Calle
     if (!rec.eligible) {
       throw new MemoryError(409, "record_not_met", "Autopilot needs at least 20 decisions by others, at least 95% approved and no restores in 30 days.", { autopilot_record: rec });
     }
-    rule.state.autopilot = { on: true, since: now, droppedAt: null };
-  } else {
-    rule.state.autopilot = { on: false, since: null, droppedAt: rule.state.autopilot?.droppedAt ?? null };
   }
-  await saveRule(rule);
-  return (await forgetRows(ctx, [rule]))[0];
+  const saved = await changeRule(nestId, rule.id, (r) => {
+    r.state.autopilot = on ? { on: true, since: now, droppedAt: null } : { on: false, since: null, droppedAt: r.state.autopilot?.droppedAt ?? null };
+  });
+  return (await forgetRows(ctx, [saved]))[0];
 }
 
 // ─── Settings ───────────────────────────────────────────────────────────
@@ -670,7 +731,7 @@ export async function forgetRows(ctx: Ctx, rules: RuleRec[], now = nowIso()) {
       spentThisMonth: spent,
       cap,
       capHit: hit,
-      autoPaused: auto ? { reviewerName: await nameOf(auto.digest.reviewerId), filedAt: auto.digest.filedAt } : null,
+      autoPaused: auto ? { reviewerName: await nameOf((await reviewerNow(auto.digest)).reviewerId), filedAt: auto.digest.filedAt } : null,
       paused: pausedBy,
       lastRun: lastRunOf(last, rule.state.held.length),
       lastGoodRunAt: st.lastGood?.at ?? null,
@@ -1012,8 +1073,7 @@ export async function restoreNote(nestId: string, nodeId: string, caller: Caller
   let dropped = false;
   if (retired?.ruleId) {
     await addEvent({ nestId, ruleId: retired.ruleId, kind: "restore", userId: ctx.userId, at: now, data: { node_id: nodeId } });
-    const rule = await getRule(nestId, retired.ruleId);
-    if (rule) {
+    await changeRule(nestId, retired.ruleId, (rule) => {
       // The note's review_by as it stands: a date already passed is not a change, so the
       // note waits for its next look instead of coming straight back as due (EX-3.14).
       rule.state.nextLooks[nodeId] = { nextLook: core.isoDay(new Date(now).getTime() + core.UNTICKED_NEXT_LOOK_DAYS * 86_400_000), reason: "Restored: looked at again after 90 days.", keptAt: now, reviewBy: note.reviewBy };
@@ -1021,8 +1081,7 @@ export async function restoreNote(nestId: string, nodeId: string, caller: Caller
         rule.state.autopilot = { on: false, since: null, droppedAt: now };
         dropped = true;
       }
-      await saveRule(rule);
-    }
+    });
   }
   await resolveAskRestore(nestId, nodeId, "restored");
   return { node_id: nodeId, autopilot_dropped: dropped };
@@ -1127,7 +1186,7 @@ export async function memoryWorkItems(userId: string, nestNames: Map<string, str
   const nestIds = [...nestNames.keys()];
   if (!nestIds.length) return [];
   const out: any[] = [];
-  for (const d of await listDigests({ nestIds, reviewerId: userId, status: "pending" })) {
+  for (const d of await digestsWaitingOn(userId, nestIds)) {
     const n = d.lines.length;
     out.push({
       type: "deletion" as const,
@@ -1241,8 +1300,9 @@ export async function ownerLeft(nestId: string, userId: string) {
   const leaver = await personById(userId);
   for (const rule of await listRules(nestId)) {
     if (rule.ownerId !== userId) continue;
-    rule.ownerId = nest.ownerId;
-    await saveRule(rule);
+    await changeRule(nestId, rule.id, (r) => {
+      r.ownerId = nest.ownerId;
+    });
     await notify(nestId, nest.ownerId, {
       kind: "owner_transfer",
       rule_id: rule.id,
@@ -1255,6 +1315,29 @@ export async function ownerLeft(nestId: string, userId: string) {
 
 // ─── Digests: the reviewer's pane (§11.6) ───────────────────────────────
 
+/**
+ * An open digest with who reviews it now: the person it was sent to, or the
+ * nest owner once that person can't decide (removed, now a reader, account
+ * deleted). Worked out on read, so no way of losing access strands a digest.
+ */
+async function reviewerNow(d: DigestRec): Promise<DigestRec> {
+  if (d.status !== "pending" || (await canDecide(d.nestId, d.reviewerId))) return d;
+  const nest = await nestRow(d.nestId);
+  return nest ? { ...d, reviewerId: nest.ownerId, routedAs: `owner of ${nest.name}` } : d;
+}
+
+/** The open digests waiting on this person, in these nests (or every nest). */
+async function digestsWaitingOn(userId: string, nestIds?: string[]): Promise<DigestRec[]> {
+  const owned = new Set(((await getDb().all("SELECT id FROM nests WHERE user_id = ?", [userId])) as Array<{ id: string }>).map((n) => n.id));
+  const out: DigestRec[] = [];
+  for (const stored of await listDigests({ nestIds, status: "pending" })) {
+    if (stored.reviewerId !== userId && !owned.has(stored.nestId)) continue;
+    const d = await reviewerNow(stored);
+    if (d.reviewerId === userId && (await canDecide(d.nestId, userId))) out.push(d);
+  }
+  return out;
+}
+
 /** The digests a person may see in a nest: their own, and every one for an owner or admin. */
 export async function digestsFor(nestId: string, userId: string) {
   const { role } = await memberRole(nestId, userId);
@@ -1262,7 +1345,10 @@ export async function digestsFor(nestId: string, userId: string) {
   const manager = role === "owner" || role === "admin";
   const all = await listDigests({ nestId });
   const out = [];
-  for (const d of all) if (manager || d.reviewerId === userId) out.push(await digestView(d, userId));
+  for (const stored of all) {
+    const d = await reviewerNow(stored);
+    if (manager || d.reviewerId === userId) out.push(await digestView(d, userId));
+  }
   return out;
 }
 
@@ -1351,10 +1437,13 @@ async function lineView(d: DigestRec, l: DigestLineRec, readable: Set<string>) {
 }
 
 const NOT_APPLIED = "Not applied: another review is open on this note";
+const NOTE_GONE = "Not applied: the note was deleted, moved or already archived";
+const NOTE_FAILED = "Not applied: something went wrong with this note";
 
 /** Decide a digest, line by line, once (§11.6). */
 export async function decideDigest(nestId: string, requestId: string, caller: Caller, approveLineIds: unknown) {
-  const digest = await getDigest(requestId);
+  const stored = await getDigest(requestId);
+  const digest = stored && (await reviewerNow(stored));
   const mine = !!digest && digest.nestId === nestId && digest.reviewerId === caller.userId;
   const ctx = await gate(nestId, caller, "decide", { isRoutedReviewer: mine });
   if (!digest || digest.nestId !== nestId) throw new MemoryError(404, "not_found", "Digest not found.");
@@ -1365,9 +1454,11 @@ export async function decideDigest(nestId: string, requestId: string, caller: Ca
   const now = nowIso();
   const rule = digest.ruleId ? await getRule(nestId, digest.ruleId) : null;
   const versions: Record<string, number> = {};
+  const gone = new Set<string>();
   for (const l of digest.lines) {
     const v = await noteVersion(nestId, l.node_id);
     if (v) versions[l.node_id] = v.version;
+    if (!v || v.archived) gone.add(l.node_id);
   }
   const outcomes = core.decideDigest(
     { lines: digest.lines.map((l) => ({ id: l.id, nodeId: l.node_id, ...(l.version !== null ? { version: l.version } : {}) })) },
@@ -1380,44 +1471,62 @@ export async function decideDigest(nestId: string, requestId: string, caller: Ca
   // Claim the digest before anything is applied: a second decide finds it done.
   const claimed = digest.lines.map((l) => ({ ...l }));
   if (!(await closeDigest(digest, ctx.userId, now, claimed))) throw new MemoryError(409, "already_decided", "This digest was already decided.");
-  const { archiveNode, updateNode } = await import("../nodes/service.js");
+  const { archiveNode } = await import("../nodes/service.js");
+  // The ledger never decides an outcome: a failed write is logged, the lines still settle.
+  const record = (e: Parameters<typeof addEvent>[0]) => addEvent(e).catch((err) => console.error("[memory] digest event failed", err instanceof Error ? err.message : err));
   const result: Array<{ line_id: string; node_id: string; outcome: string; text?: string }> = [];
+  // Next looks to set (or clear, null) on the rule once every line is settled.
+  const looks = new Map<string, RuleRec["state"]["nextLooks"][string] | null>();
   for (const o of outcomes) {
     const line = claimed.find((l) => l.id === o.lineId)!;
     let outcome: string = o.outcome;
     let text: string | undefined;
-    if (o.outcome === "approved") {
+    if (o.outcome === "approved" && gone.has(line.node_id)) {
+      outcome = "not_applied";
+      text = NOTE_GONE;
+    } else if (o.outcome === "approved") {
       try {
         if (await otherChangeOpen(nestId, line.node_id, Number(line.version ?? 0))) throw new LockedError(NOT_APPLIED);
         if (line.verdict === "retire" || line.verdict === "merge") {
           await archiveNode(nestId, line.node_id, ctx.email, { reason: `Forget rule "${digest.ruleName}": ${line.reason}`.slice(0, 280) });
-          if (rule) await addEvent({ nestId, ruleId: rule.id, kind: "retired", userId: ctx.userId, at: now, data: { node_id: line.node_id, title: line.title, reason: line.reason, self_approved: o.selfApproved, request_id: digest.id, verdict: line.verdict } });
-          else await addEvent({ nestId, ruleId: null, kind: "retired", userId: ctx.userId, at: now, data: { node_id: line.node_id, title: line.title, reason: line.reason, request_id: digest.id, verdict: line.verdict } });
+          if (rule) await record({ nestId, ruleId: rule.id, kind: "retired", userId: ctx.userId, at: now, data: { node_id: line.node_id, title: line.title, reason: line.reason, self_approved: o.selfApproved, request_id: digest.id, verdict: line.verdict } });
+          else await record({ nestId, ruleId: null, kind: "retired", userId: ctx.userId, at: now, data: { node_id: line.node_id, title: line.title, reason: line.reason, request_id: digest.id, verdict: line.verdict } });
         } else if (line.verdict === "refresh" && line.proposed_content) {
           text = await applyRefresh(nestId, line.node_id, line.proposed_content, rule ? (await personById(rule.ownerId))?.email ?? ctx.email : ctx.email, line.reason);
         }
       } catch (err) {
         if (err instanceof LockedError || (err as { statusCode?: number }).statusCode === 423 || /awaiting review/i.test((err as Error).message)) {
-          outcome = "not_applied";
           text = NOT_APPLIED;
-        } else throw err;
+        } else {
+          // The digest is already closed: one note's failure must not stop the other lines.
+          console.error("[memory] digest line failed", line.node_id, err instanceof Error ? err.message : err);
+          text = NOTE_FAILED;
+        }
+        outcome = "not_applied";
       }
     } else if (o.outcome === "unticked" && rule) {
       // Same as a restore (EX-3.5): the current review_by, so a passed date doesn't make it due again at once.
-      rule.state.nextLooks[line.node_id] = { nextLook: core.isoDay(new Date(now).getTime() + core.UNTICKED_NEXT_LOOK_DAYS * 86_400_000), reason: "Kept by the reviewer.", keptAt: now, reviewBy: (await noteVersion(nestId, line.node_id))?.reviewBy ?? null };
+      looks.set(line.node_id, { nextLook: core.isoDay(new Date(now).getTime() + core.UNTICKED_NEXT_LOOK_DAYS * 86_400_000), reason: "Kept by the reviewer.", keptAt: now, reviewBy: (await noteVersion(nestId, line.node_id))?.reviewBy ?? null });
     } else if (o.outcome === "withdrawn" && rule) {
-      delete rule.state.nextLooks[line.node_id];
+      looks.set(line.node_id, null);
     }
     line.outcome = outcome;
     if (text) line.outcome_text = text;
     if (rule && outcome !== "withdrawn") {
-      await addEvent({ nestId, ruleId: rule.id, kind: "decision", userId: ctx.userId, at: now, data: { node_id: line.node_id, line_id: line.id, approved: o.outcome === "approved", outcome, self_approved: o.selfApproved, request_id: digest.id } });
+      await record({ nestId, ruleId: rule.id, kind: "decision", userId: ctx.userId, at: now, data: { node_id: line.node_id, line_id: line.id, approved: o.outcome === "approved", outcome, self_approved: o.selfApproved, request_id: digest.id } });
     }
     result.push({ line_id: line.id, node_id: line.node_id, outcome, ...(text ? { text } : {}) });
   }
   const done = (await getDigest(digest.id))!;
   await closeDigestLines(done, claimed);
-  if (rule) await saveRule(rule);
+  if (rule && looks.size) {
+    await changeRule(nestId, rule.id, (r) => {
+      for (const [id, look] of looks) {
+        if (look) r.state.nextLooks[id] = look;
+        else delete r.state.nextLooks[id];
+      }
+    });
+  }
   return { request_id: digest.id, status: "done", outcomes: result };
 }
 
@@ -1674,6 +1783,8 @@ export async function proposeNewNote(nestId: string, caller: Caller, args: Recor
     reviewBy = core.resolveReviewBy(String(args.review_by), core.isoDay(nowIso()));
     if (!reviewBy) throw new MemoryError(422, "invalid_request", "review_by must be a date (YYYY-MM-DD).", { field: "review_by" });
   }
+  const noField = !!reviewBy && !(await hasReviewByField(nestId));
+  if (noField) reviewBy = null;
   const folder = typeof args.folder === "string" ? args.folder.replace(/^\/+|\/+$/g, "").replace(/^nodes\//, "") : "";
   const tags = Array.isArray(args.tags) ? args.tags.filter((t): t is string => typeof t === "string").slice(0, 10) : undefined;
   const { createNode } = await import("../nodes/service.js");
@@ -1686,7 +1797,7 @@ export async function proposeNewNote(nestId: string, caller: Caller, args: Recor
   if (!(await getPendingReview(nestId, created.node.id))) {
     await submitForReview({ nestId, nodeId: created.node.id, version: created.version, requestedBy: ctx.email, note: typeof args.note === "string" ? args.note.slice(0, 2000) : "Proposed by an agent." });
   }
-  return { node_id: created.node.id, review_by: reviewBy, status: "in_review" };
+  return { node_id: created.node.id, review_by: reviewBy, status: "in_review", ...(noField ? { note: "review_by was not saved: this nest has no review_by field." } : {}) };
 }
 
 // ─── Hootie's Confirm card for a rule ───────────────────────────────────
@@ -1734,9 +1845,7 @@ export async function ruleCard(nestId: string, caller: Caller, body: { name?: un
 export async function myDigests(caller: Caller) {
   if (!caller.userId) throw new MemoryError(401, "unauthenticated", "Sign in to see your Forget digests.");
   const out = [];
-  for (const d of await listDigests({ status: "pending" })) {
-    if (d.reviewerId !== caller.userId) continue;
-    if (caller.nestScope && caller.nestScope !== d.nestId) continue;
+  for (const d of await digestsWaitingOn(caller.userId, caller.nestScope ? [caller.nestScope] : undefined)) {
     out.push({ ...(await digestView(d, caller.userId)), nest_name: (await nestRow(d.nestId))?.name ?? null });
   }
   return { requests: out };
@@ -1745,7 +1854,8 @@ export async function myDigests(caller: Caller) {
 /** One digest, for its reviewer or the nest's owners and admins. */
 export async function digestDetail(nestId: string, requestId: string, caller: Caller) {
   const ctx = await gate(nestId, caller, "read");
-  const d = await getDigest(requestId);
+  const stored = await getDigest(requestId);
+  const d = stored && (await reviewerNow(stored));
   if (!d || d.nestId !== nestId || (!ctx.manager && d.reviewerId !== ctx.userId)) throw new MemoryError(404, "not_found", "Digest not found.");
   return { request: await digestView(d, ctx.userId) };
 }

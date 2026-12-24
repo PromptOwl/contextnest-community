@@ -25,6 +25,8 @@ export interface RuleState extends MemoryState {
   autopilot: { on: boolean; since: string | null; droppedAt: string | null } | null;
   /** Digest ids whose auto-pause was already told to owners and admins. */
   pauseNotified: string[];
+  /** An edit whose review was closed without approval. Not live and not shown; it applies if its document is resubmitted and approved. */
+  sentBack?: { config: ForgetRuleConfig; name: string } | null;
 }
 
 export const emptyState = (): RuleState => ({
@@ -113,15 +115,41 @@ export async function listRules(nestId: string, opts: { removed?: boolean } = {}
 }
 
 export async function allLiveRules(): Promise<RuleRec[]> {
-  const rows = (await getDb().all("SELECT * FROM memory_rules WHERE removed_at IS NULL ORDER BY nest_id, created_at, id")) as RuleRow[];
+  // An archived nest runs nothing, like its distills and workflows.
+  const rows = (await getDb().all(
+    "SELECT r.* FROM memory_rules r JOIN nests n ON n.id = r.nest_id WHERE r.removed_at IS NULL AND n.archived_at IS NULL ORDER BY r.nest_id, r.created_at, r.id",
+  )) as RuleRow[];
   return rows.map(toRule);
 }
 
+/** Whole-row save, for test seeding (testing.ts) only: the server uses changeRule. */
 export async function saveRule(r: RuleRec): Promise<void> {
   await getDb().run(
     "UPDATE memory_rules SET name = ?, owner_id = ?, config_json = ?, pending_json = ?, state_json = ?, removed_at = ? WHERE id = ?",
     [r.name, r.ownerId, JSON.stringify(r.config), r.pending ? JSON.stringify(r.pending) : null, JSON.stringify(r.state), r.removedAt, r.id],
   );
+}
+
+/**
+ * Change a rule as it stands now. `change` gets a fresh copy and the save lands
+ * only if nobody saved in between (else it retries), so it must touch only its own fields.
+ */
+export async function changeRule(nestId: string, id: string, change: (r: RuleRec) => void): Promise<RuleRec> {
+  const db = getDb();
+  for (let i = 0; i < 20; i++) {
+    const row = (await db.get("SELECT * FROM memory_rules WHERE nest_id = ? AND id = ?", [nestId, id])) as RuleRow | undefined;
+    if (!row) break;
+    const r = toRule(row);
+    change(r);
+    const saved = await db.run(
+      `UPDATE memory_rules SET name = ?, owner_id = ?, config_json = ?, pending_json = ?, state_json = ?, removed_at = ?
+        WHERE id = ? AND name = ? AND owner_id = ? AND config_json = ? AND state_json = ? AND COALESCE(pending_json, '') = ? AND COALESCE(removed_at, '') = ?`,
+      [r.name, r.ownerId, JSON.stringify(r.config), r.pending ? JSON.stringify(r.pending) : null, JSON.stringify(r.state), r.removedAt, id, row.name, row.owner_id, row.config_json, row.state_json, row.pending_json ?? "", row.removed_at ?? ""],
+    );
+    if ((saved.changes ?? 0) > 0) return r;
+    await new Promise((done) => setTimeout(done, Math.random() * 20));
+  }
+  throw new Error(`memory rule ${id} could not be saved`);
 }
 
 /** Compare-and-set the run lock (§11.4 step 1). A lock older than 30 minutes is a crashed run's. */

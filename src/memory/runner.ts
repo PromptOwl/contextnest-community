@@ -30,8 +30,9 @@ import {
   type FiledLine,
   type NestNote,
 } from "./service.js";
-import { addEvent, getRule, getSettings, nowIso, putSettings, releaseRunLock, saveRule, takeRunLock, type RuleRec } from "./store.js";
+import { addEvent, changeRule, getRule, getSettings, nowIso, putSettings, releaseRunLock, takeRunLock, type RuleRec, type RuleState } from "./store.js";
 import { getDb } from "../db/client.js";
+import { isNestArchived } from "../shared/access.js";
 import { CapReached, SpendSession } from "./spend.js";
 
 export const JUDGE_TOOLS = [
@@ -227,6 +228,7 @@ export async function runRule(nestId: string, ruleId: string, caller: Caller | n
   const rule = await getRule(nestId, ruleId);
   if (!rule || rule.removedAt) throw new MemoryError(404, "not_found", "Rule not found.");
   const now = nowIso();
+  if (await isNestArchived(nestId)) throw new MemoryError(409, "nest_archived", "This nest is archived. Its rules don't run.");
   const trigger = caller ? "run_now" : "schedule";
   if ((await syncApproval(rule, now)).inReview) throw new MemoryError(409, "rule_in_review", "In review · Runs after approval");
   if (caller) {
@@ -252,6 +254,21 @@ export async function runRule(nestId: string, ruleId: string, caller: Caller | n
     spend.close();
     await releaseRunLock(rule.id);
   }
+}
+
+/**
+ * What a run may still do, asked again as it goes: people change rules and
+ * archive nests while the model works.
+ *   drop  the rule was removed, or no longer looks at the same notes: file nothing
+ *   hold  the nest is archived: keep the verdicts for the next run
+ *   ask   paused, or Approve always is off: a reviewer decides its retires
+ *   go    nothing changed
+ */
+async function runStanding(rule: RuleRec): Promise<"drop" | "hold" | "ask" | "go"> {
+  const now = await getRule(rule.nestId, rule.id);
+  if (!now || now.removedAt || now.state.epoch !== rule.state.epoch) return "drop";
+  if (await isNestArchived(rule.nestId)) return "hold";
+  return now.state.paused || !now.state.autopilot?.on ? "ask" : "go";
 }
 
 async function runLocked(rule: RuleRec, ctx: Awaited<ReturnType<typeof gate>> | null, trigger: "run_now" | "schedule", now: string, spend: SpendSession, slot?: string): Promise<RunResult> {
@@ -287,7 +304,7 @@ async function runLocked(rule: RuleRec, ctx: Awaited<ReturnType<typeof gate>> | 
   }
   const byId = new Map(notes.map((n) => [n.meta.id, n]));
   const versions: Record<string, number> = {};
-  for (const n of notes) if (!n.meta.archived) versions[n.meta.id] = n.meta.version;
+  for (const n of notes) if (!n.meta.archived && !open.has(n.meta.id)) versions[n.meta.id] = n.meta.version; // on an open digest: a held verdict on it is dropped
   const plan = core.planRun(candidates, rule.state.held, versions, alloc);
   const judge = alloc.refusal || !plan.toJudge.length ? null : await judgeModel(nestId);
 
@@ -302,11 +319,13 @@ async function runLocked(rule: RuleRec, ctx: Awaited<ReturnType<typeof gate>> | 
   let cost = 0;
   let error: string | null = null;
   const newHeld: core.HeldVerdict[] = [];
+  const newLooks: RuleState["nextLooks"] = {};
   const autoRetire: FiledLine[] = [];
   const linesAllowed = alloc.linesAllowed;
   for (const c of plan.toJudge) {
     if (!judge) break;
     if (!autopilot && lines.length >= linesAllowed) break;
+    if (["drop", "hold"].includes(await runStanding(rule))) break;
     const note = byId.get(c.nodeId)!;
     const estimate = core.estimateJudgeCost(note.full.body.length + note.full.title.length + rule.config.prompt.length + OVERHEAD_CHARS, rule.config.max_output_tokens ?? core.DEFAULT_MAX_OUTPUT_TOKENS, judge.price);
     if (!(await spend.fits(estimate))) {
@@ -336,7 +355,7 @@ async function runLocked(rule: RuleRec, ctx: Awaited<ReturnType<typeof gate>> | 
     }
     judged++;
     if (verdict.verdict === "keep") {
-      rule.state.nextLooks[note.meta.id] = { nextLook: core.nextLookDate(core.isoDay(now), rule.config.keep_days ?? core.DEFAULT_KEEP_DAYS, verdict.nextLook), reason: verdict.reason, keptAt: now, reviewBy: note.meta.reviewBy };
+      newLooks[note.meta.id] = { nextLook: core.nextLookDate(core.isoDay(now), rule.config.keep_days ?? core.DEFAULT_KEEP_DAYS, verdict.nextLook), reason: verdict.reason, keptAt: now, reviewBy: note.meta.reviewBy };
       continue;
     }
     const line: FiledLine = {
@@ -360,27 +379,41 @@ async function runLocked(rule: RuleRec, ctx: Awaited<ReturnType<typeof gate>> | 
   }
   cost = round4(cost);
 
+  const standing = await runStanding(rule);
+  if (standing === "hold") newHeld.push(...[...lines, ...autoRetire].map(heldOf));
+  if (standing === "hold" || standing === "drop") {
+    lines.length = 0;
+    autoRetire.length = 0;
+  }
+
   // A failed run files nothing: its verdicts are held for the next run (§11.4 step 9).
   let filed = { ids: [] as string[], reviewers: [] as string[] };
   let autoRetired = 0;
   if (status === "failed") {
-    for (const l of lines) newHeld.push({ nodeId: l.nodeId, version: l.version, verdict: l.verdict, reason: l.reason, newerNodeId: l.newerNodeId, survivorNodeId: l.survivorNodeId, proposedContent: l.proposedContent });
-    for (const l of autoRetire) newHeld.push({ nodeId: l.nodeId, version: l.version, verdict: l.verdict, reason: l.reason, newerNodeId: l.newerNodeId });
+    for (const l of [...lines, ...autoRetire]) newHeld.push(heldOf(l));
     lines.length = 0;
   } else {
     const nest = (await getDb().get("SELECT name, user_id FROM nests WHERE id = ?", [nestId])) as { name: string; user_id: string };
     filed = await fileDigests({ nestId, nestName: nest.name, ownerId: nest.user_id, rule, ruleName: rule.name, requestedBy: ctx?.email ?? (await personById(rule.ownerId))?.email ?? "memory", lines, source: "run", runId: null, at: now });
-    autoRetired = await applyAutopilot(rule, autoRetire, now);
+    const auto = await applyAutopilot(rule, autoRetire, now);
+    autoRetired = auto.archived;
+    newHeld.push(...auto.held.map(heldOf));
   }
   const sentHeld = new Set(plan.sendHeld.map((h) => h.nodeId));
-  rule.state.held = [...rule.state.held.filter((h) => !sentHeld.has(h.nodeId) && !plan.dropHeld.includes(h.nodeId)), ...newHeld];
-  if (trigger === "schedule") rule.state.lastSlot = slot ?? now;
-  await saveRule(rule);
+  const saved = await changeRule(nestId, rule.id, (r) => {
+    r.state.held = r.state.held.filter((h) => !sentHeld.has(h.nodeId) && !plan.dropHeld.includes(h.nodeId));
+    // An edit of what the rule looks at restarted its state: this run's verdicts belong to the old one.
+    if (r.state.epoch === rule.state.epoch) {
+      r.state.held.push(...newHeld);
+      Object.assign(r.state.nextLooks, newLooks);
+    }
+    if (trigger === "schedule") r.state.lastSlot = slot ?? now;
+  });
 
   const backlog = Math.max(0, due - judged - (status === "failed" ? 0 : 0));
   const reviewers = [...new Set(filed.reviewers)];
   const reviewerName = reviewers.length === 1 ? (await personById(reviewers[0]))?.name ?? null : reviewers.length ? `${reviewers.length} reviewers` : null;
-  const text = runText({ status, due, judged, lines: lines.length, reviewerName, cost, backlog, held: rule.state.held.length });
+  const text = runText({ status, due, judged, lines: lines.length, reviewerName, cost, backlog, held: saved.state.held.length });
   const runId = await addEvent({
     nestId,
     ruleId: rule.id,
@@ -392,6 +425,8 @@ async function runLocked(rule: RuleRec, ctx: Awaited<ReturnType<typeof gate>> | 
   return { run_id: runId, rule_id: rule.id, status, due, judged, lines: lines.length, auto_retired: autoRetired, model_calls: calls, cost_usd: cost, backlog, request_ids: filed.ids, text, message: text };
 }
 
+const heldOf = (l: FiledLine): core.HeldVerdict => ({ nodeId: l.nodeId, version: l.version, verdict: l.verdict, reason: l.reason, newerNodeId: l.newerNodeId, survivorNodeId: l.survivorNodeId, proposedContent: l.proposedContent });
+
 function runText(r: { status: string; due: number; judged: number; lines: number; reviewerName: string | null; cost: number; backlog: number; held: number }): string {
   if (r.status === "budget") return "Review budget used · all wait at $0";
   if (r.status === "quiet") return "0 due · $0 · no model called";
@@ -402,13 +437,15 @@ function runText(r: { status: string; due: number; judged: number; lines: number
   return `${r.lines} ${r.lines === 1 ? "line" : "lines"} sent to ${r.reviewerName ?? "the reviewers"}${waiting}${cap}`;
 }
 
-/** Approve always: retires are archived at once, recorded as decided by Approve always (§11.9). */
-async function applyAutopilot(rule: RuleRec, lines: FiledLine[], now: string): Promise<number> {
-  if (!lines.length) return 0;
+/** Approve always: retires are archived at once, recorded as decided by Approve always (§11.9). `held`: what a change to the rule stopped. */
+async function applyAutopilot(rule: RuleRec, lines: FiledLine[], now: string): Promise<{ archived: number; held: FiledLine[] }> {
+  if (!lines.length) return { archived: 0, held: [] };
   const { archiveNode } = await import("../nodes/service.js");
   const owner = await personById(rule.ownerId);
   let n = 0;
-  for (const l of lines) {
+  for (const [i, l] of lines.entries()) {
+    const standing = await runStanding(rule);
+    if (standing !== "go") return { archived: n, held: standing === "drop" ? [] : lines.slice(i) };
     try {
       await archiveNode(rule.nestId, l.nodeId, owner?.email ?? "memory", { reason: `Forget rule "${rule.name}" (Approve always): ${l.reason}`.slice(0, 280) });
     } catch (err) {
@@ -418,7 +455,7 @@ async function applyAutopilot(rule: RuleRec, lines: FiledLine[], now: string): P
     await addEvent({ nestId: rule.nestId, ruleId: rule.id, kind: "retired", userId: core.APPROVE_ALWAYS, at: now, data: { node_id: l.nodeId, title: l.title, reason: l.reason, verdict: "retire" } });
     n++;
   }
-  return n;
+  return { archived: n, held: [] };
 }
 
 // ─── Preview (§11.5) ────────────────────────────────────────────────────

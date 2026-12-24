@@ -738,7 +738,9 @@ export async function proposeNewDraft(ctx: ToolContext, input: Record<string, un
     ? input.tags.filter((t): t is string => typeof t === "string" && t.length <= 60).slice(0, 10)
     : undefined;
   // review_by (Memory): the date the content stops being true, a custom field.
-  const reviewBy = typeof input.review_by === "string" && /^\d{4}-\d{2}-\d{2}$/.test(input.review_by) ? input.review_by : null;
+  // Left out when the nest does not define it, so the proposal is never refused for it.
+  const { hasReviewByField } = await import("../memory/service.js");
+  const reviewBy = typeof input.review_by === "string" && /^\d{4}-\d{2}-\d{2}$/.test(input.review_by) && (await hasReviewByField(ctx.nestId)) ? input.review_by : null;
   const persona = ctx.agent.persona.email;
   let created;
   try {

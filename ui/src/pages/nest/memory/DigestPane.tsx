@@ -65,12 +65,14 @@ function Decided({ nestId, d, outcomes }: { nestId: string; d: api.MemoryDigest;
   const line = (o: Outcome) => d.lines.find((l) => l.id === o.line_id);
   const archived = outcomes.filter((o) => o.outcome === "approved" && ["retire", "merge"].includes(String(line(o)?.verdict)));
   const filed = outcomes.filter((o) => o.outcome === "approved" && line(o)?.verdict === "refresh");
-  const kept = outcomes.length - archived.length - filed.length;
+  const notApplied = outcomes.filter((o) => o.outcome === "not_applied");
+  const kept = outcomes.filter((o) => o.outcome === "unticked").length;
   return (
     <div className="space-y-3" data-testid="memory-digest-done">
       <p className="font-medium">
         Done. {archived.length} archived{filed.length ? `, ${filed.length} refresh${filed.length === 1 ? "" : "es"} filed` : ""}
-        {kept ? `, ${kept} kept` : ""}.
+        {kept ? `, ${kept} kept` : ""}
+        {notApplied.length ? `, ${notApplied.length} not applied` : ""}.
       </p>
       {archived.length > 0 && (
         <ul className="space-y-1">
@@ -98,6 +100,11 @@ function Decided({ nestId, d, outcomes }: { nestId: string; d: api.MemoryDigest;
           ))}
         </ul>
       )}
+      {notApplied.map((o) => (
+        <p key={o.line_id} className="text-muted-foreground">
+          “{line(o)?.title ?? o.node_id}”: {o.text ?? "Not applied"}
+        </p>
+      ))}
       {filed.map((o) => (
         <p key={o.line_id} className="text-muted-foreground">
           “{line(o)?.title}”: {o.text ?? "Filed as a draft for review"}
@@ -132,8 +139,9 @@ export function DigestPane({ summary, onDone }: { summary: api.MemoryDigest; onD
   if (!d) return detail.isError ? <p role="alert" className="text-sm text-destructive">This digest couldn't load.</p> : <PaneSkeleton />;
 
   const n = live.filter((l) => ticked.has(l.id)).length;
-  const label = n > 0 ? `Approve ${n}` : `Keep all ${live.length}`;
-  const decidable = d.can_decide !== false && d.status !== "done" && live.length > 0;
+  // Every note changed after the verdict: nothing to tick, but closing it lets the rule judge them again.
+  const label = !live.length ? "Close digest" : n > 0 ? `Approve ${n}` : `Keep all ${live.length}`;
+  const decidable = d.can_decide !== false && d.status !== "done";
   const toggle = (id: string, on: boolean) =>
     setTicked((cur) => {
       const next = new Set(cur);
@@ -219,9 +227,11 @@ export function DigestPane({ summary, onDone }: { summary: api.MemoryDigest; onD
           <Button size="sm" onClick={() => void decide()} disabled={sending} data-testid="memory-digest-approve">
             {label}
           </Button>
-          <Button size="sm" variant="outline" onClick={() => setTicked(new Set())} disabled={sending}>
-            Untick all
-          </Button>
+          {live.length > 0 && (
+            <Button size="sm" variant="outline" onClick={() => setTicked(new Set())} disabled={sending}>
+              Untick all
+            </Button>
+          )}
         </div>
       )}
       <p className="text-xs text-muted-foreground">Approving archives a note. Restore brings it back.</p>
