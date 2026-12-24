@@ -8,6 +8,7 @@ import {
 } from "../governance/teams-service.js";
 import { teamRoleToPermission } from "../governance/roles.js";
 import { ANON_USER_ID } from "./constants.js";
+import { isOAuthAppUser, requestAccessCache } from "./request-cache.js";
 import { config } from "../config.js";
 import { parseAgentPrincipalEmail } from "../agents/principals.js";
 
@@ -169,12 +170,17 @@ const higher = (
  * `ownerId` is deliberately left raw, so the routes that must still work on an
  * archived nest — restore, delete, honouring an archive request — gate on
  * ownership rather than on the capped permission (see nests/routes.ts).
+ *
+ * Memoised per request (request-cache.ts): a change made by another request
+ * is seen from the next request, not mid-request.
  */
 export async function resolveNestAccess(
   nestId: string,
   userId: string,
+  opts: { asMember?: boolean } = {},
 ): Promise<NestAccess> {
-  const access = await resolveNestAccessRaw(nestId, userId);
+  const asMember = opts.asMember ?? isOAuthAppUser(userId);
+  const access = await cachedNestAccessRaw(nestId, userId, { asMember });
   return {
     ...access,
     rawPermission: access.permission,
@@ -257,11 +263,38 @@ export function capForArchive(
     : permission;
 }
 
+/** Sealed-nest refusals that resolveNestAccessRaw audit-logged. */
+const auditedRefusals = new WeakSet<object>();
+
+/** resolveNestAccessRaw, once per (nest, user) within one request (PO-2025).
+ *  An audited sealed refusal served from the memo is audited again, so every
+ *  check, parallel ones included, still logs one refusal. */
+async function cachedNestAccessRaw(
+  nestId: string,
+  userId: string,
+  opts: { asMember?: boolean } = {},
+): Promise<Omit<NestAccess, "rawPermission">> {
+  const memo = requestAccessCache();
+  if (!memo) return resolveNestAccessRaw(nestId, userId, opts);
+  const key = `${nestId}\u0000${userId}\u0000${opts.asMember ? 1 : 0}`;
+  const shared = memo.get(key) as Promise<Omit<NestAccess, "rawPermission">> | undefined;
+  if (shared) {
+    const a = await shared;
+    if (auditedRefusals.has(a)) void auditSealedRefusal(nestId, userId);
+    return a;
+  }
+  const fresh = resolveNestAccessRaw(nestId, userId, opts);
+  memo.set(key, fresh);
+  fresh.catch(() => { if (memo.get(key) === fresh) memo.delete(key); });
+  return fresh;
+}
+
 /** The merge itself. `rawPermission` is the wrapper's to add — it is the same
  *  value as `permission` here, before any cap. */
 async function resolveNestAccessRaw(
   nestId: string,
   userId: string,
+  opts: { asMember?: boolean },
 ): Promise<Omit<NestAccess, "rawPermission">> {
   const row = (await getDb().get(
     `SELECT n.user_id      AS owner_id,
@@ -408,7 +441,11 @@ async function resolveNestAccessRaw(
 
   // 2. The ungoverned commons: the license admin keeps full control of an
   //    anon-owned nest even once it is private — anon has no login path.
-  if (row.owner_id === ANON_USER_ID && licenseAdmin) {
+  //    `asMember` (an app signed in with OAuth, PO-1969 SF-10): the admin
+  //    overrides in steps 2 and 3 never apply; the caller resolves as the
+  //    person they are in this nest (step 4 on). The sealed refusal and its
+  //    audit still do.
+  if (row.owner_id === ANON_USER_ID && licenseAdmin && !opts.asMember) {
     return { ...base, permission: "owner", isPublicReader: false };
   }
 
@@ -419,11 +456,14 @@ async function resolveNestAccessRaw(
   //    content access at all — `none`, flagged `sealedAdmin` — and every such
   //    resolution is audit-logged (counts only). Nothing below step 3 changes,
   //    and non-sealed nests are exactly as before.
-  if (licenseAdmin || (email && isSuperAdmin(email))) {
-    if (await sealedNest(nestId)) {
-      void auditSealedRefusal(nestId, userId);
-      return { ...base, permission: "none", isPublicReader: false, sealedAdmin: true };
-    }
+  const serverAdmin = licenseAdmin || (!!email && isSuperAdmin(email));
+  if (serverAdmin && (await sealedNest(nestId))) {
+    void auditSealedRefusal(nestId, userId);
+    const refused = { ...base, permission: "none" as NestPermission, isPublicReader: false, sealedAdmin: true };
+    auditedRefusals.add(refused);
+    return refused;
+  }
+  if (serverAdmin && !opts.asMember) {
     // Admin through the override alone, or also added to the nest? Only the
     // first is flagged: an admin who is a collaborator, steward or team member
     // is a chat member like anyone else added. Only a NEST steward counts.

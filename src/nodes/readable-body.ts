@@ -84,9 +84,28 @@ async function approvedNodeOrNull(nestId: string, nodeId: string): Promise<Conte
  * unapproved version on top (workingCopyIsPublished). Null: nothing approved to run.
  */
 export async function runnableVersion(nestId: string, node: NodeResponse, governed: boolean, hidden: Awaited<ReturnType<typeof hiddenSurfaceEdits>>): Promise<NodeResponse | null> {
-  if (!governed && !isSurfaceHidden(hidden, node.id) && (await workingCopyIsPublished(nestId, node.id))) return node;
+  if (await workingCopyRuns(nestId, node.id, governed, hidden)) return node;
   const approved = await approvedNodeOrNull(nestId, node.id);
   return approved ? toNodeResponse(approved) : null;
+}
+
+/**
+ * Does the working copy itself run, with no approved version to run instead?
+ * Only on an ungoverned nest, with no pending Surfaces edit on the node and no
+ * unapproved version on top (workingCopyIsPublished — no version rows at all,
+ * as in a nest imported before rows were kept, counts as published). Shared
+ * by runnableVersion and the artifact page check (annotations readArtifact,
+ * PO-1925). `governed` / `hidden` may be passed when the caller has them.
+ */
+export async function workingCopyRuns(
+  nestId: string,
+  nodeId: string,
+  governed?: boolean,
+  hidden?: Awaited<ReturnType<typeof hiddenSurfaceEdits>>,
+): Promise<boolean> {
+  if (governed ?? (await isStewardshipEnabled(nestId))) return false;
+  if (isSurfaceHidden(hidden ?? (await hiddenSurfaceEdits(nestId)), nodeId)) return false;
+  return workingCopyIsPublished(nestId, nodeId);
 }
 
 /**

@@ -51,8 +51,21 @@ import {
   removeCollaboratorSuccessMessage,
 } from "../lib/collaborator-confirm";
 import { PersonCombobox } from "./PersonCombobox";
+import { useAuth } from "../auth/AuthContext";
 import { SearchableSelect } from "./SearchableSelect";
 import { ROLE_WORDS } from "../../../src/shared/glossary-words";
+import {
+  DEFAULT_WELCOME_CHOICE,
+  PEOPLE_WELCOME_HELPER,
+  TEAM_WELCOME_HELPER,
+  WelcomeEmailOptions,
+  shareEmailNotice,
+  NEW_PERSON_LINE,
+  teamShareEmailNotice,
+  welcomeChoiceValid,
+  welcomeEmailFields,
+  type WelcomeEmailChoice,
+} from "./WelcomeEmailOptions";
 
 export interface Collaborator {
   id: string;
@@ -127,6 +140,7 @@ export function CollaboratorManager({
   teamRequest = 0,
   reviewers = false,
 }: CollaboratorManagerProps) {
+  const { welcomeEmailsPerSharerDay } = useAuth();
   const self = (currentUserEmail || "").toLowerCase();
   const callerRank = PERM_RANK[callerPermission] ?? PERM_RANK.read;
   // Admin/owner manage the roster (change role + remove); per the ticket,
@@ -150,6 +164,8 @@ export function CollaboratorManager({
     if (!adding) personInput.current?.focus();
   }, [adding]);
   const [error, setError] = useState<string | null>(null);
+  // The welcome email (Email a nest): asked for per add, then what happened.
+  const [welcome, setWelcome] = useState<WelcomeEmailChoice>(DEFAULT_WELCOME_CHOICE);
   const [inviteReviewer, setInviteReviewer] = useState(false);
   // The steward roster's read (shared cache) — backs each row's Reviewer switch.
   const stewardsQuery = useQuery({ ...reads.stewards(nestId), enabled: reviewers });
@@ -223,10 +239,14 @@ export function CollaboratorManager({
       setError("Enter a valid email address.");
       return;
     }
+    if (!welcomeChoiceValid(welcome)) return;
     setAdding(true);
     setError(null);
     try {
-      await api.addCollaborator(nestId, { email, permission: invitePermission });
+      const added = await api.addCollaborator(nestId, { email, permission: invitePermission, ...welcomeEmailFields(welcome) });
+      // What happened to the welcome email, when it isn't what they'd expect (mock 04/05: a toast).
+      const emailNotice = shareEmailNotice(added?.email, welcomeEmailsPerSharerDay, email);
+      if (emailNotice) toast.success(emailNotice);
       if (reviewers && inviteReviewer) {
         try {
           await makeReviewer(email);
@@ -237,6 +257,7 @@ export function CollaboratorManager({
       setInviteEmail("");
       setInvitePermission("read");
       setInviteReviewer(false);
+      setWelcome(DEFAULT_WELCOME_CHOICE);
       await loadCollaborators();
       onChanged();
     } catch (err: any) {
@@ -273,13 +294,14 @@ export function CollaboratorManager({
   );
 
   const handleShareTeam = async () => {
-    if (!selectedTeam) return;
+    if (!selectedTeam || !welcomeChoiceValid(welcome)) return;
     setTeamBusy(true);
     setError(null);
     try {
-      await api.shareNestWithTeam(nestId, selectedTeam);
+      const shared = await api.shareNestWithTeam(nestId, selectedTeam, welcomeEmailFields(welcome));
+      setWelcome(DEFAULT_WELCOME_CHOICE);
       setSelectedTeam("");
-      toast.success("Team shared");
+      toast.success(teamShareEmailNotice(shared?.email, welcomeEmailsPerSharerDay) ?? "Team shared");
       await loadTeams();
       onChanged();
     } catch (err: any) {
@@ -424,7 +446,7 @@ export function CollaboratorManager({
                   testId="collab-team-select"
                 />
               </div>
-              <Button onClick={handleShareTeam} disabled={teamBusy || !selectedTeam}>
+              <Button onClick={handleShareTeam} disabled={teamBusy || !selectedTeam || !welcomeChoiceValid(welcome)}>
                 {teamBusy ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
                 ) : (
@@ -435,6 +457,7 @@ export function CollaboratorManager({
                 )}
               </Button>
             </div>
+            <WelcomeEmailOptions value={welcome} onChange={setWelcome} helper={TEAM_WELCOME_HELPER} disabled={teamBusy} idPrefix="collab-team" />
             <p className="text-xs text-muted-foreground">
               Every member gets the role you gave them on the Teams page. Manage
               members there.
@@ -478,7 +501,7 @@ export function CollaboratorManager({
                   ))}
                 </SelectContent>
               </Select>
-              <Button type="submit" disabled={adding || !inviteEmail.trim()}>
+              <Button type="submit" disabled={adding || !inviteEmail.trim() || !welcomeChoiceValid(welcome)}>
                 {adding ? <Loader2 className="h-4 w-4 animate-spin" /> : "Send invite"}
               </Button>
             </div>
@@ -493,9 +516,9 @@ export function CollaboratorManager({
                 Also make them a reviewer (publishes documents across this nest)
               </label>
             )}
+            <WelcomeEmailOptions value={welcome} onChange={setWelcome} helper={PEOPLE_WELCOME_HELPER} disabled={adding} idPrefix="collab-person" />
             <p className="text-xs text-muted-foreground">
-              If they don't have an account yet, they'll get access when they
-              register with this email.
+              {NEW_PERSON_LINE}
             </p>
           </form>
         )}

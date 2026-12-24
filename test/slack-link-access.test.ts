@@ -230,11 +230,11 @@ describe("PO-1624 slack_link_access: what a Slack link does to nest access", () 
     expect(await collabRow(fernhill, sal.userId)).toBeUndefined();
   });
 
-  it("the access-request route ignores a viaSurfaceLink key in the body: a nest the caller cannot see stays a 404", async () => {
+  it("the access-request route ignores a knowsNest (or old viaSurfaceLink) key in the body: a nest the caller cannot see stays a 404", async () => {
     const hidden = await newNest("Fernhill Hidden");
     await resetAuthRateLimit();
     const outsider = await registerUser(app, `outsider-${randomUUID().slice(0, 6)}@else.test`, "Out");
-    const r = await jsonRequest(app, "POST", `/nests/${hidden}/access-requests`, { target_type: "nest", level: "read", viaSurfaceLink: true, via_surface_link: true }, outsider.apiKey);
+    const r = await jsonRequest(app, "POST", `/nests/${hidden}/access-requests`, { target_type: "nest", level: "read", knowsNest: true, knows_nest: true, viaSurfaceLink: true, via_surface_link: true }, outsider.apiKey);
     const control = await jsonRequest(app, "POST", `/nests/${randomUUID()}/access-requests`, { target_type: "nest", level: "read" }, outsider.apiKey);
     expect(r.status).toBe(404);
     expect(r.status).toBe(control.status);

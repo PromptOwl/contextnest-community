@@ -53,6 +53,7 @@ import { SettingsShell } from "./components/SettingsShell";
 import { AppNavProvider, type AppNav } from "./lib/app-nav";
 import { useBrowserAlerts } from "./components/useBrowserAlerts";
 import { useWorkEvents } from "./components/useWorkEvents";
+import { useEmailPresence } from "./components/useEmailPresence";
 import { tabTitleWithCount } from "./lib/browser-alerts";
 import { useBreadcrumbTail, crumbLabelClass, tabTitle, type Crumb } from "./lib/breadcrumb";
 import {
@@ -93,6 +94,7 @@ import {
 } from "@/components/ui/dialog";
 import { toast } from "sonner";
 import { useAuth } from "./auth/AuthContext";
+import { noteMemoryPath } from "./pages/nest/memory/link";
 
 /** One ancestor in the wiki-link nav chain. */
 export interface BreadcrumbEntry {
@@ -314,6 +316,7 @@ export default function App() {
     docStreamEnabled,
     agentStreamEnabled,
     surfacesEnabled,
+    emailConfigured,
     loading,
     error,
     logout,
@@ -618,6 +621,9 @@ export default function App() {
           nestId: nest.id,
           nestName: nest.name,
         });
+        // ?connect=1 (the welcome email's Connect link, and a browser that
+        // opened the nest's MCP deep link): the nest opens with Connect showing.
+        if (params.get("connect") === "1") setShowConnect(true);
         // ?doc=<nodeId> → open that document directly (the doc view's own
         // load surfaces a not-found error if the id is stale).
         const docId = params.get("doc");
@@ -727,7 +733,12 @@ export default function App() {
           // review and external-edits open Stream; settings, collaborators
           // and instructions open Setup on that section.
           ...(() => {
-            const target = nestTabTarget(params.get("tab"), params.get("section"));
+            // /nest/<id>/setup[/memory[/<rule>]] opens Setup (on Memory, PRD Story 1).
+            const memory = noteMemoryPath(window.location.pathname);
+            const target =
+              sub === "setup"
+                ? nestTabTarget("setup", memory ? "memory" : params.get("section"))
+                : nestTabTarget(params.get("tab"), params.get("section"));
             return target ? { tab: target.tab, ...(target.section ? { section: target.section } : {}) } : {};
           })(),
           // ?tab=review&review=<node> (the link in a review email or Slack
@@ -1142,6 +1153,8 @@ export default function App() {
   const appNavRef = useRef<AppNav | null>(null);
   // One event path for every count that shows what waits on me (PO-1681).
   useWorkEvents(authenticated || authMode === "open", adminStatus?.me?.email ?? null);
+  // The email gate's "I'm here" and the browser's time zone (prd-s4 §5, §6).
+  useEmailPresence(authenticated && authMode !== "open" && emailConfigured);
   const alertCount = useBrowserAlerts({
     me: adminStatus?.me?.email ?? null,
     open: (t) => {

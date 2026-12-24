@@ -6,9 +6,11 @@ import { surfacesS2bDdl, surfacesS2bAlterSqlite } from "../surfaces/schema-ddl-s
 import { surfacesS3Ddl, surfacesS3AlterSqlite, seedItemKindsRebuildSqlite, SEED_ITEM_NEWEST_KIND } from "../surfaces/schema-ddl-s3.js";
 import { identityLinksRebuildSqlite, IDENTITY_LINK_NEWEST_METHOD, CONNECT_SLACK_SQLITE_COLUMNS, ensureActiveLinkPerUserIndexSqlite } from "../surfaces/schema-ddl-connect.js";
 import { approvalDmsDdl, APPROVAL_DM_SETTINGS_COLUMN } from "../surfaces/schema-ddl-approvals.js";
+import { emailNestDdl, emailNestR2Ddl, emailNestR2Data, EMAIL_NEST_R2_COLUMNS } from "../email-nest/schema-ddl.js";
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
 import { DISTILL_JOB_COLUMNS, DISTILL_JOB_SCHEDULE_COLUMNS, DISTILL_JOB_SCHEDULE_INDEX, DISTILL_SCHEDULE_COLUMNS, DISTILL_SCHEDULES_DDL } from "../distill/schema-ddl.js";
 import { CONNECTIONS_DDL } from "../connections/schema-ddl.js";
+import { MEMORY_COLUMNS, MEMORY_DDL } from "../memory/schema-ddl.js";
 import { controlRoomLedgerIndexesAndBackfill } from "./control-room-ddl.js";
 import { runTotals } from "../workflow/run-totals.js";
 import { ORPHAN_CHAT_MEMBERSHIPS_BACKFILL } from "../chat/orphan-memberships.js";
@@ -202,7 +204,6 @@ export function runMigrations(db: Database.Database): void {
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       UNIQUE(nest_id, node_id, version)
     );
-    CREATE INDEX IF NOT EXISTS idx_versions_node ON node_versions(nest_id, node_id);
 
     -- Approved version pinning (which version AI tools serve)
     CREATE TABLE IF NOT EXISTS approved_versions (
@@ -3221,6 +3222,84 @@ export function runMigrations(db: Database.Database): void {
       if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
     })();
     recordMigration("123_surface_approval_dms");
+  }
+  // 124: Email a nest, rollup 1 (PRD §8). Opt-outs, cached welcome summaries,
+  //   the durable ask counter (hootie_asks) and the nest email log. Shared
+  //   DDL with Postgres (src/email-nest/schema-ddl.ts).
+  if (!hasMigration("124_email_nest")) {
+    db.exec(emailNestDdl());
+    recordMigration("124_email_nest");
+  }
+  // 125: Email a nest, rollup 2 (PRD §8 rollup 2, prd-s4 §8). Reply
+  //   addresses, the nest's email_replies switch, email modes (email_prefs,
+  //   which takes over rollup 1's opt-outs), the gate's batches and daily
+  //   counts, the inbox row's email columns, a person's time zone and when a
+  //   session was last active in the app. Shared DDL with Postgres. The gate's
+  //   start time is set once, from the JS clock.
+  if (!hasMigration("125_email_gate")) {
+    db.transaction(() => {
+      addColumnsIfMissing(db, EMAIL_NEST_R2_COLUMNS);
+      db.exec(emailNestR2Ddl());
+      for (const step of emailNestR2Data(new Date().toISOString())) db.prepare(step.sql).run(...step.params);
+    })();
+    recordMigration("125_email_gate");
+  }
+
+  // 126: the first run's "Pick what this nest is for" (PO-1977): which recipe
+  //   the person picked for the nest Create my nest made. Set by one
+  //   conditional UPDATE before the apply, so two picks from two server
+  //   processes cannot both pass and stack two recipes; cleared again when
+  //   the apply fails, so the person can retry.
+  if (!hasMigration("126_onboarding_recipe_pick")) {
+    const have = new Set((db.prepare("PRAGMA table_info(user_onboarding)").all() as Array<{ name: string }>).map((c) => c.name));
+    if (!have.has("recipe_pick")) db.exec("ALTER TABLE user_onboarding ADD COLUMN recipe_pick TEXT");
+    recordMigration("126_onboarding_recipe_pick");
+  }
+
+  // 127: Memory rules (one Memory screen). Shared DDL with Postgres
+  //   (src/memory/schema-ddl.ts): the rules, the nest budget and cap, the
+  //   ledger; a digest's lines on its deletion request; a distill's source nest.
+  if (!hasMigration("127_memory_rules")) {
+    db.transaction(() => {
+      db.exec(MEMORY_DDL);
+      addColumnsIfMissing(db, MEMORY_COLUMNS);
+    })();
+    recordMigration("127_memory_rules");
+  }
+
+  // 128: covering index for the document list reads (PO-2058). The status,
+  //   last-editor and authorship queries group node_versions per node and read
+  //   version, author and status: served from the index, not the table.
+  //   idx_versions_node is a prefix of UNIQUE(nest_id, node_id, version), so it goes.
+  if (!hasMigration("128_node_versions_read_index")) {
+    db.exec(`
+      DROP INDEX IF EXISTS idx_versions_node;
+      CREATE INDEX IF NOT EXISTS idx_versions_read
+        ON node_versions(nest_id, node_id, version, author, status);
+    `);
+    recordMigration("128_node_versions_read_index");
+  }
+
+  // 129: node_index.assignee (PO-2058). My Work looks tasks up by this column
+  //   instead of LIKE over every frontmatter. Existing rows are filled by the
+  //   start-up backfill 009_backfill_node_index_assignee (JS lowercasing).
+  if (!hasMigration("129_node_index_assignee")) {
+    const cols = (db.prepare("PRAGMA table_info(node_index)").all() as Array<{ name: string }>).map((c) => c.name);
+    if (!cols.includes("assignee")) db.exec("ALTER TABLE node_index ADD COLUMN assignee TEXT");
+    db.exec("CREATE INDEX IF NOT EXISTS idx_node_index_assignee ON node_index(assignee, nest_id)");
+    recordMigration("129_node_index_assignee");
+  }
+}
+
+/**
+ * Add each [table, column, type] that the table does not have yet. SQLite
+ * has no ADD COLUMN IF NOT EXISTS, so a migration that may re-run checks
+ * PRAGMA table_info first. New migrations use this instead of pasting the loop.
+ */
+export function addColumnsIfMissing(db: Database.Database, cols: ReadonlyArray<readonly [string, string, string]>): void {
+  for (const [table, column, type] of cols) {
+    const have = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    if (!have.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
   }
 }
 

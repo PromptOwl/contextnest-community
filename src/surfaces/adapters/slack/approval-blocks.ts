@@ -111,6 +111,9 @@ export function renderReviewNoteModal(meta: string, kind: "changes" | "reject", 
       {
         type: "input",
         block_id: "note",
+        // Optional to Slack so an empty note reaches onViewSubmission, which refuses it
+        // with "Write a note for the author." instead of Slack's generic message.
+        optional: true,
         label: { type: "plain_text", text: changes ? "What should change?" : "Why is it rejected?" },
         element: { type: "plain_text_input", action_id: "v", multiline: true, max_length: NOTE_MAX },
       },

@@ -2,9 +2,10 @@
  * "…and as a message if configured" (CU-wdqcq01rxw).
  *
  * A mention lands in the queue as an inbox row (comment-mentions.test.ts);
- * this suite covers the outbound half — the configured connector channel and,
- * when SMTP is set up, an email to the person actually named. Both boundaries
- * are mocked, so this asserts what the fan-out sends, not the wire.
+ * this suite covers the outbound half — the configured connector channel. The
+ * person named is emailed by the email gate from that inbox row (Email a nest
+ * rollup 2, prd-s4 §3.1), never at the event, so no mail leaves here. Both
+ * boundaries are mocked, so this asserts what the fan-out sends, not the wire.
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import {
@@ -31,6 +32,16 @@ vi.mock("../src/notify/webhook.js", async () => {
 });
 
 let env: ReturnType<typeof setupTestEnv>;
+
+/** Mention inbox rows for this person about a document whose id ends in `slug`. */
+async function mentionRows(email: string, slug: string): Promise<number> {
+  const { getDb } = await import("../src/db/client.js");
+  const rows = (await getDb().all(
+    "SELECT subject_id FROM notifications WHERE kind = 'mention' AND LOWER(user_email) = LOWER(?)",
+    [email],
+  )) as Array<{ subject_id: string }>;
+  return rows.filter((r) => r.subject_id.endsWith(slug)).length;
+}
 let app: any;
 let owner: { apiKey: string; email: string };
 let editor: { apiKey: string; email: string };
@@ -170,7 +181,7 @@ describe("connector reachability", () => {
 
 describe("mention delivery budget", () => {
   it("stops the outbound stream but never the inbox rows", async () => {
-    const { MENTION_DELIVERY_BUDGET } = await import(
+    const { MENTION_CHANNEL_BUDGET } = await import(
       "../src/governance/mention-notify.js"
     );
     // Its OWN nest, and no mockClear: the budget is keyed per actor per nest,
@@ -200,11 +211,9 @@ describe("mention delivery budget", () => {
       owner.apiKey,
     );
 
-    // One email per comment (each names one person), so the loop has to go
-    // PAST the budget to see it bite — at exactly the budget nothing is
-    // dropped, which is the point of the email pool being its own: 50
-    // deliveries means 50, not 25 shared with channel posts.
-    const comments = MENTION_DELIVERY_BUDGET.max + 5;
+    // One channel post per comment, so the loop has to go PAST the budget to
+    // see it bite — at exactly the budget nothing is dropped.
+    const comments = MENTION_CHANNEL_BUDGET.max + 5;
     for (let i = 0; i < comments; i++) {
       await jsonRequest(
         app,
@@ -216,14 +225,14 @@ describe("mention delivery budget", () => {
     }
     await new Promise((r) => setTimeout(r, 150));
 
-    // The mail that leaves the server is capped…
+    // What leaves the server is capped: the channel posts stop at the budget,
+    // and no email goes out at the event (the email gate sends from the inbox).
+    const burstPosts = postWebhook.mock.calls.filter((c: any[]) => JSON.stringify(c[1]).includes("Burst Doc"));
+    expect(burstPosts.length).toBe(MENTION_CHANNEL_BUDGET.max);
     const burstMail = sendMail.mock.calls
       .map((c: any[]) => c[0])
       .filter((m: any) => JSON.stringify(m.text || "").includes("burst "));
-    expect(burstMail.length).toBeGreaterThan(0);
-    expect(burstMail.length).toBeLessThan(comments);
-    // …and the cap is the documented one, not a fraction of it.
-    expect(burstMail.length).toBe(MENTION_DELIVERY_BUDGET.max);
+    expect(burstMail).toHaveLength(0);
 
     // …while every mention still reached the recipient's queue, which is the
     // record they actually work from. Read through the service with a real
@@ -265,11 +274,12 @@ describe("mention channels", () => {
     expect(posted).toContain("mentioned");
     expect(posted).toContain(editor.email);
 
+    // The person named gets an inbox row (emailed later by the gate), not an email now.
     const mailed = sendMail.mock.calls
       .map((c: any[]) => c[0])
       .filter((m: any) => JSON.stringify(m.subject || "").includes("Q4 Brief"));
-    expect(mailed).toHaveLength(1);
-    expect(JSON.stringify(mailed[0].to)).toContain(editor.email);
+    expect(mailed).toHaveLength(0);
+    expect(await mentionRows(editor.email, "q4-brief")).toBe(1);
   });
 
   it("posts the mention to the configured connector", async () => {
@@ -315,24 +325,24 @@ describe("mention channels", () => {
     expect(res.status).toBe(200);
     await new Promise((r) => setTimeout(r, 100));
 
+    // The agent's mention lands like a human's: an inbox row for the person
+    // named (the digest builds its absolute link from PUBLIC_BASE_URL), no email now.
     const mailed = sendMail.mock.calls
       .map((c: any[]) => c[0])
       .filter((m: any) => JSON.stringify(m.text || "").includes("please confirm"));
-    expect(mailed).toHaveLength(1);
-    // The link is present and absolute — the shape docLink builds.
-    expect(String(mailed[0].text)).toMatch(/https?:\/\/[^\s]+\?nest=/);
+    expect(mailed).toHaveLength(0);
+    expect(await mentionRows(editor.email, "launch-plan")).toBeGreaterThanOrEqual(2);
   });
 
-  it("emails the person who was named, not the team inbox", async () => {
-    expect(sendMail).toHaveBeenCalled();
-    // Filtered on this comment's own words, not its document title: a sibling
-    // test comments on the same document, and a title filter would count both.
+  it("queues the person who was named, not the team inbox", async () => {
+    // Email a nest rollup 2: the person named gets an inbox row the email gate
+    // sends; nothing is mailed at the event, to them or to NOTIFY_EMAIL_TO.
     const to = sendMail.mock.calls
       .map((c: any[]) => c[0])
       .filter((m: any) => JSON.stringify(m.text || "").includes("confirm the date"));
-    expect(to).toHaveLength(1);
-    expect(JSON.stringify(to[0].to)).toContain(editor.email);
-    expect(JSON.stringify(to[0].text)).toContain("Launch Plan");
+    expect(to).toHaveLength(0);
+    expect(await mentionRows(editor.email, "launch-plan")).toBeGreaterThanOrEqual(1);
+    expect(await mentionRows(owner.email, "launch-plan")).toBe(0);
   });
 });
 

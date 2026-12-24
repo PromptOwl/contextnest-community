@@ -28,6 +28,7 @@ import {
 import type { NestBranding } from "./branding";
 import { track } from "./analytics";
 import { markDistillStarted, reportDistillOutcomes } from "./distill-outcome";
+import { clearFirstRunProgress, firstRunStore } from "./first-run";
 import type { InstructionsRevision } from "./instructions";
 import type { OnboardingState, ConnectionEvidence } from "./onboarding";
 
@@ -267,6 +268,8 @@ export async function register(email: string, password: string, name?: string) {
 }
 
 export async function logout() {
+  // The next person in this tab gets none of this person's first-run progress.
+  clearFirstRunProgress(firstRunStore());
   return request<{ ok: boolean }>("/auth/logout", { method: "POST" });
 }
 
@@ -371,6 +374,7 @@ export async function getHealth() {
     posthog_host?: string;
     /** Mail transport is set up — email/invite publish gates need it. */
     email_configured?: boolean;
+    welcome_emails_per_sharer_day?: number;
     /** Who may create nests; "admins" hides the create CTAs from everyone else. */
     nest_creation?: "admins" | "everyone";
     /** Who may widen a nest to public / org; "admins" = server admins only. */
@@ -1216,6 +1220,11 @@ export interface TaskRules {
 
 export interface NestSettings {
   stewardship_enabled: boolean;
+  /** "Email the nest" (Email a nest): people added may ask it by replying to its emails. */
+  email_replies?: boolean;
+  /** The server is set up for email replies (EMAIL_NEST_REPLIES and its settings). */
+  email_replies_available?: boolean;
+  email_limits?: { per_person_day: number; per_nest_day: number; asks_per_person_day: number };
   task_rules?: TaskRules;
   allow_self_approve: boolean;
   /** Review only prime documents; everything else self-publishes. */
@@ -1356,6 +1365,8 @@ export async function updateNestSettings(
     slack_link_access?: SlackLinkAccess;
     /** Owner / nest admin: the view the nest opens on (PO-1627). */
     opens_on?: "chat" | "documents" | "stream";
+    /** Owner / nest admin: "Email the nest". */
+    email_replies?: boolean;
   },
 ) {
   return request<NestSettings>(`/nests/${nestId}/settings`, {
@@ -4732,11 +4743,12 @@ export async function suggestPeople(q = "", forMention = false) {
 
 export async function addCollaborator(
   nestId: string,
-  data: { email?: string; user_id?: string; permission: string },
+  /** welcome_email / note: the welcome email for someone new (Email a nest). */
+  data: { email?: string; user_id?: string; permission: string; welcome_email?: boolean; note?: string },
   names?: Record<string, string>,
 ) {
   return tracked(
-    request(`/nests/${nestId}/collaborators`, {
+    request<{ collaborator: unknown; email?: string }>(`/nests/${nestId}/collaborators`, {
       method: "POST",
       body: JSON.stringify(data),
       names,
@@ -4987,10 +4999,52 @@ export async function listNestTeams(nestId: string) {
   }>(`/nests/${nestId}/teams`);
 }
 
-export async function shareNestWithTeam(nestId: string, teamId: string) {
-  return request(`/nests/${nestId}/teams`, {
+/** How often email comes (Email a nest, prd-s4 §3.7): an account mode, and a nest may override it. */
+export type EmailMode = "digest" | "digest_twice" | "now" | "off";
+export type NestEmailMode = EmailMode | "inherit";
+
+/** Your setting for emails about one nest: GET/PUT /nests/:id/email/me (MCP twin: context_nest_email). */
+export async function getNestEmailMe(nestId: string) {
+  return request<{ mode: NestEmailMode; subscribed: boolean }>(`/nests/${nestId}/email/me`);
+}
+
+export async function setNestEmailMe(nestId: string, mode: NestEmailMode) {
+  return request<{ mode: NestEmailMode; subscribed: boolean }>(`/nests/${nestId}/email/me`, {
+    method: "PUT",
+    body: JSON.stringify({ mode }),
+  });
+}
+
+export interface EmailSettings {
+  mode: EmailMode;
+  time_zone: string | null;
+  time_zone_source: "browser" | "manual" | null;
+  effective_zone: string;
+}
+
+/** Your account's email settings: GET/PATCH /me/email-settings (MCP twin: context_email_settings). */
+export async function getEmailSettings() {
+  return request<EmailSettings>("/me/email-settings");
+}
+
+export async function updateEmailSettings(body: { mode?: EmailMode; time_zone?: string; source?: "browser" | "manual" }) {
+  return request<EmailSettings>("/me/email-settings", { method: "PATCH", body: JSON.stringify(body) });
+}
+
+/** "I'm here": the app is visible and focused, so "needs you" emails wait (prd-s4 §5). */
+export async function postSeen() {
+  return request<{ ok: boolean }>("/me/seen", { method: "POST" });
+}
+
+export async function shareNestWithTeam(
+  nestId: string,
+  teamId: string,
+  /** The welcome email for members new to ContextNest (Email a nest). */
+  email?: { welcome_email: boolean; note?: string },
+) {
+  return request<{ teams: unknown; email?: Record<string, string> }>(`/nests/${nestId}/teams`, {
     method: "POST",
-    body: JSON.stringify({ team_id: teamId }),
+    body: JSON.stringify({ team_id: teamId, ...email }),
   });
 }
 
@@ -5953,6 +6007,8 @@ export async function chatWithHootie(
     preview?: { layer: "organization" | "person"; text: string };
     /** Home: the document a chip or Reassign is about, by id (PO-1706). */
     ref?: import("../../../src/hootie/briefing-types").NodeRef;
+    /** Setup › Memory: the starter "Set up with Hootie" was clicked on. */
+    memory_starter?: string;
   },
   on: {
     meta?: (m: { nodes: HootieNode[]; anchor: HootieNode | null }) => void;
@@ -6553,7 +6609,7 @@ export interface SurfacesBindingPreview {
       match_reason?: string | null;
     }>;
     /** `slack_email`: the confirmed email Slack has, for a member with no account match (po-1445). `is_bot`: another app's bot. */
-    members_not_readers: Array<{ surface_user_id: string; name: string | null; community_user_id: string | null; email: string | null; slack_email?: string | null; is_bot?: boolean }>;
+    members_not_readers: Array<{ surface_user_id: string; name: string | null; community_user_id: string | null; email: string | null; slack_email?: string | null; is_bot?: boolean; email_pending?: boolean }>;
     /** Channel members who read the nest only as server admins (by link); never listed to add. */
     server_admins?: Array<{ user_id: string; name: string | null; email: string | null }>;
     universe_cause: "public" | "link" | "shared_deployment" | null;
@@ -6922,13 +6978,20 @@ export const createMyNest = (name?: string, recipe?: string) =>
     method: "POST",
     body: JSON.stringify({ ...(name ? { name } : {}), ...(recipe ? { recipe } : {}) }),
   });
+/** The first run's "Pick what this nest is for": a recipe on the nest Create my nest made, once. Blank applies nothing. */
+export const applyMyNestRecipe = (recipe: string) =>
+  request<{ nest: { id: string; name: string }; recipe: RecipeApplied | null; state: OnboardingState }>("/onboarding/recipe", {
+    method: "POST",
+    body: JSON.stringify({ recipe }),
+  });
 export const getConnectionEvidence = (nestId: string, since: string) =>
   request<ConnectionEvidence>(`/onboarding/connection?nest_id=${encodeURIComponent(nestId)}&since=${encodeURIComponent(since)}`);
-/** A distill of one URL (a site, a GitHub repository or a Google Drive link) from nest Setup: POST /onboarding/distill. */
-export const startDistill = (nestId: string, url: string) =>
+/** A distill of one URL (a site, a GitHub repository or a Google Drive link): POST /onboarding/distill.
+ *  Started from nest Setup, or from the welcome screen's website step ("onboarding"). */
+export const startDistill = (nestId: string, url: string, from: "nest_setup" | "onboarding" = "nest_setup") =>
   distillTracked(
     request<DistillStart>("/onboarding/distill", { method: "POST", body: JSON.stringify({ nest_id: nestId, url }) }),
-    { source_kind: guessSourceKind(url), from: "nest_setup" },
+    { source_kind: guessSourceKind(url), from },
   );
 export const getDistillJob = (jobId: string) =>
   request<{ job: DistillJobView }>(`/onboarding/distill/${encodeURIComponent(jobId)}`).then((r) => {
@@ -7073,6 +7136,127 @@ export async function getDmNest(nestId: string, conversationId: string) {
 export async function dmNestAction(nestId: string, conversationId: string, body: { action: "ask" | "stop" } | { action: "answer"; yes: boolean }) {
   return request<DmNestState>(dmNestPath(nestId, conversationId), { method: "POST", body: JSON.stringify(body) });
 }
+
+// ─── Memory: Learn and Forget rules (Setup › Memory) ────────────────────
+
+/** One Learn or Forget row as GET /nests/:id/memory answers it. Loose on purpose: Learn and Forget rows share the table. */
+export interface MemoryRuleRow {
+  id: string;
+  name: string;
+  kind?: "learn" | "forget";
+  type?: string;
+  owner?: { name: string } | string | null;
+  state: string;
+  state_lines?: string[];
+  last_run?: { at: string; status: string; due?: number; judged?: number; lines?: number; reviewer?: string | null; cost_usd?: number } | null;
+  next_run?: string | null;
+  proposals_this_month?: number | null;
+  approved_display?: string | null;
+  cost_this_month_usd?: number | null;
+  backlog?: number | null;
+  backlog_display?: string | null;
+  can_pause?: boolean;
+  can_resume?: boolean;
+  can_run?: boolean;
+  can_edit?: boolean;
+  [k: string]: unknown;
+}
+
+export interface MemorySettings {
+  weekly_review_budget: number;
+  used_this_week: number;
+  left_this_week: number;
+  week_resets_at?: string;
+  cost_cap_usd: number;
+  cost_this_month_usd: number;
+  can_change_budget?: boolean;
+  can_change_cap?: boolean;
+  owner_name?: string | null;
+  callout?: string;
+}
+
+/** A starter on an empty Forget table (questions.md Q26): exactly these fields. */
+export interface MemoryStarter {
+  id: string;
+  title: string;
+  match_count: number;
+  config: unknown;
+}
+
+export interface MemoryScreenData {
+  settings: MemorySettings;
+  strip?: Record<string, unknown>;
+  learn: MemoryRuleRow[];
+  forget: MemoryRuleRow[];
+  starters?: MemoryStarter[];
+  can_manage?: boolean;
+  [k: string]: unknown;
+}
+
+export interface MemoryDigestLine {
+  id: string;
+  node_id: string;
+  verdict: "retire" | "refresh" | "merge" | string;
+  title: string;
+  path?: string;
+  reason: string;
+  ticked?: boolean;
+  can_tick?: boolean;
+  withdrawn?: boolean;
+  withdrawn_text?: string | null;
+  outcome?: string | null;
+  [k: string]: unknown;
+}
+
+export interface MemoryDigest {
+  id: string;
+  nest_id?: string;
+  nest_name?: string | null;
+  status: string;
+  rule_name: string;
+  headline: string;
+  routed_as?: string;
+  came_to_you?: string;
+  can_decide?: boolean;
+  lines: MemoryDigestLine[];
+  [k: string]: unknown;
+}
+
+const memoryPath = (nestId: string, rest = "") => `/nests/${encodeURIComponent(nestId)}/memory${rest}`;
+
+export const getMemory = (nestId: string) => request<MemoryScreenData>(memoryPath(nestId));
+export const getMemoryRule = (nestId: string, ruleId: string) => request<any>(memoryPath(nestId, `/rules/${encodeURIComponent(ruleId)}`));
+export const getMemoryRuleList = (nestId: string, ruleId: string, list: "runs" | "kept" | "retired") =>
+  request<any>(memoryPath(nestId, `/rules/${encodeURIComponent(ruleId)}/${list}`));
+export const createMemoryRule = (nestId: string, body: { kind: "forget"; name: string; config: unknown }) =>
+  request<{ rule_id: string; state: string }>(memoryPath(nestId, "/rules"), { method: "POST", body: JSON.stringify(body) });
+export const previewMemoryRule = (nestId: string, draft: unknown) =>
+  request<any>(memoryPath(nestId, "/preview"), { method: "POST", body: JSON.stringify({ draft, sample_size: 3 }) });
+export const memoryRuleAction = (nestId: string, ruleId: string, action: "run" | "pause" | "resume" | "remove") =>
+  request<any>(memoryPath(nestId, `/rules/${encodeURIComponent(ruleId)}/${action}`), { method: "POST", body: "{}" });
+export const memoryLearnAction = (nestId: string, scheduleId: string, action: "pause" | "resume") =>
+  request<any>(memoryPath(nestId, `/learn/${encodeURIComponent(scheduleId)}/${action}`), { method: "POST", body: "{}" });
+export const setMemoryAutopilot = (nestId: string, ruleId: string, on: boolean) =>
+  request<any>(memoryPath(nestId, `/rules/${encodeURIComponent(ruleId)}/autopilot`), { method: "PUT", body: JSON.stringify({ on }) });
+export const restoreRetiredNote = (nestId: string, nodeId: string) =>
+  request<any>(memoryPath(nestId, `/retired/${encodeURIComponent(nodeId)}/restore`), { method: "POST", body: "{}" });
+export const askRestoreRetiredNote = (nestId: string, nodeId: string, note?: string) =>
+  request<any>(memoryPath(nestId, `/retired/${encodeURIComponent(nodeId)}/ask-restore`), { method: "POST", body: JSON.stringify({ note }) });
+/** The caller's open Forget digests across nests (My Work's digest pane). */
+export const getMyForgetDigests = () => request<{ requests: MemoryDigest[] }>("/deletion-requests/digests");
+export const getForgetDigest = (nestId: string, requestId: string) =>
+  request<{ request: MemoryDigest }>(`/nests/${encodeURIComponent(nestId)}/deletion-requests/${encodeURIComponent(requestId)}`);
+export const decideForgetDigest = (nestId: string, requestId: string, approveLineIds: string[]) =>
+  request<any>(`/nests/${encodeURIComponent(nestId)}/deletion-requests/${encodeURIComponent(requestId)}/decide`, {
+    method: "POST",
+    body: JSON.stringify({ approve_line_ids: approveLineIds }),
+  });
+/** Control room › Memory: every nest's rules (superadmins). */
+/** A superadmin who isn't a member asks the nest's owner for access (EX-1.26, EX-4.2). */
+export const askMemoryAccess = (nestId: string) => request<{ asked: boolean; owner_name: string | null; text: string }>(memoryPath(nestId, "/ask-access"), { method: "POST", body: "{}" });
+
+export const getControlRoomMemory = (filter?: string) =>
+  request<{ rows: MemoryRuleRow[]; total: number; strip: Record<string, unknown> }>(`/control-room/memory${filter ? `?filter=${encodeURIComponent(filter)}` : ""}`);
 
 /** Documents agents changed in my name, across my nests (GET /me/agent-changes, PO-1699). */
 export async function getMyAgentChanges(opts: { agent?: string; nest?: string; limit?: number; offset?: number } = {}) {

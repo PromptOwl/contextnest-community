@@ -459,10 +459,16 @@
         "ui/src/components/LicenseSetupPage.tsx",
         "ui/src/components/LicenseNotice.tsx",
         "ui/src/components/ChangePasswordDialog.tsx",
-        "ui/src/components/AdminLoginModal.tsx"
+        "ui/src/components/AdminLoginModal.tsx",
+        "ui/src/components/WelcomeScreen.tsx",
+        "ui/src/components/WelcomeGate.tsx",
+        "ui/src/lib/first-run.ts",
+        "ui/src/lib/onboarding.ts"
       ],
       "unit": [
         "test/onboarding*.test.ts",
+        "ui/src/lib/first-run*.test.ts",
+        "ui/src/components/WelcomeScreen.test.tsx",
         "test/license*.test.ts",
         "test/entitlements*.test.ts",
         "test/free*.test.ts",

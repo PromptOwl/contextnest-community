@@ -35,7 +35,7 @@ import { recordNodeAccess } from "../governance/access-log.js";
 import { isStewardshipEnabled } from "../nests/service.js";
 import { engineCache } from "../nodes/engine.js";
 import { assertSafeNodeId } from "../shared/node-id.js";
-import { readArtifact, resolveHostedNodeId } from "../annotations/service.js";
+import { AWAITING_REVIEW_HTML, readArtifact, resolveHostedNodeId } from "../annotations/service.js";
 import {
   CAPS,
   findHtmlBlock,
@@ -397,12 +397,20 @@ viewRoutes.get("/:nodeId{.+}/view/blocks/:blockId/hosted", async (c, next) => {
   }
   // readArtifact reads the approved version once and reconstructs exactly
   // that version, returning it as `artifact.version`: the author chain below
-  // is listed for the same version whose bytes are injected.
+  // is listed for the same version whose bytes are injected. It is keyed on
+  // the artifact, not on this view (PO-1925): whoever wrote the view, a page
+  // never approved runs nothing here.
   let artifact: Awaited<ReturnType<typeof readArtifact>>;
   try {
     artifact = await readArtifact(s.nestId, target.id);
   } catch {
     return notFound();
+  }
+  if (artifact.html === null) {
+    applyArtifactSandboxHeaders(c, { popups: false });
+    c.header("Content-Security-Policy", `${ARTIFACT_SANDBOX_CSP_NO_POPUPS}; frame-ancestors 'self'`);
+    viewerHeaders(c, s.served);
+    return c.html(AWAITING_REVIEW_HTML);
   }
 
   const killSwitch = viewDataKillSwitch();

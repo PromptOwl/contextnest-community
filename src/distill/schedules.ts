@@ -197,6 +197,23 @@ async function ownRowOrNull(id: string, userId: string): Promise<Row | null> {
   return ((await getDb().get("SELECT * FROM distill_schedules WHERE id = ? AND user_id = ?", [id, userId])) as Row | undefined) ?? null;
 }
 
+/**
+ * Someone in the schedule's nest who is not its creator: they may see it (and
+ * owners may pause it in Memory) but only the creator runs or edits it — 403,
+ * not 404, since the row is visible to them.
+ */
+async function refuseNonCreator(id: string, userId: string): Promise<void> {
+  const r = (await getDb().get("SELECT user_id, nest_id FROM distill_schedules WHERE id = ?", [id])) as { user_id: string; nest_id: string } | undefined;
+  if (!r || r.user_id === userId) return;
+  const perm = await resolveNestAccess(r.nest_id, userId).then(contentPermission).catch(() => null);
+  if (perm && perm !== "none") throw new AppError(403, "Only the person who created this distill runs or edits it.");
+}
+
+/** Pause or resume a schedule for someone other than its creator (Memory: an owner pauses a Learn distill). */
+export async function setScheduleEnabled(id: string, enabled: boolean): Promise<void> {
+  await getDb().run("UPDATE distill_schedules SET enabled = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL", [enabled ? 1 : 0, iso(), id]);
+}
+
 async function ownRow(id: string, userId: string): Promise<Row> {
   const r = await ownRowOrNull(id, userId);
   if (!r) throw new NotFoundError("Schedule not found.");
@@ -296,9 +313,10 @@ export async function createSchedule(userId: string, b: Record<string, unknown>)
   const id = `dsch_${randomUUID()}`;
   const now = iso();
   await db.run(
-    `INSERT INTO distill_schedules (id, user_id, nest_id, name, source_json, every_minutes, at_time, weekday, time_zone, enabled, failures, seen_json, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '[]', ?, ?)`,
-    [id, userId, b.nest_id, name, JSON.stringify(b.source), timing.every_minutes, timing.at_time, timing.weekday, timing.time_zone, b.enabled === false ? 0 : 1, now, now],
+    `INSERT INTO distill_schedules (id, user_id, nest_id, name, source_json, every_minutes, at_time, weekday, time_zone, enabled, failures, seen_json, created_at, updated_at, source_nest_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '[]', ?, ?, ?)`,
+    // source_nest_id: the nest the source belongs to, when there is one (Memory shows it, or that it is hidden).
+    [id, userId, b.nest_id, name, JSON.stringify(b.source), timing.every_minutes, timing.at_time, timing.weekday, timing.time_zone, b.enabled === false ? 0 : 1, now, now, typeof b.source_nest_id === "string" && b.source_nest_id ? b.source_nest_id : null],
   );
   return view(await ownRow(id, userId));
 }
@@ -405,6 +423,7 @@ export async function listScheduleRuns(id: string, userId: string): Promise<Dist
 
 /** "Run now": the owner starts a run at once, also of a paused row. The timing does not change. */
 export async function runScheduleNow(id: string, userId: string): Promise<StartDistillResult> {
+  await refuseNonCreator(id, userId);
   const r = await ownRow(id, userId);
   assertNotDeleted(r);
   return fire(r, Date.now());
@@ -454,12 +473,31 @@ export async function distillScheduleTick(now: number = Date.now()): Promise<str
 }
 
 let timer: ReturnType<typeof setInterval> | null = null;
+/** A Memory check still running (a slow model call): the next 60-second tick skips Memory rather than overlap it. */
+let memoryTicking = false;
 
-/** The 60-second check. It stays in place when the distill is off, and checks that switch on each pass. */
+/** One Memory check, never two at once in this process (runner.ts re-reads under each rule's lock for other replicas). */
+export async function memoryUpkeepTick(): Promise<boolean> {
+  if (memoryTicking) return false;
+  memoryTicking = true;
+  try {
+    await (await import("../memory/scheduler.js")).tickMemoryScheduler();
+    return true;
+  } finally {
+    memoryTicking = false;
+  }
+}
+
+/**
+ * The 60-second upkeep check: scheduled distills, then Memory's Learn and
+ * Forget rules (memory/scheduler.ts), each with its own switches read on each
+ * pass. It stays in place when the distill is off.
+ */
 export function startDistillScheduler(): void {
   if (timer) return;
   timer = setInterval(() => {
     void distillScheduleTick().catch((err) => console.error("[distill-schedule] check failed", err));
+    void memoryUpkeepTick().catch((err) => console.error("[memory] scheduler check failed", err));
   }, 60_000);
   // Never hold the process open just for the schedules (tests, ctrl-c).
   timer.unref?.();

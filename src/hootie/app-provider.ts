@@ -33,9 +33,19 @@ const cardTitles = new WeakMap<object, Set<string>>();
 /** The app primitives for one turn, by the name their tool documents bind (`primitive:<name>`). */
 export function appPrimitives(ctx: RegistryContext): Record<string, Primitive> {
   const { resolve, nestOf, appArg, primitives: reads } = appFiles(ctx);
-  /** What this turn proposed, per app: a page preview uses the table drafted with it. */
-  const drafted = new Map<string, { data?: string }>();
+  /** What this turn proposed, per app: a page preview uses the table drafted with it.
+   *  A round's calls run at once (agent.ts), so each table write claims its
+   *  slot before its first await and a page's preview waits for it. */
+  const drafted = new Map<string, Promise<string | undefined>>();
   const draftKey = (nest: ReadableNest, name: string) => `${nest.id}\u0000${appSlug(name)}`;
+  /** Claim an app's drafted table now; settle it with the new text, or with nothing to keep the one before. */
+  const drafting = (nest: ReadableNest, name: string): ((data?: string) => void) => {
+    const key = draftKey(nest, name);
+    const before = drafted.get(key) ?? Promise.resolve(undefined);
+    let settle!: (data: string | undefined | Promise<string | undefined>) => void;
+    drafted.set(key, new Promise((r) => (settle = r)));
+    return (data) => settle(data ?? before);
+  };
 
   /** Checks every write shares: the nest, that the person may change it, a name. */
   const admitWrite = (input: unknown): { refused: string } | { nest: ReadableNest; name: string; file: AppFile } => {
@@ -69,7 +79,10 @@ export function appPrimitives(ctx: RegistryContext): Record<string, Primitive> {
   };
 
   /** A page preview: with the table drafted this turn, else the app's table now. */
-  const previewOf = (nest: ReadableNest, app: App, html: string) => ({ html: appPreviewHtml(html, drafted.get(draftKey(nest, app.name))?.data ?? app.data?.body ?? null) });
+  const previewOf = async (nest: ReadableNest, name: string, app: App, html: string) => {
+    const draft = await (drafted.get(draftKey(nest, app.name)) ?? drafted.get(draftKey(nest, name)));
+    return { html: appPreviewHtml(html, draft ?? app.data?.body ?? null) };
+  };
 
   const write: Primitive = {
     writes: true,
@@ -93,76 +106,87 @@ export function appPrimitives(ctx: RegistryContext): Record<string, Primitive> {
       const refused = gate(nest);
       if (refused) return refused;
       const content = typeof (input as { content?: unknown }).content === "string" ? ((input as { content: string }).content as string) : "";
-      const app = await resolve(nest, name);
-      const existing = app[file];
-      const appName = app.view?.title ?? name;
-      if (file === "data") {
-        let header: string[];
-        try {
-          const t = parseTable(content);
-          if (!t.columns[0]?.key) return { content: "The table's first column must be the row key, ending in :key (e.g. id:key).", isError: true };
-          header = t.columns.map((c) => c.name);
-        } catch (err) {
-          return { content: `That isn't a table this nest can read: ${(err as Error).message}`, isError: true };
-        }
-        if (existing && tableRowsOf(existing.body).rows.length > 0) {
-          return { content: `${appName}'s table already has rows. Change its columns with app_edit on the header line, so the rows stay.`, isError: true };
-        }
-        const blocked = existing && (await waitingOn(nest, existing));
-        if (blocked) return { content: blocked, isError: true };
-        drafted.set(draftKey(nest, appName), { data: content });
-        return propose(
-          nest,
-          {
-            title: existing ? "Replace the app's table" : `Create the table for ${appName}`,
-            effect: existing ? "change" : "add",
-            fields: [
-              { key: "app", label: "App", value: appName, editable: false },
-              { key: "columns", label: "Columns", value: header.join(", "), editable: false },
-              { key: "content", label: "Table (CSV)", value: content, editable: true, long: true },
-            ],
-          },
-          existing ? "context_update" : "context_create",
-          { content },
-          { op: "data", app: appName, existing: existing?.id ?? null, ...(existing ? { heads: await headsOf(nest.id, [existing.id]) } : {}) },
-        );
+      const settle = file === "data" ? drafting(nest, name) : null;
+      let out: ToolOutput | undefined;
+      try {
+        out = await writeFile(nest, name, file, content);
+      } finally {
+        settle?.(out && !out.isError ? content : undefined);
       }
-      if (file === "page") {
-        const blocked = existing && (await waitingOn(nest, existing));
-        if (blocked) return { content: blocked, isError: true };
-        return propose(
-          nest,
-          {
-            title: existing ? `Replace the page of ${appName}` : `Create the page for ${appName}`,
-            effect: existing ? "change" : "add",
-            fields: [
-              { key: "app", label: "App", value: appName, editable: false },
-              { key: "size", label: "Page", value: `${content.length.toLocaleString("en-US")} characters of HTML`, editable: false },
-            ],
-            preview: previewOf(nest, app, content),
-          },
-          existing ? "context_update" : "context_create",
-          { content },
-          { op: "page", app: appName, existing: existing?.id ?? null, ...(existing ? { heads: await headsOf(nest.id, [existing.id]) } : {}) },
-        );
+      return out;
+    },
+  };
+
+  /** app_write after its checks: one proposal for the data, page or view. */
+  const writeFile = async (nest: ReadableNest, name: string, file: AppFile, content: string): Promise<ToolOutput> => {
+    const app = await resolve(nest, name);
+    const existing = app[file];
+    const appName = app.view?.title ?? name;
+    if (file === "data") {
+      let header: string[];
+      try {
+        const t = parseTable(content);
+        if (!t.columns[0]?.key) return { content: "The table's first column must be the row key, ending in :key (e.g. id:key).", isError: true };
+        header = t.columns.map((c) => c.name);
+      } catch (err) {
+        return { content: `That isn't a table this nest can read: ${(err as Error).message}`, isError: true };
       }
-      // The view: binds the files as they stand when the person confirms,
-      // so a table and page proposed on the same card are there by then.
+      if (existing && tableRowsOf(existing.body).rows.length > 0) {
+        return { content: `${appName}'s table already has rows. Change its columns with app_edit on the header line, so the rows stay.`, isError: true };
+      }
+      const blocked = existing && (await waitingOn(nest, existing));
+      if (blocked) return { content: blocked, isError: true };
       return propose(
         nest,
         {
-          title: existing ? `Rebind the view of ${appName}` : `Create the app ${appName}`,
+          title: existing ? "Replace the app's table" : `Create the table for ${appName}`,
           effect: existing ? "change" : "add",
           fields: [
             { key: "app", label: "App", value: appName, editable: false },
-            { key: "opens", label: "Opens as", value: "the app, over its table", editable: false },
+            { key: "columns", label: "Columns", value: header.join(", "), editable: false },
+            { key: "content", label: "Table (CSV)", value: content, editable: true, long: true },
           ],
         },
         existing ? "context_update" : "context_create",
-        {},
-        { op: "view", app: appName },
+        { content },
+        { op: "data", app: appName, existing: existing?.id ?? null, ...(existing ? { heads: await headsOf(nest.id, [existing.id]) } : {}) },
       );
-    },
+    }
+    if (file === "page") {
+      const blocked = existing && (await waitingOn(nest, existing));
+      if (blocked) return { content: blocked, isError: true };
+      return propose(
+        nest,
+        {
+          title: existing ? `Replace the page of ${appName}` : `Create the page for ${appName}`,
+          effect: existing ? "change" : "add",
+          fields: [
+            { key: "app", label: "App", value: appName, editable: false },
+            { key: "size", label: "Page", value: `${content.length.toLocaleString("en-US")} characters of HTML`, editable: false },
+          ],
+          preview: await previewOf(nest, name, app, content),
+        },
+        existing ? "context_update" : "context_create",
+        { content },
+        { op: "page", app: appName, existing: existing?.id ?? null, ...(existing ? { heads: await headsOf(nest.id, [existing.id]) } : {}) },
+      );
+    }
+    // The view: binds the files as they stand when the person confirms,
+    // so a table and page proposed on the same card are there by then.
+    return propose(
+      nest,
+      {
+        title: existing ? `Rebind the view of ${appName}` : `Create the app ${appName}`,
+        effect: existing ? "change" : "add",
+        fields: [
+          { key: "app", label: "App", value: appName, editable: false },
+          { key: "opens", label: "Opens as", value: "the app, over its table", editable: false },
+        ],
+      },
+      existing ? "context_update" : "context_create",
+      {},
+      { op: "view", app: appName },
+    );
   };
 
   const edit: Primitive = {
@@ -202,7 +226,7 @@ export function appPrimitives(ctx: RegistryContext): Record<string, Primitive> {
         } catch (err) {
           return { content: `After that edit the table wouldn't read: ${(err as Error).message}`, isError: true };
         }
-        drafted.set(draftKey(nest, app.name), { data: next.text });
+        drafting(nest, app.name)(next.text);
       }
       const before = tableRowsOf(f.body).columns;
       const after = tableRowsOf(next.text).columns;
@@ -214,7 +238,7 @@ export function appPrimitives(ctx: RegistryContext): Record<string, Primitive> {
           effect: "change",
           fields: [{ key: "app", label: "App", value: app.name, editable: false }],
           diff: { before: i.old_string, after: i.new_string },
-          ...(file === "page" ? { preview: previewOf(nest, app, next.text) } : {}),
+          ...(file === "page" ? { preview: await previewOf(nest, name, app, next.text) } : {}),
         },
         "context_update",
         { old_string: i.old_string, new_string: i.new_string },

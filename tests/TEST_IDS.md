@@ -149,7 +149,7 @@ Many more test IDs already exist across `ui/src/` (governance dialogs, document 
 | `distill-nest-select` | Nest picker |
 | `distill-new-nest-name` | Name of the new nest, when the picker is on "Create a new nest"; empty uses the name of the source |
 | `distill-tab-{kind}` | Source tab (`github`, `site`, `gdrive`, `mcp`) |
-| `distill-form` | The shared distill form: the Repeat box, the tabs, the progress (also on the welcome screen) |
+| `distill-form` | The shared distill form: the Repeat box, the tabs, the progress |
 | `distill-form-card` | Distill tab card: Nest, When and Source |
 | `distill-repeat` | The When part: Run once now or Repeat on a schedule (name, how often, time and day); not shown on the MCP tab |
 | `distill-when-once` / `distill-when-repeat` | The two choices of When |
@@ -178,7 +178,6 @@ Many more test IDs already exist across `ui/src/` (governance dialogs, document 
 | `distill-schedule-nest` | The nest of a schedule card, as a link that opens the nest |
 | `nest-distill-schedules` | Nest header badge: "Scheduled (n)" or "Schedules paused"; shown to editors when schedules write into the nest |
 | `nest-distill-schedule-list` | The badge's list of those schedules, with a link to the Schedules tab |
-| `welcome-distill` | Welcome screen card with the distill form |
 | `connection-card-{provider}` | Connection card (`github`, `google`); not shown without the server's app or client |
 | `connection-connect-{provider}` | Connect, Refresh or Reconnect link |
 | `distill-github-repos` | List of the connected repositories: the first 5 |
@@ -194,6 +193,32 @@ Many more test IDs already exist across `ui/src/` (governance dialogs, document 
 | `distill-agent-prompt` | Prompt for the person's own agent |
 | `distill-agent-connect` | MCP URL of the nest and the Connect dialog, next to the agent prompt |
 | `distill-recent-runs` | The last 10 runs |
+
+## Welcome screen (`ui/src/components/WelcomeScreen.tsx`)
+
+| testid | Element |
+|---|---|
+| `welcome-screen` / `welcome-skip` / `welcome-done` | The screen, its Skip and its Done |
+| `setup-checklist` | The setup checklist, once the nest exists |
+| `checklist-{item}` | One checklist item (`website`, `sources`, `connected`, `asked`); `data-done` says whether it is done |
+| `welcome-step-{step}` | One step (`website`, `learn`, `check`, `ask`, `recipe`, `sources`, `connect`, `invite`); `data-state` is `open`, `done` or `closed` |
+| `welcome-website` / `welcome-build` | The website box and Build my nest (Read my website once the nest exists) |
+| `welcome-role-{role}` | A role chip (`developer`, `marketer`, `product`, `strategy`, `operations`, `service`) |
+| `welcome-learn-next` | Check the facts, once the site has been read |
+| `welcome-learn-idle` | Watch it learn when no website is being read in this tab: one line, Read my website (opens step 1) and Skip |
+| `fact-{nodeId}` / `fact-approve-{nodeId}` / `fact-remove-{nodeId}` | One fact card, its Looks right and its Remove; `data-verdict` is `approved` or `removed` once decided |
+| `welcome-check-next` | Continue after the facts |
+| `welcome-ask` | Ask Hootie about the nest |
+| `welcome-recipe-{id}` / `welcome-recipe-next` | A recipe card (`product-factory`, `gtm-factory`, `operations`, `ideation`, `blank`) and the step's button: Set up my nest, or Continue once a recipe is set up or the step has nothing to set up |
+| `welcome-recipe-elsewhere` | Pick what this nest is for, when the screen's nest is not the one Create my nest made: one line and Continue, no cards |
+| `recipe-applied` | What the recipe added, or why it was not set up (the cards then stay usable for another try) |
+| `welcome-source-upload` / `welcome-upload-input` / `welcome-uploaded` | Upload files, its file input, and the count of files added |
+| `welcome-source-{github,gdrive}` | GitHub repo and Google Drive; shown only when the server switches them on |
+| `welcome-connect-claude` / `welcome-connect-fallback` | The Claude card and its custom connector fallback |
+| `welcome-tool-{id}` / `other-tool-{id}` | Another AI tool's button and its steps (`chatgpt`, `gemini-cli`, `cursor`) |
+| `welcome-connect-advanced` | Advanced: the MCP URL, API keys and every agent tile (`tile-{id}`, `connection-{id}`) |
+| `welcome-reviewer` / `welcome-invite` / `welcome-invited` | The reviewer's email, Invite, and the line once invited |
+| `welcome-later` | Keep it up to date from Slack, once the nest is a few days old |
 
 ## Table documents (`ui/src/components/TableViewer.tsx`, `TableSourceEditor.tsx`)
 
@@ -215,6 +240,27 @@ Many more test IDs already exist across `ui/src/` (governance dialogs, document 
 | `table-source-issues` | The type-mismatch warning (both views) |
 | `table-source-upload` | Replace from CSV / TSV |
 | `table-query-input` | The table-query box in the read view |
+
+## Memory (`ui/src/pages/nest/memory/`, `ui/src/pages/app/control-room/Memory.tsx`)
+
+| ID | Element |
+|---|---|
+| `memory-page` | Root of Nest → Setup → Memory (`/nest/:id/setup/memory`), inside Setup section 3 |
+| `nest-setup-section-<n>` | A Setup section by its number (beside `nest-setup-section-<id>`); 3 is Memory for an owner |
+| `memory-strip` / `memory-strip-cost` / `memory-strip-budget` | The strip; "AI cost this month $X of $Y cap"; "Review budget this week N of M digest lines · K left" |
+| `memory-learn-table` / `memory-forget-table` | The two tables (`columnheader` roles; Backlog only on Forget) |
+| `memory-skeleton-row` | One of 3 skeleton rows while a list loads (also in the Control room table) |
+| `memory-learn-empty` / `memory-forget-empty` | Empty states (starters with "Set up with Hootie", "Add a Learn rule", "Add a Forget rule") |
+| `memory-error` | Error callout above the tables, with `Retry` |
+| `memory-rule-row` | One rule row; `data-stale="true"` when shown from a failed refresh; buttons `Pause`, `Resume`, `Run now` |
+| `memory-rule-page` | One rule's page (Runs, Kept, Retired tabs) |
+| `memory-forget-editor` / `memory-forget-samples` | Add a Forget rule; its "Show 3 sample verdicts" result |
+| `memory-digest-pane` / `memory-digest-headline` | My Work → a Forget digest's pane and headline |
+| `memory-digest-line` | One digest line (a `checkbox` unless withdrawn) |
+| `memory-digest-approve` | "Approve N" / "Keep all N"; disabled while loading |
+| `memory-digest-skeleton` / `memory-digest-skeleton-headline` / `memory-digest-skeleton-line` | The pane skeleton |
+| `memory-digest-error` | "Couldn't approve. Nothing was changed. Try again." |
+| `control-room-memory` / `control-room-memory-table` / `control-room-memory-row` / `control-room-memory-error` / `control-room-memory-strip` | Control room → Memory |
 
 ## Link embeds (PO-1855; `ui/src/components/DocumentViewer.tsx`, `MarkdownEditor/extensions/WikiLink.ts`, the embed component)
 

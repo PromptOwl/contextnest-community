@@ -21,6 +21,7 @@ import { decisionRows, dueLabel, railTasks, RAIL_EMPTY, RAIL_TASKS_SHOWN, RAIL_D
 import { localToday } from "@/lib/board-tasks";
 import { DUE_TONE, useHomeOpeners } from "./HomeRail";
 import { ArtifactPreviewFrame } from "./ArtifactPreviewFrame";
+import { SampleVerdicts } from "../pages/nest/memory/SampleVerdicts";
 
 export function HootieCard({ card }: { card: Card }) {
   const open = useHomeOpeners();
@@ -440,6 +441,10 @@ export function ConfirmCardView({
                   testId="hootie-confirm-preview"
                 />
               )}
+              {a.samples && a.nest_id && !r && (
+                // A Forget rule draft (EX-2b.10): judge three due notes, write nothing.
+                <SampleVerdicts nestId={a.nest_id} config={() => a.samples!.config} />
+              )}
               {r && !r.ok && <p className="text-xs text-destructive">{r.text}</p>}
               {r?.ok && r.card && renderAfter?.(r.card)}
             </li>
@@ -470,7 +475,7 @@ export function ConfirmCardView({
               data-testid="hootie-confirm"
             >
               <Check className="mr-1 h-3.5 w-3.5" aria-hidden />
-              {many ? `Confirm ${chosen.size}` : "Confirm"}
+              {many ? `Confirm ${chosen.size} changes` : "Confirm"}
             </Button>
           )}
           {card.actions.some((a) => a.fields.some((f) => f.editable)) && (

@@ -295,9 +295,14 @@ test.describe('Distill page', { tag: ['@regression', '@area-content-documents-ta
     // The agent must be connected to this nest: its MCP URL and the Connect dialog are next to the prompt.
     const connect = page.getByTestId('distill-agent-connect');
     await expect(connect).toContainText(`Connect your agent to the nest "${nest.name}"`);
-    await expect(connect).toContainText(`/nests/${nest.id}/mcp`);
+    // The address the Connect dialog leads with: /mcp/nests/<id> when agents sign in (OAuth), else /nests/<id>/mcp for a key.
+    const address = connect.getByTitle("This nest's MCP URL");
+    await expect(address).toHaveText(new RegExp(`/(mcp/nests/${nest.id}|nests/${nest.id}/mcp)$`));
+    const url = (await address.textContent()).trim();
     await connect.getByRole('button', { name: 'Connect an agent' }).click();
-    await expect(page.getByRole('dialog').getByText(`Connect to ${nest.name}`)).toBeVisible();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByRole('heading', { name: 'Connect your agent' })).toBeVisible();
+    await expect(dialog, 'the dialog shows the same address').toContainText(url);
   });
 
   test('CN-DISTILL-007: the Schedules tab filters by status, Delete moves a schedule to Deleted, and Restore brings it back as Inactive', async ({ primary_user }) => {

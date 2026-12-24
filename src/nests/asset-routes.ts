@@ -25,8 +25,11 @@
  */
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
-import { readFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { stat } from "node:fs/promises";
 import { join } from "node:path";
+import { Readable } from "node:stream";
+import { getDb } from "../db/client.js";
 import type { AuthEnv } from "../auth/middleware.js";
 import { resolveNestPath } from "../shared/paths.js";
 import { config } from "../config.js";
@@ -97,26 +100,85 @@ assetRoutes.post(
   },
 );
 
-// GET /nests/:nestId/assets/:file
+/**
+ * One `Range: bytes=…` header against a file of `size` bytes (RFC 9110 §14).
+ * null = serve the whole file: no header, a multi-range, or anything malformed
+ * (ignoring Range is always allowed). "unsatisfiable" = 416. Digits only, at
+ * most 15 of them, so no number ever overflows.
+ */
+export function parseByteRange(
+  header: string | undefined,
+  size: number,
+): { start: number; end: number } | "unsatisfiable" | null {
+  if (!header) return null;
+  const m = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!m || (!m[1] && !m[2])) return null;
+  if (m[1].length > 15 || m[2].length > 15) return "unsatisfiable";
+  if (!m[1]) {
+    const suffix = Number(m[2]);
+    if (suffix === 0 || size === 0) return "unsatisfiable";
+    return { start: Math.max(0, size - suffix), end: size - 1 };
+  }
+  const start = Number(m[1]);
+  if (start >= size) return "unsatisfiable";
+  const end = m[2] ? Number(m[2]) : size - 1;
+  if (end < start) return null;
+  return { start, end: Math.min(end, size - 1) };
+}
+
+// GET /nests/:nestId/assets/:file — streamed, with single byte ranges so a
+// video player can seek (PO-1969). Runs after the nest gate like every nest
+// route, so a range never reaches a file the caller can't read.
 assetRoutes.get("/:file", async (c) => {
   const nestId = c.req.param("nestId")!;
   const name = c.req.param("file")!;
   if (!SAFE_NAME.test(name)) {
     throw new ValidationError("invalid asset name");
   }
-  let bytes: Buffer;
+  const file = join(resolveNestPath(nestId), "assets", name);
+  let size: number;
   try {
-    bytes = await readFile(join(resolveNestPath(nestId), "assets", name));
+    const st = await stat(file);
+    if (!st.isFile()) throw new Error("not a file");
+    size = st.size;
   } catch {
     throw new NotFoundError("Asset not found");
   }
   const ext = name.split(".").pop()!;
-  return c.body(new Uint8Array(bytes), 200, {
+  // uuid names never change content, so the name is the validator.
+  const etag = `"${name}"`;
+  // Cache hard — but only a public nest's media in shared caches. Anything else
+  // was fetched with someone's credential, and a CDN or proxy must never hand
+  // it to the next person with the URL (RFC 9111 §3.5).
+  const nest = (await getDb().get("SELECT visibility FROM nests WHERE id = ?", [nestId])) as
+    | { visibility?: string }
+    | undefined;
+  const isPublic = nest?.visibility === "public";
+  const headers: Record<string, string> = {
     "Content-Type": ASSET_CONTENT_TYPES[ext],
-    // uuid names never change content — cache hard.
-    "Cache-Control": "public, max-age=31536000, immutable",
+    "Cache-Control": `${isPublic ? "public" : "private"}, max-age=31536000, immutable`,
+    ...(isPublic ? {} : { Vary: "Authorization, Cookie" }),
+    "Accept-Ranges": "bytes",
+    ETag: etag,
     // Never let the browser second-guess the declared type on direct
     // navigation (same posture as annotation attachments).
     "X-Content-Type-Options": "nosniff",
-  });
+  };
+  const ifRange = c.req.header("If-Range");
+  const range = ifRange && ifRange !== etag ? null : parseByteRange(c.req.header("Range"), size);
+  if (range === "unsatisfiable") {
+    return c.body(null, 416, { ...headers, "Content-Range": `bytes */${size}` });
+  }
+  const { start, end } = range ?? { start: 0, end: size - 1 };
+  const length = size === 0 ? 0 : end - start + 1;
+  const status = range ? 206 : 200;
+  const out = {
+    ...headers,
+    "Content-Length": String(length),
+    ...(range ? { "Content-Range": `bytes ${start}-${end}/${size}` } : {}),
+  };
+  // HEAD answers from stat alone: no file is opened.
+  if (c.req.method === "HEAD" || length === 0) return c.body(null, status, out);
+  const stream = Readable.toWeb(createReadStream(file, { start, end })) as ReadableStream<Uint8Array>;
+  return c.body(stream, status, out);
 });

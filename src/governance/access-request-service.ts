@@ -51,7 +51,6 @@ import {
 import { dispatchEvent } from "../notify/dispatch.js";
 import { personaHomeNests } from "../metacognition/store.js";
 import { notifyNestEvent } from "../notify/notify.js";
-import { sendEmailToRecipient } from "../notify/email.js";
 import { isConversationId } from "../chat/containers.js";
 
 export type AccessTargetType = "node" | "folder" | "nest";
@@ -155,6 +154,20 @@ export function normalizeAccessTarget(
   return { type: "folder", id: folder };
 }
 
+/**
+ * A nest nobody asks their way into: a sealed personal (DM) nest, any Surfaces
+ * personal nest, or a channel's own nest (sealedNest covers those, PO-1555).
+ * Its people come from its owner or its channel only. Shared by every caller
+ * that asks without seeing the nest (`knowsNest`: a Slack link, Memory's ask).
+ * Both lookups fail closed.
+ */
+export async function nestTakesNoAsks(nestId: string): Promise<boolean> {
+  const { sealedNest } = await import("../surfaces/sealed.js");
+  if (await sealedNest(nestId)) return true;
+  const { surfacesPersonalOwner } = await import("../surfaces/draft-visibility.js");
+  return !!(await surfacesPersonalOwner(nestId));
+}
+
 /** Human label for a target, for the queue, inbox rows and emails. */
 export async function accessTargetTitle(
   nestId: string,
@@ -210,7 +223,9 @@ async function alreadyHolds(
   level: AccessLevel,
 ): Promise<boolean> {
   if (config.AUTH_MODE === "open") return true;
-  const { permission } = await resolveNestAccess(nestId, userId);
+  // As a member: a server admin's override is not membership, so a superadmin
+  // outside the nest may ask to be added (Memory's "Ask for access", EX-1.26).
+  const { permission } = await resolveNestAccess(nestId, userId, { asMember: true });
   if (permissionLevel(permission) >= permissionLevel(level)) return true;
   if (target.type === "nest") return false;
   const nodeKey = target.type === "node" ? target.id : `nodes/${target.id}`;
@@ -370,11 +385,12 @@ export async function createAccessRequest(params: {
   /**
    * Server-side callers only, never from a request body: the person has a
    * reason to ask for this NEST that does not come from seeing it — a Slack
-   * account link from a card in a conversation bound to it (PO-1624). Skips
+   * account link from a card in a conversation bound to it (PO-1624), or a
+   * superadmin's ask from Memory for a nest the Control room listed. Skips
    * the "can see the target" 404 for a nest target only; every other rule
    * (dedupe, the pending cap, the denial cooldown) still applies.
    */
-  viaSurfaceLink?: boolean;
+  knowsNest?: boolean;
 }): Promise<{ request: AccessRequest; created: boolean }> {
   const { nestId, requesterId, requesterEmail } = params;
   const target = normalizeAccessTarget(nestId, params.targetType, params.targetId);
@@ -395,11 +411,13 @@ export async function createAccessRequest(params: {
   if (kind === "persona" && target.type === "nest") {
     throw new ValidationError("An agent asks for a document or a folder, not the whole nest.");
   }
+  // knowsNest never reaches a sealed personal (DM) nest or a channel's own
+  // nest: nobody asks their way into those, so they answer like a missing nest.
+  const knowsNest = params.knowsNest === true && target.type === "nest" && !(await nestTakesNoAsks(nestId));
   const visible =
     kind === "persona"
       ? await personaSeesTarget(nestId, target)
-      : (params.viaSurfaceLink === true && target.type === "nest") ||
-        (await canSeeTarget(nestId, requesterId, requesterEmail, target));
+      : knowsNest || (await canSeeTarget(nestId, requesterId, requesterEmail, target));
   if (!visible) {
     throw new NotFoundError(
       target.type === "nest" ? "Nest not found" : `${target.type === "node" ? "Node" : "Folder"} not found`,
@@ -903,6 +921,7 @@ async function notifyAccessRequested(request: AccessRequest, baseUrl?: string): 
       "access_requested",
       request.id,
       `${request.requested_by} asked for ${levelWord(request.level)} access to ${label}${noteText}`,
+      request.requested_by,
     );
     // Channels get an excerpt: the full note is in the inbox and the email,
     // and a short line keeps one person's text from taking over a channel.
@@ -918,17 +937,6 @@ async function notifyAccessRequested(request: AccessRequest, baseUrl?: string): 
       message: line,
     });
     void notifyNestEvent(request.nest_id, `:key: ${line}`, undefined, { skipEmail: true });
-    if (admins.length > 0) {
-      void sendEmailToRecipient(admins, {
-        status: "access_requested",
-        docTitle: ctx.docTitle,
-        path: ctx.path,
-        link: ctx.link,
-        actor: request.requested_by,
-        permission: request.level,
-        note: request.note,
-      }, { nestId: request.nest_id });
-    }
   } catch (err) {
     console.error("[notify] access request fan-out failed", request.nest_id, request.id, err);
   }
@@ -959,6 +967,7 @@ async function notifyInviteRequested(request: AccessRequest, baseUrl?: string): 
       "access_requested",
       request.id,
       `${asker} asked ${inviteWhat(request, ctx.docTitle, "")}${noteText}`,
+      asker,
     );
     const line = `${asker} asked ${inviteWhat(request, ctx.docTitle, "*")}${excerpt(request.note)}`;
     void dispatchEvent({
@@ -969,17 +978,6 @@ async function notifyInviteRequested(request: AccessRequest, baseUrl?: string): 
       message: line,
     });
     void notifyNestEvent(request.nest_id, `:key: ${line}`, undefined, { skipEmail: true });
-    if (admins.length > 0) {
-      void sendEmailToRecipient(admins, {
-        status: "access_requested",
-        docTitle: ctx.docTitle,
-        path: ctx.path,
-        link: ctx.link,
-        actor: asker,
-        permission: request.level,
-        note: `Invite ${request.requested_by}${request.note ? `: ${request.note}` : ""}`,
-      }, { nestId: request.nest_id });
-    }
   } catch (err) {
     console.error("[notify] invite request fan-out failed", request.nest_id, request.id, err);
   }
@@ -1003,6 +1001,7 @@ async function notifyInviteDecided(request: AccessRequest, baseUrl?: string): Pr
         approved
           ? `${by} approved your ask ${inviteWhat(request, ctx.docTitle, "")}`
           : `${by} did not approve your ask ${inviteWhat(request, ctx.docTitle, "")}${noteText}`,
+        request.resolved_by,
       );
     }
     void dispatchEvent({
@@ -1036,16 +1035,8 @@ async function notifyAccessDecided(request: AccessRequest, baseUrl?: string): Pr
         approved
           ? `${by} approved your request to ${levelWord(request.level)} ${label} — you can make your change now`
           : `${by} denied your request to ${levelWord(request.level)} ${label}${noteText}`,
+        request.resolved_by,
       );
-      void sendEmailToRecipient(request.requested_by, {
-        status: approved ? "access_approved" : "access_denied",
-        docTitle: ctx.docTitle,
-        path: ctx.path,
-        link: ctx.link,
-        actor: by,
-        permission: request.level,
-        note: request.resolution_note,
-      }, { nestId: request.nest_id });
     }
     void dispatchEvent({
       kind: approved ? "access_approved" : "access_denied",

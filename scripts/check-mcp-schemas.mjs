@@ -148,6 +148,10 @@ const MCP_DIR = join(REPO_ROOT, 'src', 'mcp');
 //   twin of GET /nests/:id/hire/me: who a hired agent's key is (handle, name, nest, owner). It reads this edition's
 //   C10 hire marker, agent webhooks and the agent principal identity, which the engine does not model, so no engine
 //   op exists. Same maintainer decision 2026-10-24 (Community-only MCP tools ship inline).
+//   137 (unchanged) Email a nest rollup 1: context_nest_email (src/mcp/nest-email-tool.ts) is generated from zod
+//   (no literal); context_ask_nest's literal moved out of NEST_AGENT_TOOL_DEFINITIONS into ASK_NEST_TOOL_DEFINITION
+//   (offered whenever HOOTIE_ENABLED, also on /mcp and /mcp/nests/<id>); context_init and context_nest_email join
+//   SERVER_NEST_TOOLS through withNestArg; context_share_nest / context_nest_teams gain welcome_email and note in place.
 //   137->139 context_distill_jobs, context_distill_schedules (PO-1955, src/mcp/distill-tools.ts) —
 //          distill jobs and their schedules are Community-only tables; the
 //          engine's /api has no distill op. context_distill moved here from

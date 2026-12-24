@@ -5,7 +5,7 @@
  */
 import { personaNames } from "../metacognition/managed.js";
 import { adminFolderRefusal, adminFolderPathRefusal } from "../surfaces/admin-folders.js";
-import { surfaceEditsHiddenFor, isHidden as isSurfaceHidden, HIDE_ALL as SURFACE_HIDE_ALL } from "../surfaces/draft-visibility.js";
+import { seesSurfaceDrafts, surfaceEditsHiddenFor, isHidden as isSurfaceHidden, HIDE_ALL as SURFACE_HIDE_ALL } from "../surfaces/draft-visibility.js";
 import { approvedReadableBody } from "./readable-body.js";
 import { assertFolderCreatable, assertFolderMovable, assertMovable, folderDeleteOrder, ruleRefusal, scaffold } from "../structure/writes.js";
 import {
@@ -133,6 +133,7 @@ import {
   indexedFolderCounts,
   nodesWithSuggestions,
   ARCHIVED_LIKE,
+  DERIVED_ANNOTATIONS_SUFFIX,
 } from "./node-index.js";
 import { config } from "../config.js";
 import { listNestPeople } from "../nests/people-service.js";
@@ -1053,7 +1054,7 @@ function engineScopesFolders(): boolean {
  * document list, so a surface that starts counting these nodes fails there
  * rather than in someone's dashboard.
  */
-export const DERIVED_ANNOTATIONS_SUFFIX = "--annotations";
+export { DERIVED_ANNOTATIONS_SUFFIX };
 
 export function isDerivedAnnotationsNode(id: string): boolean {
   return id.endsWith(DERIVED_ANNOTATIONS_SUFFIX);
@@ -1703,6 +1704,26 @@ async function readableFolderCounts(
  * walk would otherwise name folders that hold nothing they may open, and the
  * mirror's counts would include documents they cannot see.
  */
+/** Where Memory keeps its rule documents (src/memory/service.ts createRule). */
+const MEMORY_RULE_FOLDER = "agents/memory";
+
+/**
+ * The folders a caller below write must not see (EX-1.16): Memory's rule
+ * documents are hidden from them (access-guard isMemoryRuleDoc), so is the
+ * folder that holds them, and an "agents" folder that then holds nothing of
+ * theirs. One rule for /folders and /census, so the sidebar, the Documents
+ * tree and the folder list never drift. `own(p)`: documents the caller reads directly in p.
+ */
+async function hiddenRuleFolders(nestId: string, userId: string, paths: string[], own: (path: string) => number): Promise<string[]> {
+  const inRule = (p: string) => p === MEMORY_RULE_FOLDER || p.startsWith(`${MEMORY_RULE_FOLDER}/`);
+  if (!paths.some(inRule) || (await seesSurfaceDrafts(nestId, userId))) return [];
+  const drop = paths.filter(inRule);
+  const parent = MEMORY_RULE_FOLDER.slice(0, MEMORY_RULE_FOLDER.lastIndexOf("/"));
+  const kept = paths.filter((p) => !inRule(p));
+  if (kept.includes(parent) && !own(parent) && !kept.some((p) => p.startsWith(`${parent}/`))) drop.push(parent);
+  return drop;
+}
+
 export async function listNestFolders(
   nestId: string,
   opts: {
@@ -1738,6 +1759,7 @@ export async function listNestFolders(
       if (!counts.has(parent)) counts.set(parent, 0);
     }
   }
+  if (opts.caller) for (const p of await hiddenRuleFolders(nestId, opts.caller.userId, [...counts.keys()], (p) => counts.get(p) ?? 0)) counts.delete(p);
   const direct = [...counts].map(([path, count]) => ({ path, count }));
 
   const scope = opts.folder ?? "";
@@ -1844,6 +1866,8 @@ export async function nestCensus(
   if (await wholeNestRead(nestId, userId, userEmail)) {
     for (const path of await emptyFolderPaths(nestId)) paths.add(path);
   }
+  // Same hidden folders as listNestFolders (EX-1.16).
+  for (const p of await hiddenRuleFolders(nestId, userId, [...paths], (p) => direct.get(p) ?? 0)) paths.delete(p);
   // Same roll-up the folders endpoint uses — the two describe the same tree
   // and must not drift.
   const folders = withSubtreeTotals(
@@ -3924,6 +3948,18 @@ async function purgeNodeKeyedRows(
   nestId: string,
   nodeId: string,
 ): Promise<void> {
+  // Inbox rows about this document that wait for an email (Email a nest,
+  // prd-s4 §3.6) have nothing left to open: they leave the email. A review or
+  // deletion row names its request, so it is found through the request,
+  // before the request rows go below. The inbox itself is untouched.
+  await tx.run(
+    `UPDATE notifications SET email_state = 'dropped_access'
+      WHERE nest_id = ? AND email_state IN ('pending', 'held')
+        AND (subject_id = ?
+             OR subject_id IN (SELECT id FROM review_requests WHERE nest_id = ? AND node_id = ?)
+             OR subject_id IN (SELECT id FROM deletion_requests WHERE nest_id = ? AND node_id = ?))`,
+    [nestId, nodeId, nestId, nodeId, nestId, nodeId],
+  );
   for (const [table, column] of NODE_KEYED_TABLES) {
     await tx.run(`DELETE FROM ${table} WHERE nest_id = ? AND ${column} = ?`, [
       nestId,
@@ -4020,8 +4056,10 @@ export function moveNode(
   nodeId: string,
   folder: string,
   userEmail: string,
+  /** A folder move carries archived documents along; a single move refuses them. */
+  opts: { archived?: boolean } = {},
 ): Promise<MoveNodeResult> {
-  return withWriteStats(nestId, "move", () => moveNodeInner(nestId, nodeId, folder, userEmail));
+  return withWriteStats(nestId, "move", () => moveNodeInner(nestId, nodeId, folder, userEmail, opts));
 }
 
 async function moveNodeInner(
@@ -4029,6 +4067,7 @@ async function moveNodeInner(
   nodeId: string,
   folder: string,
   userEmail: string,
+  opts: { archived?: boolean },
 ): Promise<MoveNodeResult> {
   const { storage } = await engineCache.get(nestId);
 
@@ -4042,7 +4081,7 @@ async function moveNodeInner(
     const channelRefusal = channelRetireRefusal(doc, "moving it");
     if (channelRefusal) throw channelRefusal;
 
-    if (isArchived(doc)) {
+    if (isArchived(doc) && !opts.archived) {
       throw new ValidationError("This document is archived. Restore it first.");
     }
 
@@ -4559,7 +4598,9 @@ export async function deleteFolder(
   if (adminOnly) throw new ForbiddenError(adminOnly);
 
   const { storage } = await engineCache.get(nestId);
-  const docs = await storage.discoverDocuments();
+  // Rejected documents too: the directory goes at the end, so one left out
+  // here would be erased with no tombstone (PO-2024).
+  const docs = await storage.discoverDocuments({ includeRetired: true });
   // Refused up front, so a folder holding a channel is not half deleted.
   for (const d of docs) {
     const refusal = isIdUnderFolder(d.id, rel) ? channelRetireRefusal(d, "deleting its folder") : null;
@@ -4631,7 +4672,8 @@ export async function moveFolder(
   if (adminOnly) throw new ForbiddenError(adminOnly);
 
   const { storage } = await engineCache.get(nestId);
-  const discovered = await storage.discoverDocuments();
+  // Rejected documents too, or the old directory's removal erases them (PO-2024).
+  const discovered = await storage.discoverDocuments({ includeRetired: true });
   for (const d of discovered) {
     const refusal = isIdUnderFolder(d.id, from) ? channelRetireRefusal(d, "moving its folder") : null;
     if (refusal) throw refusal;
@@ -4676,7 +4718,7 @@ export async function moveFolder(
   const moved: Array<{ id: string; previousId: string }> = [];
   for (const id of targets) {
     try {
-      const r = await moveNode(nestId, id, destOf(id), userEmail);
+      const r = await moveNode(nestId, id, destOf(id), userEmail, { archived: true });
       moved.push({ id: r.node.id, previousId: r.previousId });
     } catch (err) {
       const detail = moved.length > 0 ? ` (${moved.length} of ${targets.length} already moved)` : "";

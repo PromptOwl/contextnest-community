@@ -345,6 +345,12 @@ export async function buildMyWork(params: {
   items.push(
     ...(await readableAccessRequests(userId, me, decidable.filter((r) => r.requester_id !== userId))).map(toAccessItem),
   );
+  // Memory: Forget digests routed to me, and its notices (a rule paused
+  // itself, a rule passed to me, a distill paused, a restore asked).
+  if (wantQueue) {
+    const { memoryWorkItems } = await import("../memory/service.js");
+    items.push(...((await memoryWorkItems(userId, nestName)) as unknown as WorkItem[]));
+  }
   items.sort(byNewest);
   waiting.push(
     ...deletions.filter((r) => r.requestedBy === me).map(toDeletionItem),
@@ -451,6 +457,8 @@ export async function buildMyWork(params: {
   const unreadNotices = (want("notifications") ? await listNotifications(me, { everyUnread: true }) : []).filter(
     (n: { nest_id: string | null; kind: string; message?: string | null; node_id?: string | null; subject_id?: string | null }) =>
       (!onlyNestId || n.nest_id === onlyNestId) &&
+      // A Memory notice is one My Work item: its Memory row above (EX-1.28). The inbox row only carries it into the email digests.
+      n.kind !== "memory_notice" &&
       !(isCommentMentionNotice(n) && mentionNodes.has(`${n.nest_id}\u0000${n.node_id ?? n.subject_id ?? ""}`)),
   );
   const notifications = unreadNotices.slice(0, NOTIFICATIONS_PAGE);

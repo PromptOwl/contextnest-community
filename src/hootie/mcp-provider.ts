@@ -46,6 +46,7 @@ import {
 import { READ_KEY_TOOL_VIEWS } from "../mcp/channel-tools.js";
 import { CHAT_READ_KEY_TOOL_VIEWS } from "../mcp/chat-tools.js";
 import { HIRE_READ_KEY_TOOL_VIEWS } from "../mcp/hire-tools.js";
+import { NEST_EMAIL_READ_KEY_VIEWS } from "../mcp/nest-email-tool.js";
 import { STREAM_TOOL, streamToolEnabled } from "../mcp/stream-tool.js";
 import { isAgentOrgTool } from "../mcp/agent-tools.js";
 import { isMyWorkTool, runMyWorkTool } from "../mcp/my-work-tools.js";
@@ -82,7 +83,7 @@ export interface RegistryEntry {
   asks?: true;
 }
 
-const VIEWS = { ...READ_KEY_TOOL_VIEWS, ...CHAT_READ_KEY_TOOL_VIEWS, ...HIRE_READ_KEY_TOOL_VIEWS };
+const VIEWS = { ...READ_KEY_TOOL_VIEWS, ...CHAT_READ_KEY_TOOL_VIEWS, ...HIRE_READ_KEY_TOOL_VIEWS, ...NEST_EMAIL_READ_KEY_VIEWS };
 
 /** Reads by the same two allowlists the MCP endpoints keep (fail-safe: a new
  *  tool nobody classified is a write). A tool whose row declares its read
@@ -113,12 +114,15 @@ export function mcpRegistry(): RegistryEntry[] {
       name: t.name,
       description: view?.description ?? t.description,
       input_schema: schema,
-      effect: isRead(t.name) ? "read" : "write",
+      // A tool with read actions writes; only those actions run at once (runsNow).
+      effect: isRead(t.name) && !TOOL_CLASSIFICATION[t.name]?.readActions ? "read" : "write",
       nest: nestMode(schema),
       ...(view ? { write_schema: t.inputSchema as Record<string, unknown> } : {}),
     });
   };
-  for (const t of SERVER_TOOL_DEFINITIONS) add(t);
+  // My Work is also a server tool on /mcp; here it comes from the nest list
+  // below, wrapped with an optional nest, so a nest's own turn keeps it.
+  for (const t of SERVER_TOOL_DEFINITIONS) if (!isMyWorkTool(t.name)) add(t);
   for (const t of nestToolDefinitions()) {
     if (out.has(t.name)) continue;
     // My Work spans every nest the person reads when no nest is named, as
@@ -171,6 +175,8 @@ export interface RegistryContext {
   names?: Map<string, string>;
   /** Where this turn's writes go to wait for the person. Absent: no writes. */
   proposals?: Proposals;
+  /** Only these writing tools are offered (a nest's panel); absent: every one. */
+  writesOnly?: ReadonlySet<string>;
   /** The people this person can @mention (people.ts): a card names them. */
   people?: () => Promise<Colleague[]>;
   /** What the person asked this turn (and just before), for the checks
@@ -543,7 +549,7 @@ async function proposeEntry(
     const body = typeof read === "string" && read.startsWith("---\n") ? parseDocument(`${args.id}.md`, read, args.id).body : read;
     if (typeof body === "string") diff = { before: body, after: args.mode === "append" ? `${body}\n\n${args.content}` : args.content };
   }
-  const effect = effectOf(entry.name, args);
+  let effect = effectOf(entry.name, args);
   const shown = presentAction({
     tool: entry.name,
     args,
@@ -554,6 +560,16 @@ async function proposeEntry(
     own: await ownRows(own, nest, ctx),
     removes: effect === "remove",
   });
+  // Memory's lines (a Forget rule, a review_by change, a capture's date): memory-card.ts.
+  const memory = nest ? await (await import("./memory-card.js")).memoryProposal(entry.name, args, nest, ctx, shown, titleOf) : null;
+  if (memory && "refused" in memory) return { content: memory.refused, isError: true };
+  if (memory) {
+    shown.title = memory.title;
+    shown.fields = memory.fields;
+    if (memory.effect) effect = memory.effect;
+    if (memory.args) args = memory.args;
+  }
+  const samples = memory && "samples" in memory ? memory.samples : undefined;
   // What a call that can overwrite or remove is aimed at, as it stands now:
   // Confirm refuses if it has changed by then (headsOf).
   const heads = nest && TOOL_CLASSIFICATION[entry.name]?.destructiveHint !== false ? await headsOf(nest.id, namedNodes(args)) : {};
@@ -564,10 +580,12 @@ async function proposeEntry(
     title: shown.title,
     fields: shown.fields,
     effect,
+    ...(memory ? { run: memory.run, ref: { ...memory.ref, ...(Object.keys(heads).length ? { heads } : {}) } } : {}),
     ...(shown.caution ? { caution: shown.caution } : {}),
     ...(diff ? { diff } : {}),
+    ...(samples ? { samples } : {}),
     ...(undo ? { undo } : {}),
-    ref: { ...(Object.keys(heads).length ? { heads } : {}), ...(undo ? { undo } : {}) },
+    ...(!memory ? { ref: { ...(Object.keys(heads).length ? { heads } : {}), ...(undo ? { undo } : {}) } } : {}),
   });
 }
 
@@ -775,7 +793,8 @@ function callToolTool(entries: RegistryEntry[], ctx: RegistryContext): HootieToo
 /** Whether a turn admits a registry op as a tool: offered here, and either it
  *  runs without a card or the turn can propose. One rule for tool documents
  *  (tool-docs.ts) and call_tool. */
-export const admitted = (entry: RegistryEntry, ctx: Pick<RegistryContext, "principal" | "proposals" | "shared">): boolean => offered(entry, ctx) && (!!ctx.proposals || runsNow(entry));
+export const admitted = (entry: RegistryEntry, ctx: Pick<RegistryContext, "principal" | "proposals" | "writesOnly" | "shared">): boolean =>
+  offered(entry, ctx) && (runsNow(entry) || (!!ctx.proposals && (!ctx.writesOnly || ctx.writesOnly.has(entry.name))));
 
 /** The provider: Home's MCP tools for one turn. With `ctx.proposals`, the
  *  writes too, each a proposal the person confirms. */

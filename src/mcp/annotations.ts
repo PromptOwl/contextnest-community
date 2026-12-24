@@ -223,6 +223,8 @@ export const TOOL_CLASSIFICATION: Record<string, ToolClassification> = {
   context_nest_stream: read("Read the nest's Stream", "Lists drafts in review, edits made outside the app, recent decisions and changes the caller can read (PO-1629)."),
   context_external_edit_decide: overwrite("Decide an outside edit", "Accepting commits an edit made outside the app as the document's new version; rejecting discards it."),
   context_nest_setup: read("Read nest setup", "Reads the nest's Setup: template, sources, agents, who can read it, where it opens."),
+  context_nest_email: overwrite("Nest email settings", "Reads, or replaces, how often you get emails about this nest and whether it can be asked by email."),
+  context_email_settings: overwrite("Email settings", "Reads, or replaces for yourself, how often you get email, your time zone and per-nest overrides."),
   context_opens_on: overwrite("Set the opening view", "Reads, or (owner/admin) replaces, which view the nest opens on: Chat, Documents or Stream."),
   context_set_visibility: access(overwriteOutside("Set nest visibility", "Replaces who can read the nest, up to anyone on the internet.")),
   // Public links (PO-1365): /p/<slug> pages on the open web.
@@ -241,6 +243,12 @@ export const TOOL_CLASSIFICATION: Record<string, ToolClassification> = {
   context_metacognition_run: overwriteOutside("Run agent now", "Starts one run that may fetch the agent's feeds, call its MCP servers and the model; its drafts replace working copies, and it withdraws its own rejected drafts, deleting any never published."),
   context_metacognition_schedule: overwrite("Schedule agent", "Reads or replaces an agent's schedule; each scheduled run calls the model and spends the nest's budget."),
   context_metacognition_remove: overwrite("Remove metacognition agent", "Removes an agent's settings; the document and past runs stay."),
+
+  // ─── Memory (Forget and Learn rules) ────────────────────────────────────
+  context_memory_rules: reads(overwrite("Memory rules", "Dispatches list, get, preview, create, update, remove, pause, resume, run, set_budget, set_autopilot, list_retired, restore, ask_restore and decide_digest; deciding a digest archives the notes it approves (restore brings them back); nothing deletes a note."), "list", "get", "list_retired"),
+  context_propose_retire: add("Propose retiring a note", "Files one retire line into the rule run's digest; nothing is archived until the reviewer approves it."),
+  context_propose_merge: add("Propose merging notes", "Files one merge line into the rule run's digest; the duplicate is archived only when the reviewer approves it."),
+  context_propose_new: add("Propose a new note", "Creates a draft note (with its review_by date) and submits it for review; nothing is published until a reviewer approves it."),
 
   // ─── Workflow plane ─────────────────────────────────────────────────────
   workflow_run: add("Start workflow run", "Records a new run and returns the bundle; the caller does the executing."),

@@ -1,3 +1,4 @@
+import type { Context } from "hono";
 import { createMiddleware } from "hono/factory";
 import { getDb } from "../db/client.js";
 import { nowExpr } from "../db/sql.js";
@@ -58,6 +59,27 @@ export type AuthEnv = {
 
 /** The server-level and per-nest MCP endpoints. */
 const MCP_PATH = /^\/(nests\/[^/]+\/)?mcp(\/|$)/;
+
+/** An app signed in with OAuth (PO-1969): the grant's scopes ride on the
+ *  request. Nothing else sets oauthScope. */
+export const isOAuthApp = (c: Context<any>): boolean => c.get("oauthScope") !== undefined;
+
+/**
+ * Is this request an agent's — an API key, or an app signed in with OAuth —
+ * rather than a person in a browser session? The one answer for every gate
+ * that holds or limits agent writes (push confirmation, uploads to a held
+ * nest, the HTML-artifact guard). An OAuth app sets no apiKeyId (that value is
+ * looked up in api_keys), so "no key id" alone never means "a person"
+ * (PO-1969 RV-1).
+ */
+export const isAgentCaller = (c: Context<any>): boolean => !!c.get("apiKeyId") || isOAuthApp(c);
+
+/** The credential the push-confirmation gates key on: the exact key, if any,
+ *  and whether an agent made the call. */
+export const writeCredential = (c: Context<any>): { keyId: string | null; agentSurface: boolean } => ({
+  keyId: (c.get("apiKeyId") as string | null | undefined) ?? null,
+  agentSurface: isAgentCaller(c),
+});
 
 /**
  * Two transports accepted:

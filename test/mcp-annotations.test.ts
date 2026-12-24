@@ -107,6 +107,8 @@ const DESTRUCTIVE = [
   // PO-1955: update and delete change a schedule that exists; a run fetches its source.
   "context_distill_schedules",
   "context_appearance_update",
+  // Memory: deciding a digest archives the approved notes (restore brings them back).
+  "context_memory_rules",
   // PO-1656: saves a new version of the caller's (or the organization's) instructions.
   "context_hootie_instructions",
   // Templates admin (PO-1620): the server-wide library list.
@@ -133,6 +135,10 @@ const DESTRUCTIVE = [
   "context_set_visibility",
   // Where the nest opens (PO-1627): set replaces the nest's choice.
   "context_opens_on",
+  // Email a nest: set replaces your own email switch for the nest.
+  "context_nest_email",
+  // Email a nest rollup 2: set replaces your own email mode, time zone, per-nest overrides.
+  "context_email_settings",
   // Accepting an outside edit replaces the document's content (PO-1629).
   "context_external_edit_decide",
   "context_nest_teams",
@@ -292,6 +298,7 @@ async function allDefinedNames(): Promise<string[]> {
   const { OPENS_ON_TOOL_DEFINITION } = await import("../src/mcp/opens-on-tool.js");
   const { NEST_STREAM_TOOL_DEFINITIONS } = await import("../src/mcp/nest-stream-tool.js");
   const { NEST_SETUP_TOOL_DEFINITION } = await import("../src/mcp/nest-setup-tool.js");
+  const { MEMORY_RULE_TOOL_DEFINITIONS } = await import("../src/mcp/memory-rules-tool.js");
   const all = [
     ...NEST_AGENT_TOOL_DEFINITIONS,
     ...CHANNEL_TOOL_DEFINITIONS,
@@ -303,6 +310,7 @@ async function allDefinedNames(): Promise<string[]> {
     OPENS_ON_TOOL_DEFINITION,
     ...NEST_STREAM_TOOL_DEFINITIONS,
     NEST_SETUP_TOOL_DEFINITION,
+    ...MEMORY_RULE_TOOL_DEFINITIONS,
     ...MEMORY_TOOL_DEFINITIONS,
     ...TOOL_DEFINITIONS,
     ...SERVER_TOOL_DEFINITIONS,
@@ -320,6 +328,8 @@ beforeAll(async () => {
   process.env.FEATURE_SURFACES = "true";
   process.env.EXPERIMENTAL_AGENT_STREAM = "true";
   process.env.EXPERIMENTAL_DOC_STREAM = "true";
+  // context_ask_nest is offered whenever Hootie is on (Email a nest §5.8).
+  process.env.HOOTIE_ENABLED = "true";
   env = setupTestEnv();
   app = await createTestApp("key");
   const owner = await registerUser(app, "owner@annotations.test", "Owner");
@@ -349,6 +359,7 @@ afterAll(async () => {
   delete process.env.FEATURE_SURFACES;
   delete process.env.EXPERIMENTAL_AGENT_STREAM;
   delete process.env.EXPERIMENTAL_DOC_STREAM;
+  delete process.env.HOOTIE_ENABLED;
   await env.cleanup();
 });
 
@@ -417,7 +428,7 @@ describe("the classification", () => {
     const { mcpRegistry } = await import("../src/hootie/mcp-provider.js");
     const schemas = new Map(mcpRegistry().map((e) => [e.name, (e.write_schema ?? e.input_schema) as { properties?: Record<string, { enum?: unknown[] }> }]));
     const withReads = Object.entries(TOOL_CLASSIFICATION).filter(([, c]) => c.readActions);
-    expect(withReads.map(([n]) => n).sort()).toEqual(["context_distill_schedules", "context_nest_teams", "context_systems"]);
+    expect(withReads.map(([n]) => n).sort()).toEqual(["context_distill_schedules", "context_memory_rules", "context_nest_teams", "context_systems"]);
     for (const [name, c] of withReads) {
       expect(c.readOnlyHint, name).toBe(false);
       const declared = schemas.get(name)?.properties?.action?.enum ?? [];

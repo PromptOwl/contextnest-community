@@ -218,7 +218,9 @@ export const NOT_ARCHIVED_SQL = `NOT EXISTS (SELECT 1 FROM node_index arc
   WHERE arc.nest_id = v.nest_id AND arc.node_id = v.node_id AND arc.frontmatter_json LIKE '${ARCHIVED_LIKE}')`;
 
 /** Not a chat container: a conversation, or a #channel-tagged direct child of
- *  nodes/channels/ (a plain document filed under channels/ stays). */
+ *  nodes/channels/ (a plain document filed under channels/ stays).
+ *  documentCountsByNest (nests/service.ts) repeats this rule and NOT_ARCHIVED_SQL
+ *  as joins: change both together. */
 export const DOCUMENTS_ONLY_SQL = `(v.node_id NOT LIKE 'nodes/conversations/%'
   AND NOT (v.node_id LIKE 'nodes/channels/%' AND v.node_id NOT LIKE 'nodes/channels/%/%'
     AND EXISTS (SELECT 1 FROM node_tag_index ct
