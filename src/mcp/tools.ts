@@ -133,6 +133,7 @@ import { readIndexedNodes } from "../nodes/node-index.js";
 import { AppError, BillingConfirmError, PlanLimitError } from "../shared/errors.js";
 import { billingConfirmed, confirmBillingToolField, BILLING_CONFIRM_TOOLS } from "../auth/seats.js";
 import { listThreads } from "../annotations/service.js";
+import { listCommentThreads } from "../governance/comment-service.js";
 import { withNodeWriteLock, nodeWriteKey } from "../shared/node-write-lock.js";
 import {
   parseTaskFieldsFilter,
@@ -3801,7 +3802,8 @@ async function runTool(
           data: { node_id: node.id, title: node.frontmatter.title, thread: t },
         };
       }
-      const threads = await listThreads(nestId, node.id);
+      // Both stores: annotation threads and the flat REST comments.
+      const threads = await listCommentThreads(nestId, node.id);
       if (!threads.length)
         return `No comments on "${node.frontmatter.title}".`;
       const openCount = threads.filter((t) => t.status === "open").length;

@@ -18,6 +18,9 @@ import { nowExpr } from "../db/sql.js";
 import { listNestExternalEdits } from "./external-edit-service.js";
 import { listNodeChanges } from "../nodes/node-changes.js";
 import { describeTaskActivity, listTaskActivity } from "../nodes/task-activity.js";
+import { listThreads } from "../annotations/service.js";
+import type { AnnotationThread } from "../annotations/types.js";
+import { isChannelId } from "../channels/channel-node.js";
 import type { Comment, CommentStatus, ActivityEntry } from "./types.js";
 
 // ─── Create ─────────────────────────────────────────────────────────────
@@ -76,27 +79,97 @@ export async function createComment(params: {
 }
 
 // ─── List ───────────────────────────────────────────────────────────────
+//
+// A node's comments live in two stores: these flat rows (REST POST
+// …/comments) and the annotation threads (the UI panel, MCP context_comment).
+// Both reads below return both kinds, so a comment posted on one surface is
+// read on the other. Channels and conversations are left to their own routes
+// and rules; the flat store takes nothing for them either.
 
+async function listFlatComments(
+  nestId: string,
+  nodeId: string,
+  status?: CommentStatus,
+): Promise<Comment[]> {
+  const args: any[] = [nestId, nodeId];
+  if (status) args.push(status);
+  // Chronological so the UI can fold replies under their parent in order.
+  const rows = await getDb().all(
+    `SELECT * FROM comments
+        WHERE nest_id = ? AND node_id = ?${status ? " AND status = ?" : ""}
+        ORDER BY created_at ASC`,
+    args,
+  ) as any[];
+  return rows.map(rowToComment);
+}
+
+async function documentThreads(nestId: string, nodeId: string): Promise<AnnotationThread[]> {
+  if (isChannelId(nodeId) || nodeId.startsWith("nodes/conversations/")) return [];
+  return listThreads(nestId, nodeId);
+}
+
+const byCreatedAt = (a: { createdAt: string }, b: { createdAt: string }) =>
+  ms(a.createdAt) - ms(b.createdAt);
+
+/** Every comment on a node in the flat shape: the flat rows plus each
+ *  annotation thread's messages (its first message the parent of the rest). */
 export async function listComments(
   nestId: string,
   nodeId: string,
   opts: { status?: CommentStatus } = {},
 ): Promise<Comment[]> {
-  const db = getDb();
-  const args: any[] = [nestId, nodeId];
-  let statusClause = "";
-  if (opts.status) {
-    statusClause = " AND status = ?";
-    args.push(opts.status);
-  }
-  // Chronological so the UI can fold replies under their parent in order.
-  const rows = await db.all(
-    `SELECT * FROM comments
-        WHERE nest_id = ? AND node_id = ?${statusClause}
-        ORDER BY created_at ASC`,
-    args,
-  ) as any[];
-  return rows.map(rowToComment);
+  const fromThreads = (await documentThreads(nestId, nodeId))
+    .filter((t) => !opts.status || t.status === opts.status)
+    .flatMap((t) =>
+      t.comments.map((c, i): Comment => ({
+        id: c.id,
+        nestId,
+        nodeId,
+        ...(t.snapshotVersion != null ? { version: t.snapshotVersion } : {}),
+        ...(t.anchor?.quote ? { anchor: { text: t.anchor.quote } } : {}),
+        ...(i > 0 ? { parentId: t.comments[0].id } : {}),
+        author: c.author,
+        body: c.body,
+        status: t.status,
+        createdAt: c.createdAt,
+        ...(t.resolvedBy ? { resolvedBy: t.resolvedBy } : {}),
+        ...(t.resolvedAt ? { resolvedAt: t.resolvedAt } : {}),
+      })),
+    );
+  return [...(await listFlatComments(nestId, nodeId, opts.status)), ...fromThreads].sort(byCreatedAt);
+}
+
+/** Every comment on a node as threads: the annotation threads plus the flat
+ *  rows, one whole-document thread per top-level comment with its replies. */
+export async function listCommentThreads(nestId: string, nodeId: string): Promise<AnnotationThread[]> {
+  const flat = await listFlatComments(nestId, nodeId);
+  const byId = new Map(flat.map((c) => [c.id, c]));
+  const rootOf = (c: Comment): Comment => {
+    const seen = new Set<string>();
+    while (c.parentId && byId.has(c.parentId) && !seen.has(c.id)) {
+      seen.add(c.id);
+      c = byId.get(c.parentId)!;
+    }
+    return c;
+  };
+  const fromFlat = flat
+    .filter((c) => !c.parentId || !byId.has(c.parentId))
+    .map((top): AnnotationThread => ({
+      id: top.id,
+      nestId,
+      nodeId,
+      snapshotVersion: top.version ?? null,
+      anchor: top.anchor?.text ? { quote: top.anchor.text, before: "", after: "" } : null,
+      status: top.status,
+      createdBy: top.author,
+      createdAt: top.createdAt,
+      resolvedBy: top.resolvedBy ?? null,
+      resolvedAt: top.resolvedAt ?? null,
+      comments: flat
+        .filter((c) => rootOf(c).id === top.id)
+        .map((c) => ({ id: c.id, author: c.author, body: c.body, createdAt: c.createdAt })),
+    }));
+  return [...(await documentThreads(nestId, nodeId)), ...fromFlat].sort(byCreatedAt);
 }
 
 export async function getComment(id: string): Promise<Comment | null> {
@@ -322,20 +395,22 @@ export async function getActivity(params: {
   // ISO-form (space 0x20 < 'T' 0x54), floating all edit_proposed entries to
   // the top regardless of real time. `${at} ` → treat SQLite's space form as
   // UTC so it lines up with the ISO values.
-  const ms = (at: string) => {
-    if (!at) return 0;
-    // SQLite datetime('now') is UTC but lacks the T/Z markers — V8 would parse
-    // it as LOCAL time, skewing it against the ISO (UTC) detected_at values.
-    // Normalise the space form to explicit ISO-UTC so both parse on one clock.
-    const norm = at.includes("T") ? at : at.replace(" ", "T") + "Z";
-    const t = Date.parse(norm);
-    return Number.isNaN(t) ? 0 : t;
-  };
   entries.sort((a, b) => ms(b.at) - ms(a.at));
   return entries.slice(0, limit);
 }
 
 // ─── Helpers ────────────────────────────────────────────────────────────
+
+/** A timestamp as epoch millis. SQLite datetime('now') is UTC but lacks the
+ *  T/Z markers — V8 would parse it as LOCAL time, skewing it against ISO (UTC)
+ *  values. Normalise the space form to explicit ISO-UTC so both parse on one
+ *  clock. */
+function ms(at: string): number {
+  if (!at) return 0;
+  const norm = at.includes("T") ? at : at.replace(" ", "T") + "Z";
+  const t = Date.parse(norm);
+  return Number.isNaN(t) ? 0 : t;
+}
 
 function excerpt(body: string, max = 80): string {
   const s = (body || "").replace(/\s+/g, " ").trim();
