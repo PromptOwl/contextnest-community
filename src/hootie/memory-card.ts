@@ -22,6 +22,7 @@ import type { HootieTool } from "./agent.js";
 
 export const MEMORY_TOOL = "context_memory_rules";
 const RULE_WRITES = new Set(["create", "update"]);
+const OWNER_ACTIONS = new Set([...RULE_WRITES, "preview", "remove", "pause", "resume", "set_budget", "set_autopilot"]);
 const ROLE_WORDS: Record<string, string> = { write: "an editor", read: "a reader", none: "not a member" };
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -31,6 +32,9 @@ export const cantSetUp = (nest: Pick<ReadableNest, "name" | "permission">) =>
 
 const managesNest = (nest: Pick<ReadableNest, "permission">) => nest.permission === "owner" || nest.permission === "admin";
 const isRuleWrite = (args: Record<string, unknown>) => typeof args.action === "string" && RULE_WRITES.has(args.action.toLowerCase());
+/** Refused before a card for anyone but an owner or admin. A distill (dsch_…) stays its creator's to pause; the service decides. */
+const ownerOnly = (args: Record<string, unknown>) =>
+  typeof args.action === "string" && OWNER_ACTIONS.has(args.action.toLowerCase()) && !(/^(pause|resume)$/i.test(args.action) && String(args.rule_id ?? "").startsWith("dsch_"));
 const callerOf = (ctx: Pick<RegistryContext, "principal">) => ({ userId: ctx.principal.userId, nestScope: null, readOnly: false, session: true });
 
 /** A review_by-only edit: `fields: { review_by }` and nothing else that changes the note. */
@@ -55,8 +59,8 @@ export async function memoryProposal(
   shown: { title: string; fields: Proposal["fields"] },
   titleOf: (id: string) => string | null,
 ): Promise<Overrides> {
+  if (tool === MEMORY_TOOL && ownerOnly(args) && !managesNest(nest)) return { refused: cantSetUp(nest) };
   if (tool === MEMORY_TOOL && isRuleWrite(args)) {
-    if (!managesNest(nest)) return { refused: cantSetUp(nest) };
     try {
       const { lines, name, config } = await ruleCard(nest.id, callerOf(ctx), args);
       const update = String(args.action).toLowerCase() === "update";
@@ -130,7 +134,7 @@ function memoryTool(ctx: RegistryContext): HootieTool[] {
       status: (input) => {
         const nest = ctx.principal.nestId ? ctx.principal.nests.get(ctx.principal.nestId) : undefined;
         const args = (input ?? {}) as Record<string, unknown>;
-        return nest && isRuleWrite(args) && !managesNest(nest) ? cantSetUp(nest) : tool.status(input);
+        return nest && ownerOnly(args) && !managesNest(nest) ? cantSetUp(nest) : tool.status(input);
       },
     },
   ];
