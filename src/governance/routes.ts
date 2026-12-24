@@ -75,7 +75,7 @@ import {
   type VersionHistoryScope,
 } from "./access-guard.js";
 import { handleAnnotationReply } from "../annotations/routes.js";
-import { notifyComment } from "./mention-notify.js";
+import { asFlatComments, postFlatComment, readNodeComments } from "../annotations/node-comments.js";
 import { isArchivedForCaller } from "../nodes/service.js";
 import { readableDeletionRequests } from "./access-guard.js";
 
@@ -1057,15 +1057,15 @@ governanceNodeRoutes.get("/:nodeId{.+}/comments", async (c) => {
   const status = c.req.query("status") as "open" | "resolved" | undefined;
   // A node the caller can't read answers like one with no comments (which is
   // also what a node that doesn't exist answers).
+  // Both comment stores, through the one read MCP context_comments uses, so
+  // a comment left on either surface shows on both (PO-2076).
   const userId = c.get("userId");
-  if (!(await callerCanReadNode(nestId, nodeId, userId))) {
-    return c.json({ comments: [] });
-  }
-  if (await isArchivedForCaller(nestId, nodeId, await resolveCallerEmail(userId))) throw new NotFoundError("Node not found");
-  const list = await comments.listComments(nestId, nodeId, {
-    status: status === "open" || status === "resolved" ? status : undefined,
+  const nc = await readNodeComments(nestId, nodeId, { userId, userEmail: await resolveCallerEmail(userId) });
+  if (nc === "unreadable") return c.json({ comments: [] });
+  if (nc === "gone") throw new NotFoundError("Node not found");
+  return c.json({
+    comments: asFlatComments(nc, status === "open" || status === "resolved" ? status : undefined),
   });
-  return c.json({ comments: list });
 });
 
 // POST /nests/:nestId/nodes/:nodeId/comments
@@ -1096,40 +1096,22 @@ governanceNodeRoutes.post("/:nodeId{.+}/comments", async (c) => {
     anchor?: { start?: number; end?: number; text?: string };
     parentId?: string;
   }>();
-  let comment;
   // A comment lands only on a node its author can read: the same rule as
   // reading the node's comments (PO-1192).
   const userId = c.get("userId");
   if (!(await canReadNode(nestId, nodeId, userId, await resolveCallerEmail(userId)))) {
     return c.json({ error: "Not found" }, 404);
   }
-  try {
-    comment = await comments.createComment({
-      nestId,
-      nodeId,
-      author,
-      body: body.body ?? "",
-      version: body.version,
-      anchor: body.anchor,
-      parentId: body.parentId,
-    });
-  } catch (err) {
-    // Empty body / dangling parent are user errors, not 500s.
-    throw new ValidationError(
-      err instanceof Error ? err.message : String(err),
-    );
-  }
-  // Tagging someone in a comment reaches them: inbox row + configured
-  // channels; the document's watchers and reviewer stewards get a "new
-  // comment" row too (never the author). Outside the try above, whose catch turns anything thrown into a
-  // 400 — the fan-out swallows its own failures, and a notification problem is
-  // not a bad request. Awaited like the document-save fan-out: a local insert
-  // is cheaper than returning before it lands.
-  await notifyComment({
+  // Empty body / dangling parent are 400s; tagging someone reaches them, and
+  // the document's watchers and reviewer stewards get a "new comment" row.
+  const comment = await postFlatComment({
     nestId,
     nodeId,
-    body: comment.body,
-    actorEmail: author,
+    author,
+    body: body.body ?? "",
+    version: body.version,
+    anchor: body.anchor,
+    parentId: body.parentId,
     baseUrl: requestBaseUrl(c.req.url),
   });
   return c.json({ comment }, 201);

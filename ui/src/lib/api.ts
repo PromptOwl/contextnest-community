@@ -4341,29 +4341,6 @@ export async function listAgentHandles(nestId: string) {
 
 // ─── Comments & activity (collaboration) ─────────────────────────────────
 
-export interface CommentAnchor {
-  // Document character offsets — optional. A client that only has the quoted
-  // text (plain selection, no editor offset mapping) sends just `text`.
-  start?: number;
-  end?: number;
-  text?: string;
-}
-
-export interface Comment {
-  id: string;
-  nestId: string;
-  nodeId: string;
-  version?: number;
-  anchor?: CommentAnchor;
-  parentId?: string;
-  author: string;
-  body: string;
-  status: "open" | "resolved";
-  createdAt: string;
-  resolvedBy?: string;
-  resolvedAt?: string;
-}
-
 export type ActivityType =
   | "comment"
   | "comment_resolved"
@@ -4390,44 +4367,6 @@ export interface ActivityEntry {
   key?: { label?: string; prefix?: string; scoped: boolean };
   /** task_activity only: the server's one-line description. */
   summary?: string;
-}
-
-export async function getNodeComments(
-  nestId: string,
-  nodeId: string,
-  status?: "open" | "resolved",
-) {
-  const qs = status ? `?status=${status}` : "";
-  return request<{ comments: Comment[] }>(
-    `/nests/${nestId}/nodes/${nodeId}/comments${qs}`,
-  );
-}
-
-export async function createComment(
-  nestId: string,
-  nodeId: string,
-  input: {
-    body: string;
-    version?: number;
-    parentId?: string;
-    anchor?: CommentAnchor;
-  },
-) {
-  return request<{ comment: Comment }>(
-    `/nests/${nestId}/nodes/${nodeId}/comments`,
-    { method: "POST", body: JSON.stringify(input) },
-  );
-}
-
-export async function resolveComment(
-  nestId: string,
-  nodeId: string,
-  commentId: string,
-) {
-  return request<{ comment: Comment }>(
-    `/nests/${nestId}/nodes/${nodeId}/comments/${commentId}/resolve`,
-    { method: "POST", body: "{}" },
-  );
 }
 
 export async function getNodeActivity(

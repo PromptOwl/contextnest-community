@@ -242,7 +242,7 @@ describe("write invalidation scope @unit", () => {
   });
 
   it("resolves a slash-bearing document id from the path, not the first segment", async () => {
-    await api.createComment("n1", "nodes/deep/doc", { body: "hi" });
+    await api.createAnnotation("n1", "nodes/deep/doc", { body: "hi" });
 
     // The id is "nodes/deep/doc" — a naive match would stop at "nodes".
     expect(isStale(reads.node("n1", "nodes/deep/doc").queryKey)).toBe(true);
