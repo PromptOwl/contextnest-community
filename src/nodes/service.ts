@@ -5,7 +5,7 @@
  */
 import { personaNames } from "../metacognition/managed.js";
 import { adminFolderRefusal, adminFolderPathRefusal } from "../surfaces/admin-folders.js";
-import { surfaceEditsHiddenFor, isHidden as isSurfaceHidden, HIDE_ALL as SURFACE_HIDE_ALL } from "../surfaces/draft-visibility.js";
+import { seesSurfaceDrafts, surfaceEditsHiddenFor, isHidden as isSurfaceHidden, HIDE_ALL as SURFACE_HIDE_ALL } from "../surfaces/draft-visibility.js";
 import { approvedReadableBody } from "./readable-body.js";
 import { assertFolderCreatable, assertFolderMovable, assertMovable, folderDeleteOrder, ruleRefusal, scaffold } from "../structure/writes.js";
 import {
@@ -1704,6 +1704,26 @@ async function readableFolderCounts(
  * walk would otherwise name folders that hold nothing they may open, and the
  * mirror's counts would include documents they cannot see.
  */
+/** Where Memory keeps its rule documents (src/memory/service.ts createRule). */
+const MEMORY_RULE_FOLDER = "agents/memory";
+
+/**
+ * The folders a caller below write must not see (EX-1.16): Memory's rule
+ * documents are hidden from them (access-guard isMemoryRuleDoc), so is the
+ * folder that holds them, and an "agents" folder that then holds nothing of
+ * theirs. One rule for /folders and /census, so the sidebar, the Documents
+ * tree and the folder list never drift. `own(p)`: documents the caller reads directly in p.
+ */
+async function hiddenRuleFolders(nestId: string, userId: string, paths: string[], own: (path: string) => number): Promise<string[]> {
+  const inRule = (p: string) => p === MEMORY_RULE_FOLDER || p.startsWith(`${MEMORY_RULE_FOLDER}/`);
+  if (!paths.some(inRule) || (await seesSurfaceDrafts(nestId, userId))) return [];
+  const drop = paths.filter(inRule);
+  const parent = MEMORY_RULE_FOLDER.slice(0, MEMORY_RULE_FOLDER.lastIndexOf("/"));
+  const kept = paths.filter((p) => !inRule(p));
+  if (kept.includes(parent) && !own(parent) && !kept.some((p) => p.startsWith(`${parent}/`))) drop.push(parent);
+  return drop;
+}
+
 export async function listNestFolders(
   nestId: string,
   opts: {
@@ -1739,6 +1759,7 @@ export async function listNestFolders(
       if (!counts.has(parent)) counts.set(parent, 0);
     }
   }
+  if (opts.caller) for (const p of await hiddenRuleFolders(nestId, opts.caller.userId, [...counts.keys()], (p) => counts.get(p) ?? 0)) counts.delete(p);
   const direct = [...counts].map(([path, count]) => ({ path, count }));
 
   const scope = opts.folder ?? "";
@@ -1845,6 +1866,8 @@ export async function nestCensus(
   if (await wholeNestRead(nestId, userId, userEmail)) {
     for (const path of await emptyFolderPaths(nestId)) paths.add(path);
   }
+  // Same hidden folders as listNestFolders (EX-1.16).
+  for (const p of await hiddenRuleFolders(nestId, userId, [...paths], (p) => direct.get(p) ?? 0)) paths.delete(p);
   // Same roll-up the folders endpoint uses — the two describe the same tree
   // and must not drift.
   const folders = withSubtreeTotals(

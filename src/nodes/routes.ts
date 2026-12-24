@@ -911,7 +911,7 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
           "Content-Type": "text/markdown; charset=utf-8",
         });
       }
-      return c.json({ node: response });
+      return c.json({ node: response, ...((response as { archived?: unknown }).archived ? { archived: true } : {}) });
     }
     // Nothing approved yet. A public reader never gets here (canReadNode
     // refused them above), but an owner asking for approved_only would fall
@@ -982,7 +982,8 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
       "Content-Type": "text/markdown; charset=utf-8",
     });
   }
-  return c.json({ node: response });
+  // archived: true beside the node (Memory): a retired note says so at the top level.
+  return c.json({ node: response, ...((response as { archived?: unknown }).archived ? { archived: true } : {}) });
 });
 
 // PATCH /nests/:nestId/nodes/:nodeId — greedy catch-all; see the

@@ -614,6 +614,7 @@ export const SPEC_CLASSES: Record<string, "now" | "digest" | "none"> = {
   agent_notify: "digest",
   agent_cost_limit: "digest",
   surfaces_notice: "digest",
+  memory_notice: "digest",
   channel_nest: "none",
   dm_nest: "none",
   approve_always_saved: "none",

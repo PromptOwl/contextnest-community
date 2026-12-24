@@ -241,6 +241,27 @@ Many more test IDs already exist across `ui/src/` (governance dialogs, document 
 | `table-source-upload` | Replace from CSV / TSV |
 | `table-query-input` | The table-query box in the read view |
 
+## Memory (`ui/src/pages/nest/memory/`, `ui/src/pages/app/control-room/Memory.tsx`)
+
+| ID | Element |
+|---|---|
+| `memory-page` | Root of Nest → Setup → Memory (`/nest/:id/setup/memory`), inside Setup section 3 |
+| `nest-setup-section-<n>` | A Setup section by its number (beside `nest-setup-section-<id>`); 3 is Memory for an owner |
+| `memory-strip` / `memory-strip-cost` / `memory-strip-budget` | The strip; "AI cost this month $X of $Y cap"; "Review budget this week N of M digest lines · K left" |
+| `memory-learn-table` / `memory-forget-table` | The two tables (`columnheader` roles; Backlog only on Forget) |
+| `memory-skeleton-row` | One of 3 skeleton rows while a list loads (also in the Control room table) |
+| `memory-learn-empty` / `memory-forget-empty` | Empty states (starters with "Set up with Hootie", "Add a Learn rule", "Add a Forget rule") |
+| `memory-error` | Error callout above the tables, with `Retry` |
+| `memory-rule-row` | One rule row; `data-stale="true"` when shown from a failed refresh; buttons `Pause`, `Resume`, `Run now` |
+| `memory-rule-page` | One rule's page (Runs, Kept, Retired tabs) |
+| `memory-forget-editor` / `memory-forget-samples` | Add a Forget rule; its "Show 3 sample verdicts" result |
+| `memory-digest-pane` / `memory-digest-headline` | My Work → a Forget digest's pane and headline |
+| `memory-digest-line` | One digest line (a `checkbox` unless withdrawn) |
+| `memory-digest-approve` | "Approve N" / "Keep all N"; disabled while loading |
+| `memory-digest-skeleton` / `memory-digest-skeleton-headline` / `memory-digest-skeleton-line` | The pane skeleton |
+| `memory-digest-error` | "Couldn't approve. Nothing was changed. Try again." |
+| `control-room-memory` / `control-room-memory-table` / `control-room-memory-row` / `control-room-memory-error` / `control-room-memory-strip` | Control room → Memory |
+
 ## Link embeds (PO-1855; `ui/src/components/DocumentViewer.tsx`, `MarkdownEditor/extensions/WikiLink.ts`, the embed component)
 
 To be added with the feature. The suites `link-embeds` and `make-tasks` use them.

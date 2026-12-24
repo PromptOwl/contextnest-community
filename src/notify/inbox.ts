@@ -41,6 +41,7 @@ export const NOTIFICATION_KINDS = [
   "agent_notify",
   "agent_cost_limit",
   "surfaces_notice",
+  "memory_notice",
   "channel_nest",
   "dm_nest",
   "approve_always_saved",

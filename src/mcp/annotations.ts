@@ -197,6 +197,12 @@ export const TOOL_CLASSIFICATION: Record<string, ToolClassification> = {
   context_metacognition_schedule: overwrite("Schedule agent", "Reads or replaces an agent's schedule; each scheduled run calls the model and spends the nest's budget."),
   context_metacognition_remove: overwrite("Remove metacognition agent", "Removes an agent's settings; the document and past runs stay."),
 
+  // ─── Memory (Forget and Learn rules) ────────────────────────────────────
+  context_memory_rules: reads(overwrite("Memory rules", "Dispatches list, get, preview, create, update, remove, pause, resume, run, set_budget, set_autopilot, list_retired, restore, ask_restore and decide_digest; deciding a digest archives the notes it approves (restore brings them back); nothing deletes a note."), "list", "get", "list_retired"),
+  context_propose_retire: add("Propose retiring a note", "Files one retire line into the rule run's digest; nothing is archived until the reviewer approves it."),
+  context_propose_merge: add("Propose merging notes", "Files one merge line into the rule run's digest; the duplicate is archived only when the reviewer approves it."),
+  context_propose_new: add("Propose a new note", "Creates a draft note (with its review_by date) and submits it for review; nothing is published until a reviewer approves it."),
+
   // ─── Workflow plane ─────────────────────────────────────────────────────
   workflow_run: add("Start workflow run", "Records a new run and returns the bundle; the caller does the executing."),
   workflow_run_step: add("Record run step", "Appends a step to an open run."),

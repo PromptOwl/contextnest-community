@@ -55,6 +55,10 @@ export async function confirmRoute(c: Context<AuthEnv>) {
   });
   if (outcome.status === "expired") return c.json({ error: "This card has expired. Ask Hootie again.", reason: "expired" }, 404);
   if (outcome.status === "needs_strong") return c.json({ error: "This removes something or changes who can see it: confirm it a second time.", reason: "confirm_strong" }, 409);
-  if (outcome.status === "cancelled") return c.json({ status: "cancelled", results: [] });
+  if (outcome.status === "cancelled") return c.json({ status: "cancelled", results: [], text: "Cancelled. Nothing was changed." });
+  if (outcome.status === "not_saved") {
+    const { NOT_SAVED } = await import("./confirm.js");
+    return c.json({ error: NOT_SAVED, reason: "not_saved", detail: outcome.reason }, 409);
+  }
   return c.json({ status: "done", results: outcome.results });
 }

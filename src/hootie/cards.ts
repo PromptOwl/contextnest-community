@@ -75,6 +75,9 @@ export interface ConfirmAction {
    *  same opaque-origin sandbox an artifact draft previews in, with the
    *  table's rows in its nest-data and no write token. */
   preview?: { html: string };
+  /** A Forget rule draft: "Show 3 sample verdicts" asks the nest's preview
+   *  (POST /nests/:id/memory/preview) for this config. Nothing is written (EX-2b.10). */
+  samples?: { config: unknown };
 }
 
 export interface ConfirmCard {
@@ -84,6 +87,9 @@ export interface ConfirmCard {
   /** Something here removes or changes access: Confirm asks twice. */
   strong: boolean;
   expires_at: string;
+  /** The footer: "Confirm 2 changes" and "Cancel". */
+  confirm_label?: string;
+  cancel_label?: string;
 }
 
 /** What POST /hootie/confirm answers, per action. */

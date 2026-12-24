@@ -393,6 +393,33 @@ describe("S4 the morning digest", () => {
     expect(m.text).not.toContain("SECRET_BODY_SENTINEL");
   });
 
+  it("Rollup C (review F3.3) Memory notices: each is a line 'Memory: <its text>' (one per notice with no actor); two from the same person (two asks to restore) are '2 notices from Memory'", async () => {
+    const mon = week();
+    setNow(ny(mon, "12:00"));
+    const sc = await s4.scene();
+    const n = sc.nests[0].id;
+    await inbox({ nestId: n, userEmail: sc.dana.email, kind: "memory_notice", subjectId: `mev_${randomUUID()}`, message: '"Meeting notes older than 180 days" paused itself.' });
+    let since = s4.mark();
+    await s4.at(ny(addDays(mon, 1), "08:00:30"));
+    let m = one(s4.gatedTo(sc.dana.email, since));
+    expect(m.text).toContain('Memory: "Meeting notes older than 180 days" paused itself.');
+    setNow(ny(addDays(mon, 1), "12:00"));
+    for (const t of ["First notice.", "Second notice."]) await inbox({ nestId: n, userEmail: sc.dana.email, kind: "memory_notice", subjectId: `mev_${randomUUID()}`, message: t });
+    since = s4.mark();
+    await s4.at(ny(addDays(mon, 2), "08:00:30"));
+    m = one(s4.gatedTo(sc.dana.email, since));
+    expect(m.text).toContain("Agent notices (2)");
+    expect(m.text).toContain("- Memory: First notice.");
+    expect(m.text).toContain("- Memory: Second notice.");
+    setNow(ny(addDays(mon, 2), "12:00"));
+    for (const t of ["Third notice.", "Fourth notice."]) await inbox({ nestId: n, userEmail: sc.dana.email, kind: "memory_notice", subjectId: `mev_${randomUUID()}`, message: t }, sc.priya.email);
+    since = s4.mark();
+    await s4.at(ny(addDays(mon, 3), "08:00:30"));
+    m = one(s4.gatedTo(sc.dana.email, since));
+    expect(m.text).toContain("2 notices from Memory");
+    expect(m.text).not.toContain("Memory: Third notice.");
+  });
+
   it("(§7.1) group order within a nest follows the rule: Waiting on you, Overdue, Due today, Assigned, Added, Mentions, Replies, Shared, Approved, Changes requested, Access decisions, Agent notices", async () => {
     const mon = week();
     setNow(ny(mon, "12:00"));

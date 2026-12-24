@@ -70,6 +70,7 @@ import {
   HOOTIE_OPEN_EVENT,
   draftAfterOpen,
   draftOfOpenEvent,
+  starterOfOpenEvent,
   hootieScopeLabel,
 } from "@/lib/hootie-panel";
 
@@ -204,6 +205,8 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
   // Home's briefing (PO-1654): did Hootie speak first, and what it named.
   const [briefed, setBriefed] = useState<{ on: boolean | null; known: Set<string> }>({ on: null, known: new Set() });
   const [draft, setDraft] = useState("");
+  // A Memory starter picked in Setup › Memory: sent once, with the next message.
+  const starterRef = useRef<string | null>(null);
   // Opened from elsewhere (the welcome screen's tile, the empty Apps row);
   // a question in the event goes into the box, unsent (PO-1615).
   useEffect(() => {
@@ -212,6 +215,7 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
       setOpen(true);
       const q = draftOfOpenEvent(e);
       if (q) setDraft((cur) => draftAfterOpen(cur, q));
+      starterRef.current = starterOfOpenEvent(e);
     };
     window.addEventListener(HOOTIE_OPEN_EVENT, onOpen);
     return () => window.removeEventListener(HOOTIE_OPEN_EVENT, onOpen);
@@ -342,10 +346,12 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
     const ref = about?.ref ?? (subject ? { action: "app" as const, nest_id: subject.nestId, node_id: subject.nodeId } : undefined);
     const ctrl = new AbortController();
     abortRef.current = ctrl;
+    const memoryStarter = nestId ? starterRef.current : null;
+    starterRef.current = null;
     try {
       await chatWithHootie(
         nestId,
-        { message, node_id: nodeId, history, ...(ref && !nestId ? { ref } : {}) },
+        { message, node_id: nodeId, history, ...(ref && !nestId ? { ref } : {}), ...(memoryStarter ? { memory_starter: memoryStarter } : {}) },
         {
           delta: (text) =>
             setMessages((prev) =>

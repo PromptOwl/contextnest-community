@@ -154,6 +154,20 @@ export function normalizeAccessTarget(
   return { type: "folder", id: folder };
 }
 
+/**
+ * A nest nobody asks their way into: a sealed personal (DM) nest, any Surfaces
+ * personal nest, or a channel's own nest (sealedNest covers those, PO-1555).
+ * Its people come from its owner or its channel only. Shared by every caller
+ * that asks without seeing the nest (`knowsNest`: a Slack link, Memory's ask).
+ * Both lookups fail closed.
+ */
+export async function nestTakesNoAsks(nestId: string): Promise<boolean> {
+  const { sealedNest } = await import("../surfaces/sealed.js");
+  if (await sealedNest(nestId)) return true;
+  const { surfacesPersonalOwner } = await import("../surfaces/draft-visibility.js");
+  return !!(await surfacesPersonalOwner(nestId));
+}
+
 /** Human label for a target, for the queue, inbox rows and emails. */
 export async function accessTargetTitle(
   nestId: string,
@@ -209,7 +223,9 @@ async function alreadyHolds(
   level: AccessLevel,
 ): Promise<boolean> {
   if (config.AUTH_MODE === "open") return true;
-  const { permission } = await resolveNestAccess(nestId, userId);
+  // As a member: a server admin's override is not membership, so a superadmin
+  // outside the nest may ask to be added (Memory's "Ask for access", EX-1.26).
+  const { permission } = await resolveNestAccess(nestId, userId, { asMember: true });
   if (permissionLevel(permission) >= permissionLevel(level)) return true;
   if (target.type === "nest") return false;
   const nodeKey = target.type === "node" ? target.id : `nodes/${target.id}`;
@@ -369,11 +385,12 @@ export async function createAccessRequest(params: {
   /**
    * Server-side callers only, never from a request body: the person has a
    * reason to ask for this NEST that does not come from seeing it — a Slack
-   * account link from a card in a conversation bound to it (PO-1624). Skips
+   * account link from a card in a conversation bound to it (PO-1624), or a
+   * superadmin's ask from Memory for a nest the Control room listed. Skips
    * the "can see the target" 404 for a nest target only; every other rule
    * (dedupe, the pending cap, the denial cooldown) still applies.
    */
-  viaSurfaceLink?: boolean;
+  knowsNest?: boolean;
 }): Promise<{ request: AccessRequest; created: boolean }> {
   const { nestId, requesterId, requesterEmail } = params;
   const target = normalizeAccessTarget(nestId, params.targetType, params.targetId);
@@ -394,11 +411,13 @@ export async function createAccessRequest(params: {
   if (kind === "persona" && target.type === "nest") {
     throw new ValidationError("An agent asks for a document or a folder, not the whole nest.");
   }
+  // knowsNest never reaches a sealed personal (DM) nest or a channel's own
+  // nest: nobody asks their way into those, so they answer like a missing nest.
+  const knowsNest = params.knowsNest === true && target.type === "nest" && !(await nestTakesNoAsks(nestId));
   const visible =
     kind === "persona"
       ? await personaSeesTarget(nestId, target)
-      : (params.viaSurfaceLink === true && target.type === "nest") ||
-        (await canSeeTarget(nestId, requesterId, requesterEmail, target));
+      : knowsNest || (await canSeeTarget(nestId, requesterId, requesterEmail, target));
   if (!visible) {
     throw new NotFoundError(
       target.type === "nest" ? "Nest not found" : `${target.type === "node" ? "Node" : "Folder"} not found`,

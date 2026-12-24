@@ -9,9 +9,17 @@ import { WIKI_LINK, citationResolver, splitWikiLink, type CitableNode } from "..
  *  `{ draft }` puts a question in the box, unsent (PO-1615). */
 export const HOOTIE_OPEN_EVENT = "hootie:open";
 
-/** The open event, with a question for the box when given. */
-export function hootieOpenEvent(draft?: string): Event {
-  return draft ? new CustomEvent(HOOTIE_OPEN_EVENT, { detail: { draft } }) : new Event(HOOTIE_OPEN_EVENT);
+/** The open event, with a question for the box when given. `memoryStarter`
+ *  (Setup › Memory's "Set up with Hootie") rides along with the next send. */
+export function hootieOpenEvent(draft?: string, memoryStarter?: string): Event {
+  if (!draft) return new Event(HOOTIE_OPEN_EVENT);
+  return new CustomEvent(HOOTIE_OPEN_EVENT, { detail: memoryStarter ? { draft, memory_starter: memoryStarter } : { draft } });
+}
+
+/** The Memory starter an open event names, or null. */
+export function starterOfOpenEvent(e: Event): string | null {
+  const d = (e as CustomEvent<unknown>).detail as { memory_starter?: unknown } | null | undefined;
+  return d && typeof d.memory_starter === "string" && d.memory_starter ? d.memory_starter : null;
 }
 
 /** The question an open event carries, or null. */
