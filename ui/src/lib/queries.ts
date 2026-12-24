@@ -173,8 +173,6 @@ export const keys = {
     [...keys.node(nestId, nodeId), "annotations"] as const,
   nodePendingEdit: (nestId: string, nodeId: string) =>
     [...keys.node(nestId, nodeId), "external-edit"] as const,
-  nodeComments: (nestId: string, nodeId: string, status: string) =>
-    [...keys.node(nestId, nodeId), "comments", status] as const,
   nodeActivity: (nestId: string, nodeId: string, limit: number) =>
     [...keys.node(nestId, nodeId), "activity", limit] as const,
 
@@ -1206,16 +1204,6 @@ export const reads = {
     queryOptions({
       queryKey: keys.nodePendingEdit(nestId, nodeId),
       queryFn: () => api.getNodePendingExternalEdit(nestId, nodeId),
-      staleTime: STALE.governance,
-    }),
-  nodeComments: (
-    nestId: string,
-    nodeId: string,
-    status?: "open" | "resolved",
-  ) =>
-    queryOptions({
-      queryKey: keys.nodeComments(nestId, nodeId, status ?? "all"),
-      queryFn: () => api.getNodeComments(nestId, nodeId, status),
       staleTime: STALE.governance,
     }),
   nodeActivity: (nestId: string, nodeId: string, limit = 100) =>

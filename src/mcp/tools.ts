@@ -132,7 +132,7 @@ import {
 import { readIndexedNodes } from "../nodes/node-index.js";
 import { AppError, BillingConfirmError, PlanLimitError } from "../shared/errors.js";
 import { billingConfirmed, confirmBillingToolField, BILLING_CONFIRM_TOOLS } from "../auth/seats.js";
-import { listThreads } from "../annotations/service.js";
+import { asThreads, readNodeComments } from "../annotations/node-comments.js";
 import { withNodeWriteLock, nodeWriteKey } from "../shared/node-write-lock.js";
 import {
   parseTaskFieldsFilter,
@@ -3775,33 +3775,30 @@ async function runTool(
         if (t && t.nestId === nestId) node = docs.find((n) => n.id === t.nodeId);
       }
       if (!node) return oneThread ? toolError("Thread not found", "DOCUMENT_NOT_FOUND") : `Node not found: ${args.title || args.id}`;
-      // Gate by per-node read access. Collaborators/stewards who can read the
-      // node in the UI may also read its comment threads over MCP even when the
-      // document is not yet approved. Public readers remain blocked by
-      // canReadNode until approval. This preserves privacy while letting
-      // collaborators address feedback and resubmit.
-      if (
-        !(await canReadNode(nestId, node.id, ctx.userId, userEmail)) ||
-        (await isArchivedForCaller(nestId, node.id, userEmail))
-      ) {
+      // One read and one gate with REST GET …/comments (PO-2076): read access
+      // (collaborators and stewards read a node's threads before it is
+      // approved, public readers do not), archived, and chat that is off all
+      // answer not found; both comment stores are listed.
+      const nc = await readNodeComments(nestId, node.id, { userId: ctx.userId, userEmail });
+      if (typeof nc === "string") {
         return oneThread ? toolError("Thread not found", "DOCUMENT_NOT_FOUND") : `Node not found: ${args.title || args.id}`;
       }
-      // A channel or a conversation while the nest's chat is off (C2): the
-      // same answer REST gives, not found.
-      if ((isChannelDoc(node) || isConversationDoc(node)) && !(await nestChatEnabled(nestId))) {
-        return oneThread ? toolError("Thread not found", "DOCUMENT_NOT_FOUND") : `Node not found: ${args.title || args.id}`;
-      }
+      const threads = asThreads(nc);
       if (oneThread) {
-        const t = (await listThreads(nestId, node.id)).find((x) => x.id === oneThread);
+        const t = threads.find((x) => x.id === oneThread);
         if (!t) return toolError("Thread not found", "DOCUMENT_NOT_FOUND");
         const lines = t.comments.map((c) => `- **${c.author}** (${c.createdAt}): ${c.body}`).join("\n");
         const quote = t.anchor?.quote ? `> ${t.anchor.quote.replace(/\n/g, " ")}\n\n` : "";
+        // A thread from the older flat store takes no replies here; a new
+        // comment on the node opens a thread beside it.
+        const reply = nc.threads.some((x) => x.id === t.id)
+          ? `context_comment { thread: "${t.id}", body }`
+          : `context_comment { id: "${node.id}", body }`;
         return {
-          text: `# Thread ${t.id} on "${node.frontmatter.title}" [${t.status}]\n\n${quote}${lines}\n\nReply with context_comment { thread: "${t.id}", body }.`,
+          text: `# Thread ${t.id} on "${node.frontmatter.title}" [${t.status}]\n\n${quote}${lines}\n\nReply with ${reply}.`,
           data: { node_id: node.id, title: node.frontmatter.title, thread: t },
         };
       }
-      const threads = await listThreads(nestId, node.id);
       if (!threads.length)
         return `No comments on "${node.frontmatter.title}".`;
       const openCount = threads.filter((t) => t.status === "open").length;

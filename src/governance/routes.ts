@@ -75,6 +75,7 @@ import {
   type VersionHistoryScope,
 } from "./access-guard.js";
 import { handleAnnotationReply } from "../annotations/routes.js";
+import { asFlatComments, readNodeComments } from "../annotations/node-comments.js";
 import { notifyComment } from "./mention-notify.js";
 import { isArchivedForCaller } from "../nodes/service.js";
 import { readableDeletionRequests } from "./access-guard.js";
@@ -1057,15 +1058,15 @@ governanceNodeRoutes.get("/:nodeId{.+}/comments", async (c) => {
   const status = c.req.query("status") as "open" | "resolved" | undefined;
   // A node the caller can't read answers like one with no comments (which is
   // also what a node that doesn't exist answers).
+  // Both comment stores, through the one read MCP context_comments uses, so
+  // a comment left on either surface shows on both (PO-2076).
   const userId = c.get("userId");
-  if (!(await callerCanReadNode(nestId, nodeId, userId))) {
-    return c.json({ comments: [] });
-  }
-  if (await isArchivedForCaller(nestId, nodeId, await resolveCallerEmail(userId))) throw new NotFoundError("Node not found");
-  const list = await comments.listComments(nestId, nodeId, {
-    status: status === "open" || status === "resolved" ? status : undefined,
+  const nc = await readNodeComments(nestId, nodeId, { userId, userEmail: await resolveCallerEmail(userId) });
+  if (nc === "unreadable") return c.json({ comments: [] });
+  if (nc === "gone") throw new NotFoundError("Node not found");
+  return c.json({
+    comments: asFlatComments(nc, status === "open" || status === "resolved" ? status : undefined),
   });
-  return c.json({ comments: list });
 });
 
 // POST /nests/:nestId/nodes/:nodeId/comments
