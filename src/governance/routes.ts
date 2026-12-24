@@ -75,8 +75,7 @@ import {
   type VersionHistoryScope,
 } from "./access-guard.js";
 import { handleAnnotationReply } from "../annotations/routes.js";
-import { asFlatComments, readNodeComments } from "../annotations/node-comments.js";
-import { notifyComment } from "./mention-notify.js";
+import { asFlatComments, postFlatComment, readNodeComments } from "../annotations/node-comments.js";
 import { isArchivedForCaller } from "../nodes/service.js";
 import { readableDeletionRequests } from "./access-guard.js";
 
@@ -1097,40 +1096,22 @@ governanceNodeRoutes.post("/:nodeId{.+}/comments", async (c) => {
     anchor?: { start?: number; end?: number; text?: string };
     parentId?: string;
   }>();
-  let comment;
   // A comment lands only on a node its author can read: the same rule as
   // reading the node's comments (PO-1192).
   const userId = c.get("userId");
   if (!(await canReadNode(nestId, nodeId, userId, await resolveCallerEmail(userId)))) {
     return c.json({ error: "Not found" }, 404);
   }
-  try {
-    comment = await comments.createComment({
-      nestId,
-      nodeId,
-      author,
-      body: body.body ?? "",
-      version: body.version,
-      anchor: body.anchor,
-      parentId: body.parentId,
-    });
-  } catch (err) {
-    // Empty body / dangling parent are user errors, not 500s.
-    throw new ValidationError(
-      err instanceof Error ? err.message : String(err),
-    );
-  }
-  // Tagging someone in a comment reaches them: inbox row + configured
-  // channels; the document's watchers and reviewer stewards get a "new
-  // comment" row too (never the author). Outside the try above, whose catch turns anything thrown into a
-  // 400 — the fan-out swallows its own failures, and a notification problem is
-  // not a bad request. Awaited like the document-save fan-out: a local insert
-  // is cheaper than returning before it lands.
-  await notifyComment({
+  // Empty body / dangling parent are 400s; tagging someone reaches them, and
+  // the document's watchers and reviewer stewards get a "new comment" row.
+  const comment = await postFlatComment({
     nestId,
     nodeId,
-    body: comment.body,
-    actorEmail: author,
+    author,
+    body: body.body ?? "",
+    version: body.version,
+    anchor: body.anchor,
+    parentId: body.parentId,
     baseUrl: requestBaseUrl(c.req.url),
   });
   return c.json({ comment }, 201);

@@ -17,8 +17,8 @@ import {
   resolveHostedNodeId,
 } from "./service.js";
 import { deleteComment, editComment } from "./comment-edits.js";
+import { nodeCommentsGate } from "./node-comments.js";
 import { ARTIFACT_NODE_TYPE, type AnnotationAnchor } from "./types.js";
-import { isArchivedForCaller } from "../nodes/service.js";
 import { requestBaseUrl } from "../shared/base-url.js";
 import { attributeRequest } from "../shared/client-metadata.js";
 import { channelPostRefusal } from "../channels/channel-service.js";
@@ -59,10 +59,11 @@ annotationRoutes.get("/:nodeId{.+}/annotations", async (c) => {
   const nodeId = getNodeId(c);
   const userId = c.get("userId");
   const userEmail = await resolveCallerEmail(userId);
-  if (!(await canReadNode(nestId, nodeId, userId, userEmail))) {
-    return c.json({ error: "Access denied" }, 403);
-  }
-  if (await isArchivedForCaller(nestId, nodeId, userEmail)) throw new NotFoundError("Node not found");
+  // The gate every comment read shares (PO-2076); this route keeps its own
+  // answers: 403 without read access, 404 when archived or chat is off.
+  const shut = await nodeCommentsGate(nestId, nodeId, { userId, userEmail });
+  if (shut === "unreadable") return c.json({ error: "Access denied" }, 403);
+  if (shut === "gone") throw new NotFoundError("Node not found");
   return c.json({ threads: await listThreads(nestId, nodeId) });
 });
 

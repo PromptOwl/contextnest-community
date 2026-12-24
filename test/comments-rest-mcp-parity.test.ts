@@ -17,6 +17,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { setupTestEnv, createTestApp, registerUser, jsonRequest, resetAuthRateLimit } from "./helpers.js";
+import { asFlatComments } from "../src/annotations/node-comments.js";
 
 type User = { apiKey: string; userId: string; email: string };
 
@@ -49,6 +50,7 @@ let nestId: string;
 let mcp: string;
 
 const APPROVED = "nodes/gate-ticket";
+const FLAT = "nodes/flat-thread";
 const DRAFT = "nodes/secret-draft";
 const REST_NOTE = "GATE dor pass — posted over REST";
 const MCP_NOTE = "GATE dod pass — posted with MCP";
@@ -71,6 +73,7 @@ beforeAll(async () => {
   mcp = `/nests/${nestId}/mcp`;
   // Published while stewardship is off, so a read collaborator reads it.
   expect((await jsonRequest(app, "POST", `/nests/${nestId}/nodes`, { title: "Gate Ticket", content: "# Gate Ticket" }, owner.apiKey)).status).toBe(201);
+  expect((await jsonRequest(app, "POST", `/nests/${nestId}/nodes`, { title: "Flat Thread", content: "# Flat" }, owner.apiKey)).status).toBe(201);
   expect((await jsonRequest(app, "PATCH", `/nests/${nestId}/settings`, { stewardship_enabled: true }, owner.apiKey)).status).toBe(200);
   // Never approved: a read collaborator does not read it (PO-1568).
   expect((await jsonRequest(app, "POST", `/nests/${nestId}/nodes`, { title: "Secret Draft", content: "# Secret" }, owner.apiKey)).status).toBe(201);
@@ -116,6 +119,60 @@ describe("EX-2: an MCP-posted comment appears in REST GET …/comments", () => {
   it("EX-2: ?status filters the MCP comment by its thread's status", async () => {
     const { data } = await restComments(APPROVED, owner, "?status=resolved");
     expect((data.comments as Array<{ body: string }>).map((c) => c.body)).not.toContain(MCP_NOTE);
+  });
+});
+
+describe("a REST comment's thread works over MCP", () => {
+  it("flat thread: an MCP reply lands under the REST comment, and an MCP resolve shows on REST", async () => {
+    const posted = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${FLAT}/comments`, { body: "GATE dor: pending" }, owner.apiKey);
+    expect(posted.status).toBe(201);
+    const rootId = posted.data.comment.id as string;
+
+    // Read by thread id alone: the node comes from the flat comment.
+    expect(await callTool(app, mcp, "context_comments", { thread: rootId }, viewer.apiKey)).toContain("GATE dor: pending");
+
+    const replied = await callTool(app, mcp, "context_comment", { thread: rootId, body: "GATE dor: pass" }, viewer.apiKey);
+    expect(replied).toContain(`in thread ${rootId}`);
+    let rows = (await restComments(FLAT, owner)).data.comments as Array<any>;
+    expect(rows.find((c) => c.body === "GATE dor: pass")).toMatchObject({ parentId: rootId, author: viewer.email });
+    expect(await callTool(app, mcp, "context_comments", { id: FLAT, thread: rootId }, owner.apiKey)).toContain("GATE dor: pass");
+
+    const resolved = await callTool(app, mcp, "context_resolve_comment", { thread: rootId }, owner.apiKey);
+    expect(resolved).toContain("Resolved");
+    rows = (await restComments(FLAT, owner)).data.comments as Array<any>;
+    expect(rows.find((c) => c.id === rootId)).toMatchObject({ status: "resolved", resolvedBy: owner.email });
+  });
+
+  it("flat thread: a caller who cannot read the node can neither reply nor resolve", async () => {
+    const posted = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${DRAFT}/comments`, { body: "draft gate" }, owner.apiKey);
+    const rootId = posted.data.comment.id as string;
+    expect(await callTool(app, mcp, "context_comment", { thread: rootId, body: "sneak" }, viewer.apiKey)).toMatch(/not found/i);
+    expect(await callTool(app, mcp, "context_resolve_comment", { thread: rootId }, viewer.apiKey)).toMatch(/not found/i);
+    const rows = (await restComments(DRAFT, owner)).data.comments as Array<any>;
+    expect(rows.map((c) => c.body)).not.toContain("sneak");
+    expect(rows.find((c) => c.id === rootId).status).toBe("open");
+  });
+});
+
+describe("asFlatComments", () => {
+  it("leaves out a deleted channel message, and its replies hang off the first one kept", () => {
+    const flat = asFlatComments({
+      flat: [],
+      threads: [
+        {
+          id: "t1", nestId: "n", nodeId: "nodes/channels/ops", snapshotVersion: null, anchor: null, status: "open",
+          createdBy: "a@x", createdAt: "2026-12-23 10:00:00.000", resolvedBy: null, resolvedAt: null,
+          comments: [
+            { id: "m1", author: "a@x", body: "", createdAt: "2026-12-23 10:00:00.000", deleted: true },
+            { id: "m2", author: "b@x", body: "still here", createdAt: "2026-12-23 10:01:00.000" },
+            { id: "m3", author: "c@x", body: "reply", createdAt: "2026-12-23 10:02:00.000" },
+          ],
+        },
+      ],
+    });
+    expect(flat.map((c) => c.id)).toEqual(["m2", "m3"]);
+    expect(flat[0].parentId).toBeUndefined();
+    expect(flat[1].parentId).toBe("m2");
   });
 });
 
