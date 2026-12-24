@@ -13,7 +13,12 @@ export function useDistillJob(jobId: string | null) {
     queryKey: ["onboarding", "distill", jobId],
     queryFn: () => api.getDistillJob(jobId!),
     enabled: !!jobId,
-    refetchInterval: (q) => (q.state.data?.job.status === "running" ? 1_500 : false),
+    refetchInterval: (q) => {
+      if (q.state.data) return q.state.data.job.status === "running" ? 1_500 : false;
+      // No read has worked yet: go on after a server or network error, stop on a refusal (4xx).
+      const status = (q.state.error as api.ApiError | null)?.status;
+      return status && status < 500 ? false : 1_500;
+    },
   });
 }
 

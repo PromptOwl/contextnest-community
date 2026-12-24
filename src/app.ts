@@ -230,6 +230,7 @@ import {
   DEFAULT_LICENSE_CONTACT,
   type LicenseInfo,
 } from "./auth/license.js";
+import { markOAuthAppUser, runWithRequestCache } from "./shared/request-cache.js";
 import { countBilled, assertCanGrant, assertCanAddAccountOwner, planLimitMessage, billingConfirmed } from "./auth/seats.js";
 import { hasEntitlement } from "./auth/entitlements.js";
 import {
@@ -584,6 +585,10 @@ function oauthBearer(accepts: ReadonlyArray<Audience["kind"]>, fallThrough: Midd
     // "read" while writes still work is a lie.
     c.set("oauthScope", scopes);
     if (audience.kind === "mcp") {
+      // An MCP app reaches nests as the person is in them, never through the
+      // admin override (SF-10), in every tool. REST applies it per route at
+      // the nest gate, so an admin's app keeps nest metadata there (EX-7).
+      markOAuthAppUser(grant.userId);
       // MCP grants are person-wide (a deep link only points the client at a
       // nest) and narrowed by oauthScope at tool dispatch, not a capability.
       c.set("nestScope", null);
@@ -815,6 +820,8 @@ export function createApp(): Hono<AuthEnv> {
   // Pricing spec v21: a role change that raises someone's billed class needs
   // explicit confirmation; apps and scripts give it with this header.
   app.use("*", (c, next) => billingConfirmed.run(c.req.header("X-Confirm-Billing") === "true", next));
+  // One access lookup per (nest, user) per request (PO-2025).
+  app.use("*", (_c, next) => runWithRequestCache(next));
 
   // Clickjacking guard — only the origins in config.FRAME_ANCESTORS may frame
   // this server. CORS does not cover this: it governs who may *read* our

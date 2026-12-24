@@ -88,6 +88,8 @@ emailPublicRoutes.use("/unsubscribe/*", async (c, next) => {
 
 /** SNS deliveries from one IP per minute: generous (SNS posts from many AWS IPs), but bounds cert fetches (SF-5). */
 const INBOUND_IP_LIMIT = { max: 600, windowMs: 60_000 };
+/** /me/seen writes a session's last_active_at at most this often. */
+const SEEN_WRITE_MS = 30_000;
 
 /**
  * The body, read with a running count: null past `max` bytes, the read stopped
@@ -269,6 +271,12 @@ emailAccountRoutes.patch("/email-settings", async (c) => {
 emailAccountRoutes.post("/seen", async (c) => {
   const sessionId = getSessionIdFromRequest(c);
   if (!sessionId || c.get("apiKeyId")) return c.json({ error: "Only the app, signed in in a browser, can say you're here." }, 403);
-  await getDb().run("UPDATE sessions SET last_active_at = ? WHERE id = ? AND user_id = ?", [new Date().toISOString(), sessionId, c.get("userId")]);
+  // A burst of pings (focus, visibility, timer, more tabs) costs one write:
+  // a row stamped in the last 30 s is left alone (the gate reads minutes).
+  const now = Date.now();
+  await getDb().run(
+    "UPDATE sessions SET last_active_at = ? WHERE id = ? AND user_id = ? AND (last_active_at IS NULL OR last_active_at < ?)",
+    [new Date(now).toISOString(), sessionId, c.get("userId"), new Date(now - SEEN_WRITE_MS).toISOString()],
+  );
   return c.json({ ok: true });
 });

@@ -21,6 +21,7 @@ import {
   type PropsWithChildren,
 } from "react";
 import * as api from "../lib/api";
+import { clearFirstRunProgress, firstRunStore } from "../lib/first-run";
 import { DEFAULT_HOOTIE_BRAND, type HootieBrand } from "../lib/api";
 import { initAnalytics, identifyUser } from "../lib/analytics";
 import { setChannelsOn } from "../lib/queries";
@@ -443,8 +444,9 @@ export function AuthProvider({ children }: PropsWithChildren) {
     const ssoSession = document.cookie
       .split(";")
       .some((c) => c.trim().startsWith("cnst_sso_session="));
-    // Forget the analytics identity before the page goes away.
+    // Forget the analytics identity and this tab's first-run progress before the page goes away (the SSO path skips api.logout).
     identifyUser(null);
+    clearFirstRunProgress(firstRunStore());
     if (ssoSession) {
       window.location.assign("/auth/oidc/logout");
       return;

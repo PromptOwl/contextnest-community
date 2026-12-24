@@ -40,6 +40,7 @@ import { EMAIL_SETTINGS_TOOL_DEFINITION, NEST_EMAIL_READ_KEY_VIEWS, NEST_EMAIL_T
 import { NEST_STREAM_TOOL_DEFINITIONS } from "./nest-stream-tool.js";
 import { NEST_SETUP_TOOL_DEFINITION } from "./nest-setup-tool.js";
 import { MEMORY_RULE_TOOL_DEFINITIONS, MEMORY_READ_KEY_TOOL_VIEWS } from "./memory-rules-tool.js";
+import { CONVERT_TOOL, convertReadKeyRefusal } from "./convert-tool.js";
 import { MESSAGE_TOOL_DEFINITIONS } from "./message-tools.js";
 import { MEMORY_CHANNEL_TOOLS, MEMORY_TOOL_DEFINITIONS } from "./memory-tools.js";
 import { ASK_NEST_TOOL, ASK_NEST_TOOL_DEFINITION, NEST_AGENT_TOOL_DEFINITIONS, askReadOnlyRefusal } from "./nest-agent-tools.js";
@@ -135,19 +136,28 @@ export function nestToolDefinitions() {
  * name stays unknown — and nothing is executed. One code path for every MCP
  * endpoint: per nest, server-level and the /mcp/nests/<id> deep link.
  */
-export async function readOnlyKeyRefusal(req: Request, defines: (name: string) => boolean): Promise<Response | null> {
+export async function readOnlyKeyRefusal(
+  req: Request,
+  defines: (name: string) => boolean,
+  explain?: (name: string, args: Record<string, unknown>) => Promise<string | null>,
+): Promise<Response | null> {
   const msg = await peekJsonRpc(req);
   if (!msg || msg.method !== "tools/call") return null;
-  const name = (msg.params as { name?: unknown } | undefined)?.name;
+  const params = msg.params as { name?: unknown; arguments?: Record<string, unknown> } | undefined;
+  const name = params?.name;
   if (typeof name !== "string" || MCP_READ_TOOLS.has(name)) return null;
   if (!defines(name)) return null;
+  const named = (await explain?.(name, params?.arguments ?? {})) ?? null;
+  const text =
+    name === ASK_NEST_TOOL
+      ? askReadOnlyRefusal("key")
+      : named
+        ? `${named} ${READ_ONLY_KEY_REFUSAL}`
+        : `${READ_ONLY_KEY_REFUSAL} ("${name}" writes.)`;
   return Response.json({
     jsonrpc: "2.0",
     id: msg.id ?? null,
-    result: {
-      content: [{ type: "text", text: name === ASK_NEST_TOOL ? askReadOnlyRefusal("key") : `${READ_ONLY_KEY_REFUSAL} ("${name}" writes.)` }],
-      isError: true,
-    },
+    result: { content: [{ type: "text", text }], isError: true },
   });
 }
 
@@ -269,7 +279,15 @@ mcpRoutes.post("/", async (c) => {
   const nestId = c.req.param("nestId")!;
   const userId = c.get("userId");
   if (c.get("keyCapability") === "read") {
-    const refused = await readOnlyKeyRefusal(c.req.raw, (name) => nestToolDefinitions().some((t) => t.name === name));
+    const refused = await readOnlyKeyRefusal(
+      c.req.raw,
+      (name) => nestToolDefinitions().some((t) => t.name === name),
+      // Converting names the document the key can't change (PO-1854 EX-18).
+      async (name, args) =>
+        name === CONVERT_TOOL
+          ? convertReadKeyRefusal(nestId, { userId, userEmail: (await getCaller(userId)).email }, args)
+          : null,
+    );
     if (refused) return refused;
   }
   const caller = await getCaller(userId);

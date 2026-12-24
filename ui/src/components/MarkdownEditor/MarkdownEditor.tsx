@@ -16,9 +16,11 @@
  */
 import {
   useEditor,
+  useEditorState,
   EditorContent,
   type Editor,
 } from "@tiptap/react";
+import { createPortal } from "react-dom";
 import { BubbleMenu } from "@tiptap/react/menus";
 import { useRovingFocus } from "../../lib/use-roving-focus";
 import StarterKit from "@tiptap/starter-kit";
@@ -26,7 +28,6 @@ import Placeholder from "@tiptap/extension-placeholder";
 import TiptapImage from "@tiptap/extension-image";
 import Link from "@tiptap/extension-link";
 import TaskList from "@tiptap/extension-task-list";
-import TaskItem from "@tiptap/extension-task-item";
 import Highlight from "@tiptap/extension-highlight";
 import { TextStyle, Color } from "@tiptap/extension-text-style";
 import Typography from "@tiptap/extension-typography";
@@ -232,6 +233,9 @@ import { toggleExtensions } from "./extensions/Toggle";
 import { columnExtensions } from "./extensions/Columns";
 import { TableControls } from "./TableControls";
 import { TaskCheckbox } from "./extensions/TaskCheckbox";
+import { CONVERT_APPLY, ConvertLock, LinkedTaskItem, StayInEditor, selectionOffer, type LinkedTasks } from "./extensions/PlanInDoc";
+import { WIKI_LINK_REDRAW, type EmbedHost } from "./extensions/WikiLink";
+import { WikiEmbed, canEmbed, linkedTaskState, tickTask, toggleElement, useEmbedScope, useNestNodes } from "../WikiEmbed";
 import { VideoPreview } from "./extensions/VideoPreview";
 import {
   MEDIA_ACCEPT,
@@ -268,7 +272,17 @@ export interface MarkdownEditorHandle {
   insertWikiLink: (nodeId: string, title: string) => void;
   /** Put the caret at the start of the body (Enter from the title). */
   focus: () => void;
+  /** Replace the text with what the server now holds (after Make tasks / Undo):
+   *  not an edit, so no change event and no undo step. */
+  replaceContent: (markdown: string) => void;
+  /** While locked, only replaceContent changes the text (Undo is on its way). */
+  setLocked: (locked: boolean) => void;
 }
+
+/** "Make N tasks" / "Make document": what the page sends to the server (PO-1854). */
+export type ConvertRequest =
+  | { to: "task"; lines: string[]; nth: number[] }
+  | { to: "document"; heading: string; nth: number[] };
 
 interface MarkdownEditorProps {
   content: string;
@@ -318,6 +332,11 @@ interface MarkdownEditorProps {
   /** Rendered at the toolbar's right end — the document page puts its
    *  document-level switches (source view, Turn into) there. */
   toolbarEnd?: React.ReactNode;
+  /** Offers "Make N tasks" / "Make document" in the selection menu; the
+   *  document is locked until the promise settles (PO-1854). */
+  onConvert?: (req: ConvertRequest) => Promise<void>;
+  /** A checklist line that isn't a task link was ticked. */
+  onCheckboxTick?: () => void;
 }
 
 export const MarkdownEditor = forwardRef<
@@ -343,6 +362,8 @@ export const MarkdownEditor = forwardRef<
     compact = false,
     hideOutline = false,
     toolbarEnd,
+    onConvert,
+    onCheckboxTick,
   }: MarkdownEditorProps,
   ref: ForwardedRef<MarkdownEditorHandle>,
 ) {
@@ -531,6 +552,80 @@ export const MarkdownEditor = forwardRef<
   const runMediaUploadRef = useRef(runMediaUpload);
   runMediaUploadRef.current = runMediaUpload;
 
+  // ── Planning in a document (PO-1854/1855) ──────────────────────────────
+  // Links open in place: the page's scope decides which links get a +, the
+  // WikiLink plugin draws it and the host element; WikiEmbed is portalled in.
+  const embedScope = useEmbedScope();
+  const embedScopeRef = useRef(embedScope);
+  embedScopeRef.current = embedScope;
+  const openEmbedsRef = useRef(new Set<string>());
+  const selectionMenuRef = useRef<HTMLDivElement | null>(null);
+  const hostEls = useRef(new Map<string, HTMLElement>()).current;
+  const [embedHosts, setEmbedHosts] = useState<Array<{ id: string; el: HTMLElement }>>([]);
+  const redrawLinks = () => {
+    const ed = editorRef.current;
+    if (ed && !ed.isDestroyed) ed.view.dispatch(ed.state.tr.setMeta(WIKI_LINK_REDRAW, true));
+  };
+  const embedHost = useRef<EmbedHost>({
+    canEmbed: (id) => id !== currentNodeId && canEmbed(embedScopeRef.current, id),
+    isOpen: (id) => openEmbedsRef.current.has(id),
+    toggle: (id) => {
+      const open = openEmbedsRef.current;
+      if (open.has(id)) open.delete(id);
+      else open.add(id);
+      redrawLinks();
+    },
+    toggleElement: (id, open) => toggleElement(id, open, () => embedHost.toggle(id)),
+    mount: (id) => {
+      let el = hostEls.get(id);
+      if (!el) {
+        el = document.createElement("div");
+        el.contentEditable = "false";
+        el.className = "wiki-embed-host";
+        hostEls.set(id, el);
+        const host = el;
+        setEmbedHosts((h) => [...h, { id, el: host }]);
+      }
+      return el;
+    },
+    unmount: (id, el) =>
+      queueMicrotask(() => {
+        if (el.isConnected) return;
+        hostEls.delete(id);
+        setEmbedHosts((h) => h.filter((x) => x.el !== el));
+      }),
+  }).current;
+  // A task line's checkbox is the task's (LinkedTaskItem).
+  const linkedNodes = useNestNodes(embedScope ? nestId : undefined);
+  const linkedNodesRef = useRef(linkedNodes);
+  linkedNodesRef.current = linkedNodes;
+  const onCheckboxTickRef = useRef(onCheckboxTick);
+  onCheckboxTickRef.current = onCheckboxTick;
+  const linkedRedraws = useRef(new Set<() => void>()).current;
+  const linkedTasks = useRef<LinkedTasks>({
+    state: (target) => linkedTaskState(linkedNodesRef.current, target),
+    canTick: () => !!embedScopeRef.current?.canEditTasks,
+    tick: (id, done) => {
+      const scope = embedScopeRef.current;
+      if (!scope) return;
+      tickTask(qc, scope.nestId, id, done).catch((err) => {
+        toast.error(err?.message || "Couldn't change the task");
+        linkedRedraws.forEach((r) => r());
+      });
+    },
+    onPlainTick: () => onCheckboxTickRef.current?.(),
+    subscribe: (redraw) => {
+      linkedRedraws.add(redraw);
+      return () => linkedRedraws.delete(redraw);
+    },
+  }).current;
+  useEffect(() => {
+    linkedRedraws.forEach((r) => r());
+  }, [linkedNodes, linkedRedraws]);
+  // "Make N tasks…" is on its way: the document waits for the answer.
+  const convertLockRef = useRef(false);
+  const [converting, setConverting] = useState<string | null>(null);
+
   const editor = useEditor({
     extensions: [
       StarterKit.configure({
@@ -559,7 +654,9 @@ export const MarkdownEditor = forwardRef<
         linkOnPaste: true,
       }),
       TaskList,
-      TaskItem.configure({ nested: true }),
+      LinkedTaskItem.configure({ nested: true, linkedTasks: embedScope ? linkedTasks : undefined }),
+      ConvertLock.configure({ isLocked: () => convertLockRef.current }),
+      StayInEditor,
       // Block-level images — required for tiptap-markdown to round-trip
       // ![alt](url) instead of dropping it. Rendering constrained via
       // editor-styles.css. Custom markdown serializer: the built-in one
@@ -604,24 +701,14 @@ export const MarkdownEditor = forwardRef<
       WikiLink.configure({
         onWikiLinkClick,
         nestId,
+        embeds: embedScope ? embedHost : undefined,
         checkExists: nestId
           ? async (target) => {
               // Match target as id, title, or slug.
               try {
                 const { nodes } = await qc.fetchQuery(reads.nodes(nestId));
-                const list = nodes as Array<{ id: string; title: string }>;
-                const lower = target.toLowerCase();
-                const bareSlug = slugFromNodeId(target).toLowerCase();
-                
-                const exact = list.find(
-                  (n) =>
-                    n.id.toLowerCase() === lower ||
-                    n.title.toLowerCase() === lower ||
-                    slugFromNodeId(n.id).toLowerCase() === bareSlug,
-                );
-                return exact
-                  ? { exists: true, id: exact.id }
-                  : { exists: false };
+                const hit = resolveWikiTarget(nodes as Array<{ id: string; title: string }>, target);
+                return hit ? { exists: true, id: hit.id } : { exists: false };
               } catch {
                 return { exists: false };
               }
@@ -756,7 +843,17 @@ export const MarkdownEditor = forwardRef<
         void runMediaUploadRef.current(ed, file, pos);
         return true;
       },
-      handleKeyDown: (_view, event) => {
+      handleKeyDown: (view, event) => {
+        // Tab from a selection reaches its menu (Make N tasks, Bold …), as a
+        // mouse would; Shift+Tab and Tab with no selection keep their meaning.
+        if (event.key === "Tab" && !event.shiftKey && !view.state.selection.empty) {
+          const first = selectionMenuRef.current?.querySelector<HTMLButtonElement>("button:not([disabled])");
+          if (first) {
+            event.preventDefault();
+            first.focus();
+            return true;
+          }
+        }
         const popup = pickerPopupRef.current;
         const results = pickerResultsRef.current;
         if (popup && results.length > 0) {
@@ -985,10 +1082,11 @@ export const MarkdownEditor = forwardRef<
   ]);
 
   // Sync external content only when not focused — avoids selection
-  // loss + onUpdate loop on re-render.
+  // loss + onUpdate loop on re-render. Typing in a link open in place counts:
+  // resetting the page would rebuild that editor under the caret.
   useEffect(() => {
     if (!editor) return;
-    if (editor.isFocused) return;
+    if (editor.isFocused || editor.view.dom.contains(document.activeElement)) return;
     if (content === getEditorMarkdown(editor)) return;
     editor.commands.setContent(escapeUnknownInlineHtml(content), {
       emitUpdate: false,
@@ -1005,9 +1103,41 @@ export const MarkdownEditor = forwardRef<
       focus: () => {
         editor?.chain().focus("start").run();
       },
+      replaceContent: (markdown) => {
+        if (!editor) return;
+        editor
+          .chain()
+          .command(({ tr }) => {
+            tr.setMeta(CONVERT_APPLY, true).setMeta("addToHistory", false);
+            return true;
+          })
+          .setContent(escapeUnknownInlineHtml(markdown), { emitUpdate: false })
+          .run();
+      },
+      setLocked: (locked) => {
+        convertLockRef.current = locked;
+      },
     }),
     [editor],
   );
+
+  // What the selection can become (selection menu, PO-1854).
+  const offer = useEditorState({
+    editor,
+    selector: ({ editor: ed }) => (ed && onConvert ? selectionOffer(ed.state) : null),
+    equalityFn: (a, b) => JSON.stringify(a) === JSON.stringify(b),
+  });
+  const runConvert = async (req: ConvertRequest, pending: string) => {
+    if (!onConvert || convertLockRef.current) return;
+    convertLockRef.current = true;
+    setConverting(pending);
+    try {
+      await onConvert(req);
+    } finally {
+      convertLockRef.current = false;
+      setConverting(null);
+    }
+  };
 
   // Wire the keydown opener once.
   useEffect(() => {
@@ -1429,6 +1559,9 @@ export const MarkdownEditor = forwardRef<
       }}
       onDropCapture={() => setFileDragOver(false)}
     >
+      {embedHosts.map(({ id, el }) =>
+        createPortal(<WikiEmbed id={id} onClose={() => embedHost.isOpen(id) && embedHost.toggle(id)} />, el, id),
+      )}
       {media.dropOverlay && fileDragOver && (
         <div
           className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-lg border-2 border-dashed border-primary/60 bg-background/80"
@@ -1549,6 +1682,7 @@ export const MarkdownEditor = forwardRef<
           onMouseDown-preventDefault guard so the selection survives the click. */}
       {editable && !previewing && (
         <BubbleMenu
+          ref={selectionMenuRef}
           editor={editor}
           // The menu is appended inside the overflow-y-auto content viewport, so
           // a top-of-doc selection would place it above the first line where it
@@ -1562,6 +1696,46 @@ export const MarkdownEditor = forwardRef<
           }}
           className="z-50 flex items-center gap-0.5 rounded-md border bg-popover p-1 shadow-md"
         >
+          {onConvert && (converting || (offer && (offer.lines.length > 0 || offer.heading))) && (
+            <>
+              {converting ? (
+                <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs" disabled>
+                  {converting}
+                </Button>
+              ) : (
+                <>
+                  {offer!.lines.length > 0 && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 px-2 text-xs"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        const n = offer!.lines.length;
+                        void runConvert({ to: "task", lines: offer!.lines, nth: offer!.nth }, `Making ${n} ${n === 1 ? "task" : "tasks"}…`);
+                      }}
+                    >
+                      {`Make ${offer!.lines.length} ${offer!.lines.length === 1 ? "task" : "tasks"}`}
+                    </Button>
+                  )}
+                  {offer!.heading && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 px-2 text-xs"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => void runConvert({ to: "document", heading: offer!.heading!, nth: offer!.nth }, "Making document…")}
+                    >
+                      Make document
+                    </Button>
+                  )}
+                </>
+              )}
+              <Divider />
+            </>
+          )}
           <ToolbarButton
             active={editor.isActive("bold")}
             onClick={() => editor.chain().focus().toggleBold().run()}

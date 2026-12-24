@@ -1,5 +1,5 @@
 /**
- * The Distill page — CN-DISTILL-001 … CN-DISTILL-011
+ * The Distill page — CN-DISTILL-001 … CN-DISTILL-015
  *
  * Page under test: ui/src/pages/app/distill/ (route `/distill`) with the source
  * tabs in ui/src/lib/distill-sources.tsx.
@@ -15,6 +15,8 @@
  * - The agent prompt shows only when the server has no model key. On a server
  *   with a model key a start runs a real job, so CN-DISTILL-005 and
  *   CN-DISTILL-006 skip there (`distill.mode` of `GET /onboarding`).
+ * - CN-DISTILL-012 to 015 (PO-1898) guard what the funnel events rest on. The
+ *   e2e server sends no telemetry, so they check the address and the polling.
  * - The MCP tab (CN-DISTILL-004) has no form: it shows the server MCP endpoint.
  * - The suite skips when the server under test does not ship the page
  *   (`GET /distill/jobs` answers 404).
@@ -470,5 +472,77 @@ test.describe('Distill page', { tag: ['@regression', '@area-content-documents-ta
     expect(writes).toEqual(['PATCH /distill/schedules/dsch_e2e']);
     expect(state.patches).toEqual([{ name: 'E2E notes, renamed', at_time: '09:00', time_zone: 'Europe/London', weekday: 1 }]);
   });
-});
 
+  test('CN-DISTILL-012 (EX-4): a ph_did on a nest link leaves the address, and does not return after sign-in', { tag: ['@po-1898'] }, async ({ loginPage }) => {
+    test.skip((primaryRole?.method || 'manual') !== 'manual', 'primary_user has no email and password sign-in.');
+    const { page } = loginPage;
+    await page.context().clearCookies();
+    await page.goto(`/nest/${nest.id}?ph_did=0193abcd-ef01-7000-8000-123456789abc`);
+    await expect(loginPage.emailInput).toBeVisible();
+    await expect(page, 'the nest link waits for the sign-in').toHaveURL(/[?&]next=/);
+    await expect(page).not.toHaveURL(/ph_did/);
+
+    const addresses = [];
+    page.on('framenavigated', (frame) => frame === page.mainFrame() && addresses.push(frame.url()));
+    await loginPage.login(primaryRole.email, primaryRole.password);
+    await expect(page.getByTestId('nest-setup'), 'the sign-in goes back to the nest').toBeVisible({ timeout: 30_000 });
+    await expect(page).toHaveURL(new RegExp(`/nest/${nest.id}`));
+    expect(addresses.filter((url) => url.includes('ph_did'))).toEqual([]);
+  });
+
+  /** Starts a distill from nest Setup. `answer(n)` is the response to the n-th read of its job; returns the read count. */
+  async function distillFromSetup(page, answer) {
+    const reads = { count: 0 };
+    await page.route('**/onboarding/distill', (route) => route.fulfill({ status: 202, json: { mode: 'server', job: job(nest.id) } }));
+    await page.route('**/onboarding/distill/e2e-job', (route) => route.fulfill(answer((reads.count += 1))));
+    await page.goto(`/nest/${nest.id}?tab=setup`);
+    await page.getByTestId('nest-setup-add-source').click();
+    const panel = page.getByTestId('nest-setup-add-source-panel');
+    await panel.getByLabel('Site or repo to distill').fill('https://github.com/acme/widgets');
+    await panel.getByRole('button', { name: 'Distill', exact: true }).click();
+    return reads;
+  }
+
+  const finished = () => job(nest.id, { status: 'done', phase: 'done', done_steps: 8, nodes: [{ id: 'distilled/acme/overview', title: 'Acme overview' }] });
+  /** True when the job is read once more within 5 seconds. */
+  const readAgain = (page) => page.waitForRequest('**/onboarding/distill/e2e-job', { timeout: 5_000 }).then(() => true, () => false);
+
+  test('CN-DISTILL-013 (EX-8): nest Setup polls its distill while the person stays there, and stops when it is done', { tag: ['@po-1898'] }, async ({ primary_user }) => {
+    const { page } = primary_user;
+    const state = { job: job(nest.id), doneSeen: false };
+    const reads = await distillFromSetup(page, () => {
+      state.doneSeen = state.job.status === 'done';
+      return { json: { job: state.job } };
+    });
+    await expect.poll(() => reads.count, { message: 'Setup reads the running job again and again', timeout: 15_000 }).toBeGreaterThan(1);
+
+    state.job = finished();
+    await expect.poll(() => state.doneSeen, { message: 'Setup sees the end of the job', timeout: 15_000 }).toBe(true);
+    expect(await readAgain(page), 'a finished job is not read again').toBe(false);
+    await expect(page.getByTestId('nest-setup-page')).toBeVisible();
+  });
+
+  test('CN-DISTILL-014 (EX-8): nest Setup keeps reading its distill through server errors until it is done, then stops', { tag: ['@po-1898'] }, async ({ primary_user }) => {
+    test.slow();
+    const { page } = primary_user;
+    // Six errors: more than one read and its React Query retries (at most four requests).
+    const errors = 6;
+    const reads = await distillFromSetup(page, (n) => {
+      if (n <= errors) return { status: 500, json: { error: 'The server is restarting.' } };
+      return { json: { job: n === errors + 1 ? job(nest.id) : finished() } };
+    });
+    await expect.poll(() => reads.count, { message: 'Setup reads on after the errors, and sees the end of the job', timeout: 45_000 }).toBe(errors + 2);
+    expect(await readAgain(page), 'a finished job is not read again').toBe(false);
+    await expect(page.getByTestId('nest-setup-page')).toBeVisible();
+  });
+
+  test('CN-DISTILL-015 (EX-8): nest Setup stops reading a distill that the server does not know', { tag: ['@po-1898'] }, async ({ primary_user }) => {
+    test.slow();
+    const { page } = primary_user;
+    const reads = await distillFromSetup(page, () => ({ status: 404, json: { error: 'Job not found.' } }));
+    await expect.poll(() => reads.count, { message: 'Setup reads the job', timeout: 15_000 }).toBeGreaterThan(0);
+    // A few retries are fine; reads that never pause are not.
+    await expect.poll(() => readAgain(page), { message: 'Setup stops reading a job that is gone', timeout: 30_000 }).toBe(false);
+    await expect(page.getByTestId('nest-setup-page')).toBeVisible();
+  });
+});

@@ -10,6 +10,9 @@ import { loadServerSettings, seedNewInstallDefaults } from "./db/settings.js";
 import {
   backfillNodeVersionsFromHistory,
   backfillNotificationTitles,
+  backfillNestConfigFiles,
+  backfillTaskStageFlow,
+  backfillNodeIndexAssignee,
 } from "./db/backfill.js";
 import { repairGraftedVersionChains } from "./db/repair-version-chains.js";
 import {
@@ -114,6 +117,28 @@ async function main() {
     await backfillNotificationTitles(db);
   } catch (err) {
     console.error("[backfill] notification title backfill failed:", err);
+  }
+
+  // One-shot: nests made before config.yaml existed, and imports, have no
+  // settings file, so Structure rules cannot be saved. Gated by schema_migrations.
+  try {
+    await backfillNestConfigFiles(db);
+  } catch (err) {
+    console.error("[backfill] nest config backfill failed:", err);
+  }
+
+  // One-shot: older nests saved task rules with no stage flow, so new tasks get
+  // no stage. Build one from the stage tags they use. Gated by schema_migrations.
+  try {
+    await backfillTaskStageFlow(db);
+  } catch (err) {
+    console.error("[backfill] task stage backfill failed:", err);
+  }
+  // node_index.assignee for rows from before migration 129 (PO-2058).
+  try {
+    await backfillNodeIndexAssignee(db);
+  } catch (err) {
+    console.error("[backfill] node_index assignee backfill failed:", err);
   }
 
   // Load access control config (if present)

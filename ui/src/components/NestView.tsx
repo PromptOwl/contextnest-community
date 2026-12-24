@@ -62,6 +62,7 @@ import { DeleteNestDialog } from "./DeleteNestDialog";
 import { RenameNestDialog } from "./RenameNestDialog";
 import { NestPinButton } from "./NestPinButton";
 import { NestDistillBadge } from "./distill/NestDistillBadge";
+import { useDistillJob } from "./distill/DistillProgress";
 import { DocumentsHome, EmptyNest } from "./nest/DocumentsHome";
 import type { NestRole } from "@/lib/empty-state";
 import {
@@ -1034,14 +1035,19 @@ export function NestView({
   const setupCanAdminister = setupAccess?.role === "owner";
   const setupLand = setupLanding(setupSection, { sections: setupAccess?.sections ?? [] });
   const setupRead = useQuery({ ...reads.setup(nestId), enabled: canSeeSetup && activeTab === "setup" && !initialLoad });
+  // A distill started from Setup is followed until it ends, so its result is reported (distill-outcome.ts).
+  const [setupJobId, setSetupJobId] = useState<string | null>(null);
+  void useDistillJob(setupJobId).data;
   // Setup › Sources › Add a source / Distill again: the existing distill
   // (POST /onboarding/distill). On a server with no model key it hands back a
   // prompt for the person's own agent instead, which is copied for them.
   const startSetupDistill = async (url: string) => {
     try {
       const out = await api.startDistill(nestId, url);
-      if (out.mode === "server") toast.success("Distilling. Its documents land as drafts for review.");
-      else await copyTextWithToast(out.prompt, `${out.reason} The prompt for your agent is copied.`);
+      if (out.mode === "server") {
+        setSetupJobId(out.job.id);
+        toast.success("Distilling. Its documents land as drafts for review.");
+      } else await copyTextWithToast(out.prompt, `${out.reason} The prompt for your agent is copied.`);
       void setupRead.refetch();
     } catch (e) {
       toast.error((e as Error | undefined)?.message || "The distill could not start.");

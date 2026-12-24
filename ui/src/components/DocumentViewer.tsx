@@ -29,7 +29,7 @@
  * below recognizes that exact shape and renders it as a real colored span;
  * any other raw HTML is stripped to plain text by `remarkStripHtml`.
  */
-import { useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -48,7 +48,17 @@ import {
   type VideoProvider,
 } from "@/lib/video-embed";
 import { CONTEXT_URI_PREFIX, CONTEXT_URI_RE, contextUriDocPath, contextUriLabel } from "@/lib/context-uri";
-import { wikiLinkIsBroken } from "@/lib/wiki-preview";
+import { resolveWikiTarget, wikiLinkIsBroken } from "@/lib/wiki-preview";
+import {
+  CANT_OPEN,
+  EmbedToggle,
+  LinkedTaskCheckbox,
+  WikiEmbed,
+  canEmbed,
+  useEmbedScope,
+  useNestNodes,
+  type EmbedScope,
+} from "./WikiEmbed";
 
 // `[[target]]`, `[[target|Display]]`, or a bare `contextnest://nodes/…` URI.
 const wikiLinkRegex = new RegExp(
@@ -250,6 +260,128 @@ const EmbedVideo = ({
   </div>
 );
 
+// ─── Links opened in place (PO-1855) and live task lines (PO-1854) ────────
+// Module-level components reading one context, so an open embed keeps its
+// state when the viewer re-renders (inline components remount every render).
+
+interface InPlace {
+  scope: EmbedScope | null;
+  nodes: ReturnType<typeof useNestNodes>;
+  open: string[];
+  toggle: (id: string) => void;
+  close: (id: string) => void;
+}
+const InPlaceContext = createContext<InPlace | null>(null);
+/** The target of the task line being rendered, for its checkbox. */
+const TaskLineContext = createContext<string | null>(null);
+
+/** A hast wikilink's target (hProperties keep their written name). */
+const targetOf = (el: any): string | null => {
+  const t = el?.properties?.["data-wiki-target"] ?? el?.properties?.dataWikiTarget;
+  return typeof t === "string" ? t : null;
+};
+
+/** The node a link target names, for a page in an embed scope. */
+function resolvedId(ctx: InPlace | null, target: string): string | null {
+  return ctx?.nodes ? (resolveWikiTarget(ctx.nodes as any, target)?.id ?? null) : null;
+}
+
+/** `[[…]]` targets inside a hast node, not inside nested lists or paragraphs (they carry their own). */
+function linkTargetsIn(node: any, out: string[] = [], top = true): string[] {
+  if (!node) return out;
+  if (!top && (node.tagName === "ul" || node.tagName === "ol" || node.tagName === "p")) return out;
+  if (node.tagName === "wikilink") {
+    const t = targetOf(node);
+    if (t) out.push(t);
+  }
+  for (const c of node.children ?? []) linkTargetsIn(c, out, false);
+  return out;
+}
+
+/** A task line that is only a link: its target. */
+function taskLineTarget(li: any): string | null {
+  const cls = li?.properties?.className;
+  if (!Array.isArray(cls) || !cls.includes("task-list-item")) return null;
+  // What the line says: no checkbox, blank text or nested list. A loose list
+  // (blank lines between items, as the editor saves) wraps it in one <p>.
+  const said = (nodes: any[] = []) =>
+    nodes.filter(
+      (c: any) =>
+        !(c.type === "text" && !c.value.trim()) &&
+        !(c.tagName === "input") &&
+        !(c.tagName === "ul" || c.tagName === "ol"),
+    );
+  let rest = said(li.children);
+  if (rest.length === 1 && rest[0].tagName === "p") rest = said(rest[0].children);
+  return rest.length === 1 && rest[0].tagName === "wikilink" ? targetOf(rest[0]) : null;
+}
+
+/** The open embeds of the links in `node`, under its line. */
+function EmbedsUnder({ node }: { node: any }) {
+  const ctx = useContext(InPlaceContext);
+  if (!ctx?.open.length) return null;
+  const ids = [...new Set(linkTargetsIn(node).map((t) => resolvedId(ctx, t)).filter((x): x is string => !!x))];
+  return (
+    <>
+      {ids.filter((id) => ctx.open.includes(id)).map((id) => (
+        <WikiEmbed key={id} id={id} onClose={() => ctx.close(id)} />
+      ))}
+    </>
+  );
+}
+
+function ViewerLi({ node, children, ...props }: any) {
+  const ctx = useContext(InPlaceContext);
+  const target = taskLineTarget(node);
+  // A task line linking what this reader can't open: say so, never the link.
+  if (target && ctx?.scope && ctx.nodes && !resolvedId(ctx, target)) {
+    return (
+      <li {...props}>
+        <input type="checkbox" disabled /> <span className="text-muted-foreground">{CANT_OPEN}</span>
+      </li>
+    );
+  }
+  return (
+    <TaskLineContext.Provider value={ctx?.scope ? target : null}>
+      <li {...props}>
+        {children}
+        <EmbedsUnder node={node} />
+      </li>
+    </TaskLineContext.Provider>
+  );
+}
+
+function ViewerInput({ node: _node, ...props }: any) {
+  const target = useContext(TaskLineContext);
+  if (target && props.type === "checkbox") return <LinkedTaskCheckbox target={target} fallback={!!props.checked} />;
+  return <input {...props} />;
+}
+
+function ViewerParagraph({ node, children, ...props }: any) {
+  // The editor inserts uploaded videos as the bare asset URL on its own line
+  // — a paragraph whose sole content is a same-origin asset video URL renders
+  // as the <video> player. A paragraph that is only a bare (gfm-autolinked)
+  // YouTube/Vimeo URL renders as the provider's player; titled links and links
+  // in prose don't.
+  const video = classifyVideoParagraph(node?.children);
+  if (video?.kind === "asset") return <AssetVideo src={video.src} />;
+  if (video?.kind === "embed") return <EmbedVideo embedUrl={video.embedUrl} provider={video.provider} />;
+  return (
+    <>
+      <p {...props}>{children}</p>
+      <EmbedsUnder node={node} />
+    </>
+  );
+}
+
+/** The + after a link, when it can open in place here. */
+function ToggleAfter({ target }: { target: string }): ReactNode {
+  const ctx = useContext(InPlaceContext);
+  const id = resolvedId(ctx, target);
+  if (!ctx || !canEmbed(ctx.scope, id)) return null;
+  return <EmbedToggle id={id} open={ctx.open.includes(id)} onToggle={() => ctx.toggle(id)} />;
+}
+
 export interface DocumentViewerProps {
   /** The raw markdown source to render. Should NOT be HTML; use a
    *  read-only TipTap surface for HTML-stored legacy docs. */
@@ -270,13 +402,36 @@ export interface DocumentViewerProps {
   plainLinks?: boolean;
 }
 
-export function DocumentViewer({
+type InPlaceData = { scope: EmbedScope | null; nodes: ReturnType<typeof useNestNodes> };
+
+export function DocumentViewer(props: DocumentViewerProps) {
+  const scope = useEmbedScope();
+  // The nest's list is read only on a page that can open links in place.
+  return scope ? <ScopedViewer {...props} scope={scope} /> : <ViewerBody {...props} scope={null} nodes={null} />;
+}
+
+function ScopedViewer(props: DocumentViewerProps & { scope: EmbedScope }) {
+  const nodes = useNestNodes(props.scope.nestId);
+  return <ViewerBody {...props} nodes={nodes} />;
+}
+
+function ViewerBody({
   content,
   onWikiLinkClick,
   previewFor,
   className,
   plainLinks = false,
-}: DocumentViewerProps) {
+  scope,
+  nodes,
+}: DocumentViewerProps & InPlaceData) {
+  const [open, setOpen] = useState<string[]>([]);
+  const inPlace: InPlace = {
+    scope,
+    nodes,
+    open,
+    toggle: (id) => setOpen((o) => (o.includes(id) ? o.filter((x) => x !== id) : [...o, id])),
+    close: (id) => setOpen((o) => o.filter((x) => x !== id)),
+  };
   // One hover-preview at a time; opens after a short debounce so quick
   // mouse passes don't flash popovers. Fixed-positioned at the cursor.
   const [preview, setPreview] = useState<{
@@ -321,6 +476,7 @@ export function DocumentViewer({
         className,
       )}
     >
+      <InPlaceContext.Provider value={inPlace}>
       <ReactMarkdown
         remarkPlugins={[
           remarkGfm,
@@ -347,10 +503,14 @@ export function DocumentViewer({
             wikilink: ({ children, ...props }: any) => {
               const target = (props["data-wiki-target"] ?? "") as string;
               const display = (props["data-wiki-display"] ?? target) as string;
-              const exists = !wikiLinkIsBroken(target, previewFor);
+              const exists = previewFor
+                ? !wikiLinkIsBroken(target, previewFor)
+                : !nodes || !!resolveWikiTarget(nodes as any, target);
               return (
+                <>
                 <button
                   type="button"
+                  data-wiki-target={target}
                   className={
                     plainLinks
                       ? "bg-transparent border-0 p-0 m-0 cursor-pointer text-primary underline underline-offset-2 decoration-primary/40 hover:decoration-primary font-normal"
@@ -376,26 +536,13 @@ export function DocumentViewer({
                 >
                   {plainLinks ? display : children}
                 </button>
+                {!plainLinks && <ToggleAfter target={target} />}
+                </>
               );
             },
-            // The editor inserts uploaded videos as the bare asset URL on
-            // its own line — a paragraph whose sole content is a same-origin
-            // asset video URL renders as the <video> player. A paragraph that
-            // is only a bare (gfm-autolinked) YouTube/Vimeo URL renders as
-            // the provider's player; titled links and links in prose don't.
-            p: ({ node, children, ...props }: any) => {
-              const video = classifyVideoParagraph(node?.children);
-              if (video?.kind === "asset") return <AssetVideo src={video.src} />;
-              if (video?.kind === "embed") {
-                return (
-                  <EmbedVideo
-                    embedUrl={video.embedUrl}
-                    provider={video.provider}
-                  />
-                );
-              }
-              return <p {...props}>{children}</p>;
-            },
+            p: ViewerParagraph,
+            li: ViewerLi,
+            input: ViewerInput,
             // Image syntax pointing at a video asset also gets the player;
             // real images keep react-markdown's default <img> rendering.
             img: ({ src, ...props }: any) =>
@@ -425,6 +572,7 @@ export function DocumentViewer({
       >
         {content}
       </ReactMarkdown>
+      </InPlaceContext.Provider>
 
       {preview && (
         <div

@@ -919,6 +919,19 @@ export const config = {
     return process.env.ONBOARDING_ENABLED !== "false";
   },
   /**
+   * Which extra source buttons the first-run "Add more sources" step shows,
+   * as a comma list: `github`, `gdrive`. Default none: Upload files and Skip
+   * only. Turn `github` on once the ContextNest Distill GitHub app is in the
+   * GitHub marketplace, and `gdrive` once Google has approved the Drive app
+   * (Google Drive also needs GOOGLE_DRIVE_CLIENT_ID and _SECRET set).
+   */
+  get ONBOARDING_SOURCE_BUTTONS(): string[] {
+    return (process.env.ONBOARDING_SOURCE_BUTTONS || "")
+      .split(",")
+      .map((v) => v.trim().toLowerCase())
+      .filter(Boolean);
+  },
+  /**
    * Server-side "Distill a site or repo" (PO-1185): the server fetches a public
    * https URL and writes nodes into the caller's nest with the default ontology
    * prompt. Default ON: it runs only with an own model key (distillCredential,
@@ -1472,5 +1485,13 @@ export const config = {
   get IMPORT_IO_CONCURRENCY(): number | undefined {
     const n = parseInt(process.env.IMPORT_IO_CONCURRENCY || "", 10);
     return Number.isFinite(n) && n > 0 ? n : undefined;
+  },
+  /**
+   * How long a nest's document list stays cached (nodes/engine.ts), in ms. Raise it
+   * on a single instance on a network mount, where each refresh reads every file.
+   */
+  get DISCOVERY_TTL_MS(): number {
+    const n = Number(process.env.DISCOVERY_TTL_MS);
+    return Number.isFinite(n) && n > 0 ? n : 30_000;
   },
 };

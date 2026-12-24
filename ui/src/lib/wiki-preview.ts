@@ -1,8 +1,8 @@
 /**
  * Hover-preview helpers for wiki links — pure, framework-free, unit-testable
  * in the node test env. Resolution mirrors WikiLink.checkExists and
- * lib/backlinks: a `[[target]]` matches a node by id, title, or bare slug,
- * case-insensitive.
+ * lib/backlinks: a `[[target]]` matches a node by id, then title, then bare
+ * slug, case-insensitive.
  */
 
 export interface PreviewNode {
@@ -16,22 +16,21 @@ function bareSlug(s: string): string {
   return idx >= 0 ? s.slice(idx + 1) : s;
 }
 
-/** The node a wiki-link target resolves to, or null. */
-export function resolveWikiTarget(
-  nodes: PreviewNode[],
+/** The node a wiki-link target resolves to, or null. An exact id always wins:
+ *  ticks and in-place edits write to what this returns. A path that no longer
+ *  exists (its document moved) follows the slug only when one node has it. */
+export function resolveWikiTarget<T extends Pick<PreviewNode, "id" | "title">>(
+  nodes: T[],
   target: string,
-): PreviewNode | null {
+): T | null {
   const lower = target.trim().toLowerCase();
   if (!lower) return null;
+  const exact =
+    nodes.find((n) => n.id.toLowerCase() === lower) ?? nodes.find((n) => n.title.toLowerCase() === lower);
+  if (exact) return exact;
   const slug = bareSlug(lower);
-  return (
-    nodes.find(
-      (n) =>
-        n.id.toLowerCase() === lower ||
-        n.title.toLowerCase() === lower ||
-        bareSlug(n.id).toLowerCase() === slug,
-    ) ?? null
-  );
+  const bySlug = nodes.filter((n) => bareSlug(n.id).toLowerCase() === slug);
+  return bySlug.length === 1 || slug === lower ? (bySlug[0] ?? null) : null;
 }
 
 export type WikiLinkAction =

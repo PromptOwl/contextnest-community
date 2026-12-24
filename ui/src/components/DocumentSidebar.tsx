@@ -43,6 +43,7 @@ import { NestPinButton } from "./NestPinButton";
 import { railNestRows, railNestDepth } from "../lib/nest-pin";
 import { appRail, type AppPage } from "../lib/pages";
 import { cn } from "@/lib/utils";
+import { noAutofill } from "@/lib/no-autofill";
 
 export interface SidebarNestTarget {
   nestId: string;
@@ -200,6 +201,8 @@ export function DocumentSidebar({
           <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
           <input
             type="search"
+            name="nest-filter"
+            {...noAutofill("search")}
             value={nestFilter}
             onChange={(e) => setNestFilter(e.target.value)}
             placeholder="Filter nests"

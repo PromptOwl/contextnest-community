@@ -214,7 +214,8 @@ describe("Access gaps: a non-member server admin", () => {
     const tok = await oauthToken(app, ops.email, { resource: `${BASE}${deep(N)}`, scope: "nests:read nests:write" });
     const r = await callTool(app, deep(N), "context_ask_nest", { question: "What are the tiers?" }, tok);
     expect(r.isError, r.all.slice(0, 300)).toBe(true);
-    expect(r.all).toMatch(/not found|not accessible|no access/i);
+    // The deep link refuses at the gate, as for any non-member (EX-161).
+    expect(r.all).toMatch(/not found|not accessible|no access|can't open this nest/i);
     expect(model.calls).toHaveLength(0);
     expect(await askRows(ops.userId, N)).toBe(0);
   });

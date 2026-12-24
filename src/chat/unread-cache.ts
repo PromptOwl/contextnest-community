@@ -7,7 +7,7 @@
 /** A summary is served from memory for this long per person, or until
  *  `invalidateChatUnread` drops it because their counts changed. On a Cloud
  *  Storage mount one build can take minutes, so the TTL matches the
- *  document-discovery cache (DISCOVERY_TTL_MS in nodes/engine.ts). */
+ *  document-discovery cache's default (config.DISCOVERY_TTL_MS). */
 export const CACHE_MS = 30_000;
 
 const cache = new Map<string, { at: number; value: unknown }>();

@@ -37,6 +37,9 @@ export interface MappedMember extends SurfaceMember {
   /** The Community user this member maps to (active link or auto-match), or
    *  null. Guests and externals never map, whatever this says. */
   community_user_id: string | null;
+  /** Unlinked only because Slack has not confirmed the email: the same-email
+   *  user counts as present for capture, never as a reader for surfacing. */
+  present_as?: string | null;
 }
 
 export interface GuardInput {
@@ -132,7 +135,8 @@ export function computeGuard(input: GuardInput): GuardResult {
   const externals = members.filter((m) => !m.is_guest && isExternal(m)).length;
   const mapsTo = (m: MappedMember): string | null => (m.is_guest || isExternal(m) || isBot(m) ? null : m.community_user_id);
 
-  const present = new Set(members.map(mapsTo).filter((u): u is string => !!u));
+  const presentAs = (m: MappedMember) => (m.is_guest || isExternal(m) || isBot(m) ? null : (m.community_user_id ?? m.present_as ?? null));
+  const present = new Set(members.map(presentAs).filter((u): u is string => !!u));
   const readersAbsent = [...readerSet].filter((u) => !present.has(u)).length;
   const canRead = (u: string | null) => !!u && (readerSet.has(u) || input.serverAdmins.includes(u));
   const membersNotReaders = members.filter((m) => !canRead(mapsTo(m))).length;

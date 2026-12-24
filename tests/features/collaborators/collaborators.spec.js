@@ -1,5 +1,5 @@
 /**
- * Collaborators Test Suite — CN-COLLAB-001 … CN-COLLAB-038
+ * Collaborators Test Suite — CN-COLLAB-001 … CN-COLLAB-044
  *
  * Page under test: the nest page's Collaborators tab
  * (ui/src/components/nest/CollaboratorsTab.tsx) — what each role sees and can
@@ -767,5 +767,314 @@ test.describe('Collaborators', { tag: ['@regression', '@area-sharing-visibility-
     await owner.page.billingConfirm.click();
     await expect.poll(async () => (await owner.api.collaborator(owner.nest.id, person.email))?.permission, WRITE).toBe('write');
     await expect(owner.page.rowRole(person.email)).toHaveText('Editor', WRITE);
+  });
+
+  // ── Reopening the visibility menu right after a change (PO-1856) ───────────
+
+  /** How long a closing menu fades out in these tests (`slowMenuClose`). */
+  const SLOW_CLOSE_MS = 2_000;
+  /** How long a test waits before it checks again that a menu stayed open. */
+  const STAYS_OPEN_MS = 2_500;
+
+  /**
+   * Skip on a shared deployment: its menu offers team sharing in place of
+   * Organization, so the Private to Organization step is not there.
+   */
+  async function skipOnSharedDeployment(role) {
+    const health = await (await role.page.request.get('/health')).json();
+    test.skip(!!health.shared_deployment, 'A shared deployment offers team sharing in place of Organization.');
+  }
+
+  /**
+   * Hold every PATCH to `url` at the network until `release()`, recording each
+   * body, so the control stays in its saving state as long as a test needs.
+   */
+  async function holdPatch(page, url) {
+    let release = () => {};
+    const released = new Promise((resolve) => {
+      release = resolve;
+    });
+    const bodies = [];
+    const hold = async (route) => {
+      if (route.request().method() !== 'PATCH') return route.fallback();
+      bodies.push(route.request().postDataJSON());
+      await released;
+      await route.continue().catch(() => {});
+    };
+    await page.route(url, hold);
+    cleanups.push(() => page.unroute(url, hold));
+    // Runs first (newest first): a held save is let go before the route goes.
+    cleanups.push(async () => release());
+    return { bodies, release };
+  }
+
+  test('CN-COLLAB-039: Verify that the menu beside the name opens and stays open when clicked again right after a change, and lists Private, Organization and Public (PO-1856 EX-1, EX-4)', { tag: ['@po-1856'] }, async ({ primary_user, commonFunction }) => {
+    const owner = await ownerNest(primary_user, commonFunction, 'collab-header-reopen');
+    await skipOnSharedDeployment(primary_user);
+    const header = owner.page.headerVisibility;
+
+    // Given: the owner of a Private nest chose Organization from the header
+    // menu, and the label shows Organization.
+    await owner.page.gotoNest(owner.nest.id);
+    await owner.page.slowMenuClose(SLOW_CLOSE_MS);
+    await expect(header).toHaveText(/Private/, WRITE);
+    await header.click();
+    await owner.page.openVisibilityOption('org').click();
+    await expect(header).toHaveText(/Organization/, WRITE);
+
+    // When: they click the header control again at once. No API read comes
+    // before this click, so it lands while the menu closed by the change is
+    // still fading out.
+    await header.click();
+
+    // Then: the menu opens.
+    await expect(header).toHaveAttribute('aria-expanded', 'true');
+    await expect(owner.page.openVisibilityMenu).toBeVisible();
+    // Then: it stays open. That is a claim about time, so wait past the end of
+    // the slowed fade-out and look again.
+    await primary_user.page.waitForTimeout(STAYS_OPEN_MS);
+    await expect(header).toHaveAttribute('aria-expanded', 'true');
+    // Then: it lists Private, Organization and Public, in that order.
+    await expect(owner.page.openVisibilityItems).toHaveText([/^Private/, /^Organization/, /^Public/]);
+
+    // A click on the control closes the reopened menu, and one more opens it.
+    await owner.page.clickAtCentre(header);
+    await expect(header).toHaveAttribute('aria-expanded', 'false');
+    await header.click();
+    await expect(header).toHaveAttribute('aria-expanded', 'true');
+
+    // EX-4: Public in the reopened menu asks "Make this nest public?", as
+    // today. Cancel keeps the nest at Organization.
+    await owner.page.openVisibilityOption('public').click();
+    await expect(owner.page.visibilityDialog).toContainText('Make this nest public?');
+    await owner.page.visibilityDialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(owner.page.visibilityDialog).toHaveCount(0);
+    await expect(header).toHaveText(/Organization/);
+    await expect.poll(() => owner.api.visibility(owner.nest.id), WRITE).toBe('org');
+  });
+
+  test('CN-COLLAB-040: Verify that the visibility menu on a document page opens and stays open when clicked again right after a change (PO-1856 EX-2)', { tag: ['@po-1856'] }, async ({ primary_user, commonFunction }) => {
+    const owner = await ownerNest(primary_user, commonFunction, 'collab-compact-reopen', { withDoc: true });
+    await skipOnSharedDeployment(primary_user);
+    const compact = owner.page.compactVisibility;
+
+    // Given: on a document page, the owner of a Private nest chose
+    // Organization from the compact visibility control. Its text label is
+    // hidden below the `sm` width, so read the tier from its aria-label.
+    await owner.page.gotoDocument(owner.nest.id, owner.doc.id);
+    await owner.page.slowMenuClose(SLOW_CLOSE_MS);
+    await expect(compact).toHaveAttribute('aria-label', 'Nest visibility: Private', WRITE);
+    await compact.click();
+    await owner.page.openVisibilityOption('org').click();
+    await expect(compact).toHaveAttribute('aria-label', 'Nest visibility: Organization', WRITE);
+
+    // When: they click the compact control again at once, with no API read
+    // before this click.
+    await compact.click();
+
+    // Then: the menu opens.
+    await expect(compact).toHaveAttribute('aria-expanded', 'true');
+    await expect(owner.page.openVisibilityMenu).toBeVisible();
+    // Then: it stays open past the end of the slowed fade-out.
+    await primary_user.page.waitForTimeout(STAYS_OPEN_MS);
+    await expect(compact).toHaveAttribute('aria-expanded', 'true');
+    await expect(owner.page.openVisibilityItems).toHaveText([/^Private/, /^Organization/, /^Public/]);
+
+    // Its options work: Public asks first, and Cancel keeps Organization.
+    await owner.page.openVisibilityOption('public').click();
+    await expect(owner.page.visibilityDialog).toContainText('Make this nest public?');
+    await owner.page.visibilityDialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(owner.page.visibilityDialog).toHaveCount(0);
+    await expect(compact).toHaveAttribute('aria-label', 'Nest visibility: Organization');
+    await expect.poll(() => owner.api.visibility(owner.nest.id), WRITE).toBe('org');
+  });
+
+  test('CN-COLLAB-041: Verify that the visibility menu does not open while a change is saving, and one click after it saved opens it (PO-1856 EX-3)', { tag: ['@po-1856'] }, async ({ primary_user, commonFunction }) => {
+    const owner = await ownerNest(primary_user, commonFunction, 'collab-header-saving');
+    await skipOnSharedDeployment(primary_user);
+    const page = primary_user.page;
+    const header = owner.page.headerVisibility;
+
+    const { bodies, release } = await holdPatch(page, `**/nests/${owner.nest.id}/visibility`);
+
+    // Given: the owner chose Organization from the header menu and the change
+    // is still saving (spinner on the control, control disabled).
+    await owner.page.gotoNest(owner.nest.id);
+    await expect(header).toHaveText(/Private/, WRITE);
+    await header.click();
+    await owner.page.openVisibilityOption('org').click();
+    await expect(header).toBeDisabled();
+    await expect(owner.page.headerVisibilitySpinner).toBeVisible();
+    // The save is the one held at the network, so the control is saving now.
+    await expect.poll(() => bodies.length, { message: 'the visibility save is held' }).toBe(1);
+    await expect(owner.page.anyMenu).toHaveCount(0);
+
+    // When: they click the control while it saves.
+    await owner.page.clickAtCentre(header);
+
+    // Then: nothing opens.
+    await expect(header).toHaveAttribute('aria-expanded', 'false');
+    await expect(owner.page.openVisibilityMenu).toHaveCount(0);
+
+    // The save goes through: the control is enabled again, the server holds
+    // Organization, and the click made while saving did not open the menu late.
+    release();
+    await expect(header).toBeEnabled(WRITE);
+    await expect.poll(() => owner.api.visibility(owner.nest.id), WRITE).toBe('org');
+    await expect(header).toHaveText(/Organization/);
+    await expect(header).toHaveAttribute('aria-expanded', 'false');
+    await expect(owner.page.openVisibilityMenu).toHaveCount(0);
+
+    // Then: one click after it saved opens the menu, with the three tiers.
+    await header.click();
+    await expect(header).toHaveAttribute('aria-expanded', 'true');
+    await expect(owner.page.openVisibilityMenu).toBeVisible();
+    await expect(owner.page.openVisibilityItems).toHaveText([/^Private/, /^Organization/, /^Public/]);
+    await owner.page.clickAtCentre(header);
+    await expect(header).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  test('CN-COLLAB-042: Verify that the visibility menu on a document page does not open while a change is saving, and one click after it saved opens it (PO-1856 EX-3)', { tag: ['@po-1856'] }, async ({ primary_user, commonFunction }) => {
+    const owner = await ownerNest(primary_user, commonFunction, 'collab-compact-saving', { withDoc: true });
+    await skipOnSharedDeployment(primary_user);
+    const page = primary_user.page;
+    const compact = owner.page.compactVisibility;
+
+    const { bodies, release } = await holdPatch(page, `**/nests/${owner.nest.id}/visibility`);
+    /** The tier each save asked for, held or not. */
+    const saves = () => bodies.map((b) => b?.visibility);
+
+    // Given: on a document page, the owner of a Private nest chose
+    // Organization from the compact visibility control, and the change is
+    // still saving (spinner on the control, control disabled).
+    await owner.page.gotoDocument(owner.nest.id, owner.doc.id);
+    await owner.page.slowMenuClose(SLOW_CLOSE_MS);
+    await expect(compact).toHaveAttribute('aria-label', 'Nest visibility: Private', WRITE);
+    await compact.click();
+    const privateBox = await owner.page.openVisibilityOption('private').boundingBox();
+    await owner.page.openVisibilityOption('org').click();
+    // At once, a second click where Private was, on the menu still fading out.
+    // The raw mouse: a locator click waits for a stable box and misses the fade.
+    await page.mouse.click(privateBox.x + privateBox.width / 2, privateBox.y + privateBox.height / 2);
+    await expect(compact).toBeDisabled();
+    await expect(owner.page.compactVisibilitySpinner).toBeVisible();
+    // The save is the one held at the network, so the control is saving now.
+    await expect.poll(saves, { message: 'the visibility save is held' }).toEqual(['org']);
+    // The menu the choice closed has faded out, so the next click lands on the
+    // saving control alone.
+    await expect(owner.page.anyMenu).toHaveCount(0);
+    // Then: the click on the closing menu chose nothing.
+    await expect(compact).toHaveAttribute('aria-label', 'Nest visibility: Organization');
+    expect(saves(), 'a click on the closing menu sends no second save').toEqual(['org']);
+
+    // When: they click the control while it saves, with the mouse at its
+    // centre, as a person does.
+    await owner.page.clickAtCentre(compact);
+
+    // Then: nothing opens, and no second save is sent.
+    await expect(compact).toHaveAttribute('aria-expanded', 'false');
+    await expect(owner.page.openVisibilityMenu).toHaveCount(0);
+    await expect(owner.page.compactVisibilitySpinner).toBeVisible();
+    expect(saves(), 'only the held save was sent').toEqual(['org']);
+
+    // The save goes through: the control is enabled again, the server and the
+    // label hold Organization, the owner's choice, and the click made while
+    // saving did not open the menu late.
+    release();
+    await expect(compact).toBeEnabled(WRITE);
+    await expect.poll(() => owner.api.visibility(owner.nest.id), WRITE).toBe('org');
+    await expect(compact).toHaveAttribute('aria-label', 'Nest visibility: Organization');
+    await expect(compact).toHaveAttribute('aria-expanded', 'false');
+    await expect(owner.page.openVisibilityMenu).toHaveCount(0);
+    expect(saves(), 'one save in all').toEqual(['org']);
+
+    // Then: one click after it saved, the same kind of click, opens the menu
+    // with the three tiers.
+    await owner.page.clickAtCentre(compact);
+    await expect(compact).toHaveAttribute('aria-expanded', 'true');
+    await expect(owner.page.openVisibilityMenu).toBeVisible();
+    await expect(owner.page.openVisibilityItems).toHaveText([/^Private/, /^Organization/, /^Public/]);
+    await page.keyboard.press('Escape');
+    await expect(compact).toHaveAttribute('aria-expanded', 'false');
+    expect(saves(), 'opening and closing the menu saves nothing').toEqual(['org']);
+  });
+
+  test('CN-COLLAB-043: Verify that the visibility menu does not open while the description written in the Public dialog is saving (PO-1856 EX-3)', { tag: ['@po-1856'] }, async ({ primary_user, commonFunction }) => {
+    const owner = await ownerNest(primary_user, commonFunction, 'collab-description-saving');
+    const page = primary_user.page;
+    const header = owner.page.headerVisibility;
+
+    // Hold the description save (the nest itself, not /visibility), and record
+    // the tier each visibility save asks for.
+    const { bodies, release } = await holdPatch(page, `**/nests/${owner.nest.id}`);
+    const saves = [];
+    page.on('request', (req) => {
+      if (req.method() === 'PATCH' && req.url().endsWith(`/nests/${owner.nest.id}/visibility`)) {
+        saves.push(req.postDataJSON()?.visibility);
+      }
+    });
+
+    // Given: the owner chose Public, wrote a new description in the dialog and
+    // confirmed, and the description is still saving.
+    await owner.page.gotoNest(owner.nest.id);
+    await expect(header).toHaveText(/Private/, WRITE);
+    await header.click();
+    await owner.page.openVisibilityOption('public').click();
+    await owner.page.visibilityDescription.fill('Written in the Public dialog');
+    await owner.page.visibilityConfirm.click();
+    await expect.poll(() => bodies.map((b) => b?.description), { message: 'the description save is held' }).toEqual(['Written in the Public dialog']);
+    // The dialog has faded out, so the next click lands on the control.
+    await expect(owner.page.visibilityDialog).toHaveCount(0);
+    await expect(header, 'the control is off while the description saves').toBeDisabled();
+    await expect(owner.page.headerVisibilitySpinner).toBeVisible();
+
+    // When: they click the control while it saves.
+    await owner.page.clickAtCentre(header);
+
+    // Then: nothing opens, and the visibility save still waits its turn.
+    await expect(header).toHaveAttribute('aria-expanded', 'false');
+    await expect(owner.page.openVisibilityMenu).toHaveCount(0);
+    expect(saves, 'no visibility save before the description is saved').toEqual([]);
+
+    // Both saves go through: the server and the label hold Public.
+    release();
+    await expect.poll(() => owner.api.visibility(owner.nest.id), WRITE).toBe('public');
+    await expect(header).toBeEnabled(WRITE);
+    await expect(header).toHaveText(/Public/);
+    await expect(owner.page.openVisibilityMenu).toHaveCount(0);
+
+    // Then: one click after it saved opens the menu.
+    await owner.page.clickAtCentre(header);
+    await expect(header).toHaveAttribute('aria-expanded', 'true');
+    await expect(owner.page.openVisibilityMenu).toBeVisible();
+    expect(saves, 'one visibility save in all').toEqual(['public']);
+  });
+
+  test("CN-COLLAB-044: Verify that a document's actions menu opens and stays open when its button is clicked again right after it closed, and one more click closes it (PO-1856 EX-6)", { tag: ['@po-1856'] }, async ({ primary_user, commonFunction }) => {
+    const owner = await ownerNest(primary_user, commonFunction, 'collab-actions-reopen', { withDoc: true });
+    const button = owner.page.documentMenu;
+
+    // Given: the actions menu, which is not modal (the visibility menu is),
+    // was just closed by its button and is still fading out.
+    await owner.page.gotoDocument(owner.nest.id, owner.doc.id);
+    await owner.page.slowMenuClose(SLOW_CLOSE_MS);
+    await button.click(WRITE);
+    await expect(button).toHaveAttribute('aria-expanded', 'true');
+    await button.click();
+    await expect(button).toHaveAttribute('aria-expanded', 'false');
+
+    // When: they click the button again at once.
+    await button.click();
+
+    // Then: the menu opens, and is still open past the end of the slowed fade.
+    await expect(button).toHaveAttribute('aria-expanded', 'true');
+    await primary_user.page.waitForTimeout(STAYS_OPEN_MS);
+    await expect(button).toHaveAttribute('aria-expanded', 'true');
+    await expect(owner.page.anyMenu).toBeVisible();
+
+    // Then: one more click on the button closes it.
+    await button.click();
+    await expect(button).toHaveAttribute('aria-expanded', 'false');
+    await expect(owner.page.anyMenu).toHaveCount(0);
   });
 });

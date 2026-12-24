@@ -44,6 +44,7 @@ import { deserializeClient } from "../shared/client-metadata.js";
 import { isAutoPublishStamp } from "../nodes/service.js";
 import { shownStatus, verdictKind } from "./version-service.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
+import { mapLimit } from "../shared/map-limit.js";
 import { taskFieldsOf } from "../nodes/task-fields.js";
 import type { StreamField, StreamFieldChange } from "./stream-phrase.js";
 
@@ -150,20 +151,6 @@ export interface StreamFilters {
 
 const SUMMARY_CHARS = 200;
 const SUMMARY_CONCURRENCY = 8;
-
-/** `Promise.all(items.map(fn))` with at most `limit` in flight; order kept. */
-async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
-  const out = new Array<R>(items.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const i = next++;
-      out[i] = await fn(items[i]);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-  return out;
-}
 /** Facet lists are chips, not reports. */
 const FACET_CAP = 50;
 export const STREAM_MAX_LIMIT = 100;
@@ -231,7 +218,9 @@ export const NOT_ARCHIVED_SQL = `NOT EXISTS (SELECT 1 FROM node_index arc
   WHERE arc.nest_id = v.nest_id AND arc.node_id = v.node_id AND arc.frontmatter_json LIKE '${ARCHIVED_LIKE}')`;
 
 /** Not a chat container: a conversation, or a #channel-tagged direct child of
- *  nodes/channels/ (a plain document filed under channels/ stays). */
+ *  nodes/channels/ (a plain document filed under channels/ stays).
+ *  documentCountsByNest (nests/service.ts) repeats this rule and NOT_ARCHIVED_SQL
+ *  as joins: change both together. */
 export const DOCUMENTS_ONLY_SQL = `(v.node_id NOT LIKE 'nodes/conversations/%'
   AND NOT (v.node_id LIKE 'nodes/channels/%' AND v.node_id NOT LIKE 'nodes/channels/%/%'
     AND EXISTS (SELECT 1 FROM node_tag_index ct

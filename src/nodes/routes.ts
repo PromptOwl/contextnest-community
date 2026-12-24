@@ -15,6 +15,9 @@ import { ValidationError, NotFoundError } from "../shared/errors.js";
 // /nests/:nestId/nodes/:nodeId{.+} in app.ts — covers every node route across
 // this + the annotations + governance routers, so handlers here can trust nodeId.
 import { attributeRequest, readClient } from "../shared/client-metadata.js";
+import { convertSelection, undoConvert } from "./convert.js";
+import { linkedNode } from "./wiki-embeds.js";
+import { linkedReader } from "./served-body.js";
 import { trackEvent } from "../telemetry/tracker.js";
 import { getDb } from "../db/client.js";
 import * as versions from "../governance/version-service.js";
@@ -27,6 +30,7 @@ import {
   canReadNode,
   seesOwnDraft,
   approvedOnlyFor,
+  canReadVersionNumber,
 } from "../governance/access-guard.js";
 import { isNestArchived, isPublicReader, permissionLevel } from "../shared/access.js";
 import { requestBaseUrl } from "../shared/base-url.js";
@@ -45,6 +49,8 @@ import {
 } from "../nests/push-confirmation-service.js";
 import { resolveNodeGrant } from "../governance/grants-service.js";
 import { applyArtifactSandboxHeaders } from "../shared/artifact-sandbox.js";
+import { AWAITING_REVIEW_HTML, readArtifact, versionParam } from "../annotations/service.js";
+import { ARTIFACT_NODE_TYPE } from "../annotations/types.js";
 import {
   nodeToMarkdown,
   isMarkdownFormat,
@@ -162,6 +168,41 @@ function rawNodeBody(c: any, response: any, storedRaw: string | undefined) {
   return c.body(payload, 200, {
     "Content-Type": rawContentType(response.type),
   });
+}
+
+/**
+ * `?format=raw` of an artifact serves bytes that run as a page, so it takes
+ * the same check and the same `?v=N` as `/hosted` (PO-1925, readArtifact):
+ * the approved version (or an earlier release pinned by `v`), a draft or
+ * pending `v` → 404, never approved → 404 with the waiting page. Null: the
+ * stored bytes already ARE what runs (`servedVersion`), serve them as before.
+ * A substituted body carries no stored frontmatter (that block describes the
+ * live copy); rawNodeBody derives no other header from the node.
+ */
+async function rawArtifact(
+  c: any,
+  nestId: string,
+  nodeId: string,
+  userId: string,
+  userEmail: string,
+  response: any,
+  servedVersion: number | null,
+) {
+  const v = versionParam(c.req.query("v"));
+  const missing = () => c.json({ error: "Version not found" }, 404);
+  if (v !== undefined) {
+    const { storage } = await engineCache.get(nestId);
+    if (!(await canReadVersionNumber(nestId, nodeId, userId, userEmail, v, storage))) return missing();
+  }
+  const run = await readArtifact(nestId, nodeId, v);
+  c.header("Cache-Control", "private, no-store");
+  if (run.html === null) {
+    if (v !== undefined && run.refused === "version_not_approved") return missing();
+    applyArtifactSandboxHeaders(c);
+    return c.html(AWAITING_REVIEW_HTML, 404);
+  }
+  if (run.version === null || run.version === servedVersion) return null;
+  return rawNodeBody(c, { ...response, content: run.html }, undefined);
 }
 
 // GET /nests/:nestId/nodes?type=&tag=&status=&limit=
@@ -561,6 +602,52 @@ nodeRoutes.post("/:nodeId{.+}/move", async (c) => {
   return c.json({ ok: true, node: toNodeResponse(node), previousId });
 });
 
+// GET /nests/:nestId/nodes/:nodeId/embed — one linked node as the document
+// page opens it in place (PO-1855): the version this reader gets, its task
+// fields and whether they may edit it. 404 for a node they can't read, the
+// same as one that doesn't exist. MCP twin: context_get { include_links }.
+nodeRoutes.get("/:nodeId{.+}/embed", async (c) => {
+  const nestId = c.req.param("nestId")!;
+  const userId = c.get("userId");
+  const { versions: versionManager } = await engineCache.get(nestId);
+  const ctx = {
+    versionManager,
+    nestId,
+    userId,
+    userEmail: await resolveCallerEmail(userId),
+    capability: c.get("keyCapability"),
+  };
+  // context_get's read, plus the person's own working draft, as the page shows it.
+  const embed = await linkedNode(nestId, c.req.param("nodeId")!, ctx, linkedReader(ctx, { ownDraft: true }));
+  if (!embed) throw new NotFoundError("Not found");
+  return c.json({ embed });
+});
+
+// POST /nests/:nestId/nodes/:nodeId/convert — Make N tasks / Make document
+// (PO-1854): { to: "task", lines } or { to: "document", heading }, with
+// nth when the text repeats. Undo is the
+// same route with { undo: <made, as the convert returned it> }. The MCP twin
+// is context_convert; both call nodes/convert.ts.
+nodeRoutes.post("/:nodeId{.+}/convert", async (c) => {
+  const nestId = c.req.param("nestId")!;
+  const nodeId = c.req.param("nodeId")!;
+  const userId = c.get("userId");
+  const caller = {
+    userId,
+    userEmail: await resolveCallerEmail(userId),
+    capability: c.get("keyCapability"),
+    client: attributeRequest(c, undefined),
+    // An API key is an agent surface, as on POST /nodes; a person's session is not.
+    agent: c.get("apiKeyId") ? { keyId: c.get("apiKeyId") ?? null, keyLabel: c.get("apiKeyLabel") ?? null } : null,
+  };
+  const body = await c.req.json<Record<string, any>>().catch(() => ({}) as Record<string, any>);
+  if (Array.isArray(body.undo)) {
+    return c.json(await undoConvert(nestId, nodeId, body.undo, caller));
+  }
+  if (body.to !== "task" && body.to !== "document") throw new ValidationError('to must be "task" or "document"');
+  return c.json(await convertSelection(nestId, nodeId, { to: body.to, lines: body.lines, heading: body.heading, nth: body.nth }, caller));
+});
+
 // Watchers — "tag a person to this node". Watchers of an agent hear when its
 // output lands for review; watchers of a document hear when the document
 // itself does. Suffix routes, same shape as /revert and /move.
@@ -813,6 +900,10 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
         else delete response.last_edit;
       }
       if (isRawFormat(c)) {
+        if (response.type === ARTIFACT_NODE_TYPE) {
+          const ran = await rawArtifact(c, nestId, nodeId, userId, userEmail, response, approved);
+          if (ran) return ran;
+        }
         return rawNodeBody(c, response, approvedRaw);
       }
       if (isMarkdownFormat(c)) {
@@ -877,6 +968,10 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
     nodeId,
   );
   if (isRawFormat(c)) {
+    if (response.type === ARTIFACT_NODE_TYPE) {
+      const ran = await rawArtifact(c, nestId, nodeId, userId, userEmail, response, node.frontmatter?.version ?? null);
+      if (ran) return ran;
+    }
     // node.rawContent is the exact stored bytes (readDocument and the
     // drift-path loadLatestApprovedNode both come through parseDocument),
     // so frontmatter=1 prepends the block exactly as stored.

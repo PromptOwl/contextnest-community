@@ -7,7 +7,8 @@
  * One global draft for every server-wide option: edits stay local, the title
  * row shows "Unsaved changes" with Discard / Save changes, and each tab with an
  * edited field carries a small dot. Tabs: Basic, Features, Single sign-on
- * (only while OIDC or agent token exchange is on), Hootie, Notifications,
+ * (only while OIDC or agent token exchange is on), Surfaces (only while it is
+ * switched on), Hootie, Notifications,
  * Community sites, Connecting agents, Network & status, License. Community
  * sites are their own resource and save immediately; everything else goes out
  * in one `PATCH /admin/settings` on Save.
@@ -95,6 +96,14 @@ class ServerSettingsPage {
     this.siteActive = page.locator('#site-active');
     this.sitesEmpty = page.getByText('No community sites configured yet.', { exact: false });
 
+    // ── Surfaces (SlackLinksPanel.tsx) ────────────────────────────────────
+    this.quietMinutes = page.locator('#surfaces-quiet');
+    this.slackLinksCard = page.getByTestId('slack-links-card');
+    this.slackLinksError = page.getByTestId('slack-links-error');
+    this.slackLinkRevokeDialog = page.getByRole('alertdialog').filter({ has: page.getByTestId('slack-link-revoke-confirm') });
+    this.slackLinkRevokeConfirm = page.getByTestId('slack-link-revoke-confirm');
+    this.slackLinkRevokeCancel = page.getByTestId('slack-link-revoke-cancel');
+
     // Sonner toasts (mounted at the app root in ui/src/main.tsx)
     this.toasts = page.locator('[data-sonner-toast]');
   }
@@ -171,6 +180,20 @@ class ServerSettingsPage {
 
   siteRemove(name) {
     return this.siteRow(name).getByRole('button', { name: 'Remove this community site' });
+  }
+
+  // ── Surfaces tab: Slack links ───────────────────────────────────────────
+
+  slackLinkRow(id) {
+    return this.page.getByTestId(`slack-link-row-${id}`);
+  }
+
+  slackLinkStatus(id) {
+    return this.page.getByTestId(`slack-link-status-${id}`);
+  }
+
+  slackLinkRevoke(id) {
+    return this.page.getByTestId(`slack-link-revoke-${id}`);
   }
 
   // ── License tab (ui/src/pages/app/settings/LicensePanel.tsx) ────────────

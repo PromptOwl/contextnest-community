@@ -204,7 +204,6 @@ export function runMigrations(db: Database.Database): void {
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       UNIQUE(nest_id, node_id, version)
     );
-    CREATE INDEX IF NOT EXISTS idx_versions_node ON node_versions(nest_id, node_id);
 
     -- Approved version pinning (which version AI tools serve)
     CREATE TABLE IF NOT EXISTS approved_versions (
@@ -3245,6 +3244,18 @@ export function runMigrations(db: Database.Database): void {
     })();
     recordMigration("125_email_gate");
   }
+
+  // 126: the first run's "Pick what this nest is for" (PO-1977): which recipe
+  //   the person picked for the nest Create my nest made. Set by one
+  //   conditional UPDATE before the apply, so two picks from two server
+  //   processes cannot both pass and stack two recipes; cleared again when
+  //   the apply fails, so the person can retry.
+  if (!hasMigration("126_onboarding_recipe_pick")) {
+    const have = new Set((db.prepare("PRAGMA table_info(user_onboarding)").all() as Array<{ name: string }>).map((c) => c.name));
+    if (!have.has("recipe_pick")) db.exec("ALTER TABLE user_onboarding ADD COLUMN recipe_pick TEXT");
+    recordMigration("126_onboarding_recipe_pick");
+  }
+
   // 127: Memory rules (one Memory screen). Shared DDL with Postgres
   //   (src/memory/schema-ddl.ts): the rules, the nest budget and cap, the
   //   ledger; a digest's lines on its deletion request; a distill's source nest.
@@ -3254,6 +3265,29 @@ export function runMigrations(db: Database.Database): void {
       addColumnsIfMissing(db, MEMORY_COLUMNS);
     })();
     recordMigration("127_memory_rules");
+  }
+
+  // 128: covering index for the document list reads (PO-2058). The status,
+  //   last-editor and authorship queries group node_versions per node and read
+  //   version, author and status: served from the index, not the table.
+  //   idx_versions_node is a prefix of UNIQUE(nest_id, node_id, version), so it goes.
+  if (!hasMigration("128_node_versions_read_index")) {
+    db.exec(`
+      DROP INDEX IF EXISTS idx_versions_node;
+      CREATE INDEX IF NOT EXISTS idx_versions_read
+        ON node_versions(nest_id, node_id, version, author, status);
+    `);
+    recordMigration("128_node_versions_read_index");
+  }
+
+  // 129: node_index.assignee (PO-2058). My Work looks tasks up by this column
+  //   instead of LIKE over every frontmatter. Existing rows are filled by the
+  //   start-up backfill 009_backfill_node_index_assignee (JS lowercasing).
+  if (!hasMigration("129_node_index_assignee")) {
+    const cols = (db.prepare("PRAGMA table_info(node_index)").all() as Array<{ name: string }>).map((c) => c.name);
+    if (!cols.includes("assignee")) db.exec("ALTER TABLE node_index ADD COLUMN assignee TEXT");
+    db.exec("CREATE INDEX IF NOT EXISTS idx_node_index_assignee ON node_index(assignee, nest_id)");
+    recordMigration("129_node_index_assignee");
   }
 }
 
