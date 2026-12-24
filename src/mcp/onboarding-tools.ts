@@ -22,6 +22,7 @@
  */
 import { AppError, CodedError } from "../shared/errors.js";
 import {
+  applyMyNestRecipe,
   connectionEvidence,
   createMyNest,
   dismissOnboarding,
@@ -49,13 +50,13 @@ export const ONBOARDING_TOOL_DEFINITIONS = [
   {
     name: "context_onboarding_update",
     description:
-      "Changes the caller's onboarding: `dismiss` closes the welcome screen (Skip), `reopen` shows it again (Getting started), `create_nest` makes the caller's own nest (\"<Name>'s nest\", or `name`) — idempotent.",
+      "Changes the caller's onboarding: `dismiss` closes the welcome screen (Skip), `reopen` shows it again (Getting started), `create_nest` makes the caller's own nest (\"<Name>'s nest\", or `name`) — idempotent. `apply_recipe` puts a recipe on that nest after it exists (the welcome screen's \"Pick what this nest is for\"), once.",
     inputSchema: {
       type: "object" as const,
       properties: {
-        action: { type: "string", enum: ["dismiss", "reopen", "create_nest"], description: "What to do." },
+        action: { type: "string", enum: ["dismiss", "reopen", "create_nest", "apply_recipe"], description: "What to do." },
         name: { type: "string", description: "create_nest only: the nest name. Default \"<Name>'s nest\"." },
-        recipe: { type: "string", description: "create_nest only: a recipe id from context_recipes (product-factory, gtm-factory, operations, ideation) to pre-populate the new nest. Default blank." },
+        recipe: { type: "string", description: "create_nest and apply_recipe: a recipe id from context_recipes (product-factory, gtm-factory, operations, ideation) to pre-populate the new nest. Default blank." },
       },
       required: ["action"],
     },
@@ -144,7 +145,11 @@ export async function handleOnboardingTool(name: string, args: Record<string, an
         const nest = await createMyNest(ctx.userId, typeof args.name === "string" ? args.name : undefined, recipe, ctx.apiKeyId ?? null, true);
         const recipeLine = nest.recipe ? ` ${recipeAppliedText(nest.recipe)}` : recipe && !nest.created ? " The recipe was not applied: it only applies to a nest this call creates." : "";
         return json(`${nest.created ? "Created" : "You already have"} "${nest.name}" (id: ${nest.id}).${recipeLine}`, { nest });
-      } else return 'action must be "dismiss", "reopen" or "create_nest".';
+      } else if (action === "apply_recipe") {
+        if (!ctx.contributorCredential) return "Setting up your nest needs your own full credential (a session, an OAuth grant or a read-write personal key).";
+        const out = await applyMyNestRecipe(ctx.userId, parseRecipeRef(args.recipe), ctx.apiKeyId ?? null, true);
+        return json(out.recipe ? `"${out.nest.name}": ${recipeAppliedText(out.recipe)}` : `"${out.nest.name}" stays blank.`, out);
+      } else return 'action must be "dismiss", "reopen", "create_nest" or "apply_recipe".';
       const state = await getOnboardingState(ctx.userId, ctx.baseUrl);
       return json(`Welcome screen: ${state.show ? "shown" : "not shown"}.`, state);
     }

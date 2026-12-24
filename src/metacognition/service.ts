@@ -646,34 +646,15 @@ export async function costLimitReached(
   };
 }
 
-/** Tell the person who set the agent up, in the app and by email. Best effort. */
+/** Tell the person who set the agent up: an inbox row, which the email gate puts in their digest. Best effort. */
 async function tellCostLimit(nestId: string, agent: MetacognitionAgent, reason: string): Promise<void> {
   const to = agent.created_by;
   const message = `${agent.persona.name} stopped: its monthly cost limit is reached. ${reason}`;
   try {
     const { insertNotification } = await import("../notify/inbox.js");
-    await insertNotification({ nestId, userEmail: to, kind: "agent_cost_limit", subjectId: agent.node_id, message }, { nodeId: agent.node_id });
+    await insertNotification({ nestId, userEmail: to, kind: "agent_cost_limit", subjectId: agent.node_id, message }, { nodeId: agent.node_id, from: to });
   } catch (err) {
     console.error("[metacognition] cost-limit inbox note failed", nestId, err);
-  }
-  try {
-    const { isEmailConfigured, sendEmailToRecipient } = await import("../notify/email.js");
-    if (!isEmailConfigured()) return;
-    const { resolveNestName } = await import("../notify/webhook.js");
-    await sendEmailToRecipient(
-      to,
-      {
-        status: "agent_notify",
-        docTitle: `${agent.persona.name} stopped: monthly cost limit reached`,
-        path: await resolveNestName(nestId),
-        link: `${config.PUBLIC_BASE_URL}/nest/${nestId}`,
-        actor: "ContextNest",
-        note: reason,
-      },
-      { nestId, nodeId: agent.node_id },
-    );
-  } catch (err) {
-    console.error("[metacognition] cost-limit email failed", nestId, err);
   }
 }
 

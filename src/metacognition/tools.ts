@@ -56,7 +56,7 @@ import type { MetacognitionAgent } from "./store.js";
 import { McpPool, MAX_RESULT_CHARS } from "./mcp-client.js";
 import { guardedFetch, readCapped, OutboundTooLargeError, OutboundBlockedError } from "./net.js";
 import { recordOutbound } from "../notify/outbound-log.js";
-import { isEmailConfigured, sendEmailToRecipient } from "../notify/email.js";
+import { isEmailConfigured } from "../notify/email.js";
 import { dispatchEvent, hasAnyConnector } from "../notify/dispatch.js";
 import { buildDocContext, docLink, nestName } from "../governance/title-resolver.js";
 import { resolveNotifyRecipients, openToWholeNest } from "./notify.js";
@@ -955,21 +955,24 @@ async function notify(ctx: ToolContext, input: Record<string, unknown>): Promise
   const skipped: string[] = [];
   let failed = false;
   let roomWhy: "restricted" | "too_many" | null = null;
+  // The email channel is an inbox row per person (`agent_notify`), which the
+  // email gate puts in their next digest (prd-s4 §3.1, D-S4-6): never a direct
+  // email. The digest line shows the subject only, made inert.
   if (cfg.channels.includes("email") && isEmailConfigured()) {
-    const outcome = await sendEmailToRecipient(
-      people.map((p) => p.email),
-      {
-        status: "agent_notify",
-        docTitle: subject,
-        path: doc?.path ?? name,
-        link,
-        actor: label,
-        note: message,
-      },
-      { senderKind: "persona", senderId: persona.email, nestId: ctx.nestId, nodeId, runId: ctx.runId },
-    );
-    if (outcome === "sent") channels.push("email");
-    else if (outcome === "failed") failed = true;
+    try {
+      const { insertNotification } = await import("../notify/inbox.js");
+      const { inertEmailText } = await import("../hootie/inert.js");
+      for (const p of people) {
+        await insertNotification(
+          { nestId: ctx.nestId, userEmail: p.email, kind: "agent_notify", subjectId: nodeId ?? persona.email, message: inertEmailText(subject, MAX_NOTIFY_SUBJECT) },
+          { from: persona.email, nodeId, runId: ctx.runId },
+        );
+      }
+      channels.push("email");
+    } catch (err) {
+      console.error("[metacognition] notify inbox rows failed", ctx.nestId, err instanceof Error ? err.message : err);
+      failed = true;
+    }
   }
   if (cfg.channels.includes("connectors") && (await hasAnyConnector(ctx.nestId, "agent_notify"))) {
     // A channel is a room, not the recipient, and its audience is set per
@@ -998,7 +1001,7 @@ async function notify(ctx: ToolContext, input: Record<string, unknown>): Promise
   }
   if (!channels.length) {
     const why = failed
-      ? "Not sent: the email could not be delivered (the server's mail transport failed). This was recorded; don't retry this run."
+      ? "Not sent: the note could not be queued. This was recorded; don't retry this run."
       : roomWhy === "too_many"
         ? "Not sent: the only way your owner chose is the nest's chat channel, and there are too many people and documents to confirm everyone there can open what this note is about or drew on. Put it in your summary instead. This was recorded."
         : roomWhy
@@ -1022,7 +1025,9 @@ async function notify(ctx: ToolContext, input: Record<string, unknown>): Promise
     },
   });
   return {
-    content: `Sent to ${key === "reviewers" ? `${people.length} reviewer${people.length === 1 ? "" : "s"}` : key} by ${channels.join(" and ")}${failed ? " (the email failed)" : ""}.`,
+    content: channels.includes("email")
+      ? `Queued for ${people.length === 1 ? `${people[0].name || people[0].email}'s` : `${people.length} people's`} next digest${channels.includes("connectors") ? ", and posted to the nest's channel" : ""}.`
+      : `Sent to ${key === "reviewers" ? `${people.length} reviewer${people.length === 1 ? "" : "s"}` : key} by ${channels.join(" and ")}${failed ? " (the email failed)" : ""}.`,
   };
 }
 

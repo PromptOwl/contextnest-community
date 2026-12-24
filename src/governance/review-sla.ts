@@ -38,7 +38,6 @@ import { canOpenNode } from "./mention-notify.js";
 import { buildDocContext } from "./title-resolver.js";
 import { dispatchEvent } from "../notify/dispatch.js";
 import { notifyNestEvent } from "../notify/notify.js";
-import { sendEmailToRecipient } from "../notify/email.js";
 import { insertNotification } from "../notify/inbox.js";
 import { surfacesReviewEvent } from "../surfaces/review-dm-hook.js";
 
@@ -196,22 +195,11 @@ async function notifyEscalation(
     actor: r.requested_by,
     message: line,
   });
-  // skipEmail: the escalated reviewers are emailed directly below, and the
-  // "escalated to you" email is not for the shared team inbox.
+  // skipEmail: the escalated reviewers hear through their inbox rows above
+  // (the email gate's "needs you" email), not the shared team inbox.
   void notifyNestEvent(r.nest_id, `:alarm_clock: ${line}`, undefined, {
     skipEmail: true,
   });
-  void sendEmailToRecipient(recipients, {
-    status: "review_overdue",
-    docTitle: ctx.docTitle,
-    path: ctx.path,
-    link: ctx.link,
-    actor: r.requested_by,
-    version: r.version,
-    // The template already says it passed the SLA and was escalated; a note
-    // would render as "with the note: …", which reads as the submitter's words.
-    note: null,
-  }, { nestId: r.nest_id });
 }
 
 /**

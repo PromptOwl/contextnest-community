@@ -21,6 +21,7 @@ import {
   type PropsWithChildren,
 } from "react";
 import * as api from "../lib/api";
+import { clearFirstRunProgress, firstRunStore } from "../lib/first-run";
 import { DEFAULT_HOOTIE_BRAND, type HootieBrand } from "../lib/api";
 import { initAnalytics, identifyUser } from "../lib/analytics";
 import { setChannelsOn } from "../lib/queries";
@@ -67,6 +68,11 @@ export interface AuthContextValue {
   /** From /health — the server runs the MCP OAuth authorization server, so a
    *  claude.ai / ChatGPT connector can sign each person in (no shared key). */
   mcpOauthEnabled: boolean;
+  /** From /health — mail transport is set up, so sharing can send email
+   *  (the share dialog's welcome-email checkbox shows only then). */
+  emailConfigured: boolean;
+  /** From /health — the sharer's daily welcome-email limit (the share notice names it). */
+  welcomeEmailsPerSharerDay: number;
   /** The server accepts `task` nodes — the board's "+ Add task" makes tasks
    *  (which skip review) rather than documents. */
   typeTaskEnabled: boolean;
@@ -142,6 +148,8 @@ export function AuthProvider({ children }: PropsWithChildren) {
   const [nestOrgVisibility, setNestOrgVisibility] = useState<"owners" | "admins">("owners");
   const [typeTableEnabled, setTypeTableEnabled] = useState(true);
   const [mcpOauthEnabled, setMcpOauthEnabled] = useState(false);
+  const [emailConfigured, setEmailConfigured] = useState(false);
+  const [welcomeEmailsPerSharerDay, setWelcomeEmailsPerSharerDay] = useState(20);
   const [typeTaskEnabled, setTypeTaskEnabled] = useState(false);
   const [typeViewEnabled, setTypeViewEnabled] = useState(false);
   // Default OFF (mirrors config.ts: only an explicit "true" enables), so the
@@ -193,6 +201,8 @@ export function AuthProvider({ children }: PropsWithChildren) {
       setTypeArtifactEnabled(h.type_artifact_enabled !== false);
       setTypeTableEnabled(h.type_table_enabled !== false);
       setMcpOauthEnabled(h.mcp_oauth_enabled === true);
+      setEmailConfigured(h.email_configured === true);
+      if (typeof h.welcome_emails_per_sharer_day === "number") setWelcomeEmailsPerSharerDay(h.welcome_emails_per_sharer_day);
       setTypeTaskEnabled(h.type_task_enabled === true);
       setTypeViewEnabled(h.type_view_enabled === true);
       setHootieEnabled(h.hootie_enabled === true);
@@ -262,6 +272,8 @@ export function AuthProvider({ children }: PropsWithChildren) {
         setTypeArtifactEnabled(h.type_artifact_enabled !== false);
         setTypeTableEnabled(h.type_table_enabled !== false);
         setMcpOauthEnabled(h.mcp_oauth_enabled === true);
+        setEmailConfigured(h.email_configured === true);
+        if (typeof h.welcome_emails_per_sharer_day === "number") setWelcomeEmailsPerSharerDay(h.welcome_emails_per_sharer_day);
         setTypeTaskEnabled(h.type_task_enabled === true);
         setTypeViewEnabled(h.type_view_enabled === true);
         setHootieEnabled(h.hootie_enabled === true);
@@ -432,8 +444,9 @@ export function AuthProvider({ children }: PropsWithChildren) {
     const ssoSession = document.cookie
       .split(";")
       .some((c) => c.trim().startsWith("cnst_sso_session="));
-    // Forget the analytics identity before the page goes away.
+    // Forget the analytics identity and this tab's first-run progress before the page goes away (the SSO path skips api.logout).
     identifyUser(null);
+    clearFirstRunProgress(firstRunStore());
     if (ssoSession) {
       window.location.assign("/auth/oidc/logout");
       return;
@@ -471,6 +484,8 @@ export function AuthProvider({ children }: PropsWithChildren) {
         typeArtifactEnabled,
         typeTableEnabled,
         mcpOauthEnabled,
+        emailConfigured,
+        welcomeEmailsPerSharerDay,
         typeTaskEnabled,
         typeViewEnabled,
         hootieEnabled,

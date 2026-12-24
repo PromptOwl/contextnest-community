@@ -51,6 +51,8 @@ interface Props {
   onEditReview?: () => void;
   /** The Where it opens picker. */
   opensOn: ReactNode;
+  /** "Email the nest", under Who can read it (Email a nest). */
+  email?: ReactNode;
   /** Settings (team chat, fields, danger zone) and the activity log. */
   more: ReactNode;
   /** What `more` holds for this viewer, named after "More settings:"
@@ -385,10 +387,11 @@ export function NestSetupPage(props: Props) {
             </span>
           }
         >
-          {(readOnly || part === "collaborators") && (
+          {(readOnly || part === "collaborators" || props.email) && (
             <div className="space-y-4">
               {readOnly && <p className="text-xs text-muted-foreground">Only an owner or admin changes who can read it and how changes are reviewed.</p>}
               {part === "collaborators" && <div data-testid="nest-setup-people">{props.people}</div>}
+              {props.email}
             </div>
           )}
         </Step>

@@ -4,7 +4,7 @@ import { recordNodeAccess } from "../governance/access-log.js";
 import { parseTaskFieldsFilter, taskFieldsFromInput } from "./task-fields.js";
 import { Hono } from "hono";
 import { parseDocument } from "@promptowl/contextnest-engine";
-import type { AuthEnv } from "../auth/middleware.js";
+import { isAgentCaller, writeCredential, type AuthEnv } from "../auth/middleware.js";
 import { engineCache } from "./engine.js";
 import { bulkUpdateNodes } from "./bulk-update.js";
 import { bulkMoveNodes, bulkDeleteNodes } from "./bulk-actions.js";
@@ -30,6 +30,7 @@ import {
   canReadNode,
   seesOwnDraft,
   approvedOnlyFor,
+  canReadVersionNumber,
 } from "../governance/access-guard.js";
 import { isNestArchived, isPublicReader, permissionLevel } from "../shared/access.js";
 import { requestBaseUrl } from "../shared/base-url.js";
@@ -48,6 +49,8 @@ import {
 } from "../nests/push-confirmation-service.js";
 import { resolveNodeGrant } from "../governance/grants-service.js";
 import { applyArtifactSandboxHeaders } from "../shared/artifact-sandbox.js";
+import { AWAITING_REVIEW_HTML, readArtifact, versionParam } from "../annotations/service.js";
+import { ARTIFACT_NODE_TYPE } from "../annotations/types.js";
 import {
   nodeToMarkdown,
   isMarkdownFormat,
@@ -165,6 +168,41 @@ function rawNodeBody(c: any, response: any, storedRaw: string | undefined) {
   return c.body(payload, 200, {
     "Content-Type": rawContentType(response.type),
   });
+}
+
+/**
+ * `?format=raw` of an artifact serves bytes that run as a page, so it takes
+ * the same check and the same `?v=N` as `/hosted` (PO-1925, readArtifact):
+ * the approved version (or an earlier release pinned by `v`), a draft or
+ * pending `v` → 404, never approved → 404 with the waiting page. Null: the
+ * stored bytes already ARE what runs (`servedVersion`), serve them as before.
+ * A substituted body carries no stored frontmatter (that block describes the
+ * live copy); rawNodeBody derives no other header from the node.
+ */
+async function rawArtifact(
+  c: any,
+  nestId: string,
+  nodeId: string,
+  userId: string,
+  userEmail: string,
+  response: any,
+  servedVersion: number | null,
+) {
+  const v = versionParam(c.req.query("v"));
+  const missing = () => c.json({ error: "Version not found" }, 404);
+  if (v !== undefined) {
+    const { storage } = await engineCache.get(nestId);
+    if (!(await canReadVersionNumber(nestId, nodeId, userId, userEmail, v, storage))) return missing();
+  }
+  const run = await readArtifact(nestId, nodeId, v);
+  c.header("Cache-Control", "private, no-store");
+  if (run.html === null) {
+    if (v !== undefined && run.refused === "version_not_approved") return missing();
+    applyArtifactSandboxHeaders(c);
+    return c.html(AWAITING_REVIEW_HTML, 404);
+  }
+  if (run.version === null || run.version === servedVersion) return null;
+  return rawNodeBody(c, { ...response, content: run.html }, undefined);
 }
 
 // GET /nests/:nestId/nodes?type=&tag=&status=&limit=
@@ -317,12 +355,7 @@ nodeRoutes.post("/", async (c) => {
   // published, whatever the nest's self-publish postures.
   if (c.get("orgContribution") === true && c.get("nestPermission") === "read") {
     assertContributorCreate(body as Record<string, unknown>);
-    await assertNotPushGated({
-      nestId,
-      userId: c.get("userId"),
-      keyId: c.get("apiKeyId") ?? null,
-      agentSurface: false,
-    });
+    await assertNotPushGated({ nestId, userId: c.get("userId"), ...writeCredential(c) });
     const { node, review } = await contributeDocument(
       nestId,
       {
@@ -345,20 +378,21 @@ nodeRoutes.post("/", async (c) => {
     );
   }
 
-  // Agent-write gate. Only an API-key caller is held: a person creating a
-  // document in the web UI authenticates with a session cookie and is exactly
-  // who would be confirming it. Same hold, same 202 contract as bulk publish.
-  const keyId = c.get("apiKeyId") ?? null;
+  // Agent-write gate. Only an agent is held (an API key, or an app signed in
+  // with OAuth): a person creating a document in the web UI authenticates
+  // with a session cookie and is exactly who would be confirming it. Same
+  // hold, same 202 contract as bulk publish.
+  const { keyId, agentSurface: agent } = writeCredential(c);
   // An HTML page sent as a document by an agent is stored as the artifact it
   // is (nodes/html-artifact.ts, PO-1336) — the same guard context_create
-  // applies. API-key callers only, like the hold below: a person who types a
-  // code block into the editor meant a code block.
-  const html = keyId ? htmlWriteGuard({ type: body.type, content: body.content }) : null;
+  // applies. Agents only, like the hold below: a person who types a code
+  // block into the editor meant a code block.
+  const html = agent ? htmlWriteGuard({ type: body.type, content: body.content }) : null;
   if (html) {
     body.content = html.content;
     if (html.type) body.type = html.type;
   }
-  if (keyId) {
+  if (agent) {
     const pending = await holdWriteIfGated({
       nestId,
       userId: c.get("userId"),
@@ -866,6 +900,10 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
         else delete response.last_edit;
       }
       if (isRawFormat(c)) {
+        if (response.type === ARTIFACT_NODE_TYPE) {
+          const ran = await rawArtifact(c, nestId, nodeId, userId, userEmail, response, approved);
+          if (ran) return ran;
+        }
         return rawNodeBody(c, response, approvedRaw);
       }
       if (isMarkdownFormat(c)) {
@@ -930,6 +968,10 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
     nodeId,
   );
   if (isRawFormat(c)) {
+    if (response.type === ARTIFACT_NODE_TYPE) {
+      const ran = await rawArtifact(c, nestId, nodeId, userId, userEmail, response, node.frontmatter?.version ?? null);
+      if (ran) return ran;
+    }
     // node.rawContent is the exact stored bytes (readDocument and the
     // drift-path loadLatestApprovedNode both come through parseDocument),
     // so frontmatter=1 prepends the block exactly as stored.
@@ -981,12 +1023,7 @@ nodeRoutes.patch("/:nodeId{.+}", async (c) => {
   // be someone else's unapproved draft. proposeEdit's own checks decide.
   if (c.get("orgContribution") === true && c.get("nestPermission") === "read") {
     assertContributorPatch(body as Record<string, unknown>);
-    await assertNotPushGated({
-      nestId,
-      userId: c.get("userId"),
-      keyId: c.get("apiKeyId") ?? null,
-      agentSurface: false,
-    });
+    await assertNotPushGated({ nestId, userId: c.get("userId"), ...writeCredential(c) });
     const authorEmail = await getUserEmail(c);
     const { node, version, review } = await proposeEdit(
       nestId,
@@ -1042,7 +1079,7 @@ nodeRoutes.patch("/:nodeId{.+}", async (c) => {
   // read skips the guard (never guess "document" and re-type a task or skill);
   // updateNode reads the node again and reports the error.
   let html: ReturnType<typeof htmlWriteGuard> = null;
-  if (c.get("apiKeyId") && typeof body.content === "string") {
+  if (isAgentCaller(c) && typeof body.content === "string") {
     const { storage } = await engineCache.get(nestId);
     const stored = await storage.readDocument(nodeId).catch(() => null);
     html = stored

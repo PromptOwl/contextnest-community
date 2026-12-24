@@ -74,7 +74,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { selectionState, toggleMany } from "../../../lib/bulk-select";
 import { RenameNestDialog } from "../../../components/RenameNestDialog";
 import { ImportFolderModal } from "../../../components/ImportFolderModal";
-import { ONBOARDING_QUERY_KEY } from "../../../components/WelcomeScreen";
+import { putOnboardingState } from "../../../components/WelcomeScreen";
 import { WelcomeGate, useOnboarding } from "../../../components/WelcomeGate";
 import { Compass } from "lucide-react";
 
@@ -108,7 +108,7 @@ function NestList() {
   const reopenOnboarding = async () => {
     setReopening(true);
     try {
-      queryClient.setQueryData(ONBOARDING_QUERY_KEY, await api.reopenOnboarding());
+      await putOnboardingState(queryClient, await api.reopenOnboarding());
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not open Getting started.");
     } finally {

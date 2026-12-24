@@ -23,7 +23,7 @@
 
 import { test, expect } from '../../src/lib/base_test.js';
 import { samples } from '../../src/lib/roles.js';
-import { ACCOUNT_ROWS } from '../../src/page_factory/app/account_page.js';
+import { accountRows } from '../../src/page_factory/app/account_page.js';
 import { guardAccountWrites } from '../../src/lib/account_stubs.js';
 
 const primaryRole = samples.primary_user ?? null;
@@ -72,7 +72,9 @@ test.describe('Account', { tag: ['@regression', '@area-first-run-and-self-host']
     const me = await whoAmI(primary_user);
     await expect(ac.pageTitle).toContainText('Your Account');
     await expect(ac.pageTitle).toContainText('Who you are on this server.');
-    expect(await ac.rowLabels()).toEqual(ACCOUNT_ROWS);
+    const rows = accountRows(await primary_user.dashboardApi.health());
+    if (rows.includes('Email')) await expect(ac.emailSetting).toBeVisible();
+    expect(await ac.rowLabels()).toEqual(rows);
 
     const shownName = me.name?.trim() || me.email;
     await expect(ac.row('Profile photo')).toContainText(shownName.charAt(0).toUpperCase());
