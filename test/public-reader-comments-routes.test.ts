@@ -211,6 +211,68 @@ describe("PO-26 public reader comments", () => {
     expect((await moderate({ at: `${base}/${r.data.thread.id}`, id: r.data.comment_id }, "rejected", undefined, steward)).status).toBe(409);
   });
 
+  it("a reader cannot reply in a thread they cannot see", async () => {
+    const team = (await byKey(owner, "POST", base, { body: "INTERNAL_NOTE" })).data.thread.id;
+    const waiting = await comment("Rae is waiting");
+    expect((await browser(reader, "POST", `${base}/${team}/comments`, { body: "SNEAKED_IN" })).status).toBe(404);
+    expect((await browser(other, "POST", `${waiting.at}/comments`, { body: "SNEAKED_IN" })).status).toBe(404);
+    expect(await seenBy(owner)).not.toContain("SNEAKED_IN");
+  });
+
+  it("a person who is not signed in cannot comment, also when comments are on", async () => {
+    const res = await app.request(base, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ body: "ANONYMOUS" }),
+    });
+    expect([401, 403]).toContain(res.status);
+    expect(await seenBy(owner)).not.toContain("ANONYMOUS");
+  });
+
+  it("limits: 4,000 characters, 10 waiting comments, 20 posts and edits a day", async () => {
+    expect((await browser(reader, "POST", base, { body: "x".repeat(4001) })).status).toBe(400);
+    const first = await comment("x".repeat(4000));
+    for (let i = 2; i <= 10; i++) await comment(`waiting ${i}`);
+    const eleventh = await browser(reader, "POST", base, { body: "one too many" });
+    expect(eleventh.status).toBe(429);
+    expect(eleventh.data.error).toContain("awaiting steward review");
+    // Another reader has their own allowance.
+    await comment("Otto's", other);
+    // Ten posts so far: ten edits more reach the daily limit.
+    const edit = (n: number) => browser(reader, "POST", `${first.at}/comments/${first.id}/edit`, { body: `edit ${n}` });
+    for (let n = 1; n <= 10; n++) expect((await edit(n)).status).toBe(200);
+    expect((await edit(11)).status).toBe(429);
+  });
+
+  it("Hootie does not post a comment for a public reader, and does for a member", async () => {
+    const { Proposals, confirmBatch, propose } = await import("../src/hootie/confirm.js");
+    const confirmed = async (who: Person) => {
+      const proposals = new Proposals(who.userId);
+      propose({ proposals, turn: { userText: "" } }, {
+        tool: "context_comment",
+        args: { body: "HOOTIE_POST" },
+        nest: { id: nestId, name: "Docs", permission: "read" },
+        title: "Comment on Welcome",
+        fields: [],
+        run: "mention",
+        ref: { node_id: doc, message: "hello" },
+      });
+      const card = (await proposals.commit())!;
+      const out = await confirmBatch({
+        who: { userId: who.userId, email: who.email, baseUrl: "http://localhost" },
+        batch: card.batch,
+        approve: card.actions.map((a) => ({ id: a.id })),
+        strong: false,
+        stillInScope: async () => true,
+      });
+      return out.status === "done" ? out.results[0] : out;
+    };
+    expect(await confirmed(reader)).toMatchObject({ ok: false, text: expect.stringContaining("public reader") });
+    expect(await seenBy(owner)).not.toContain("HOOTIE_POST");
+    expect(await confirmed(member)).toMatchObject({ ok: true });
+    expect(await seenBy(owner)).toContain("HOOTIE_POST");
+  });
+
   it("a reader cannot resolve or reopen a thread", async () => {
     const c = await comment("mine");
     for (const action of ["resolve", "reopen"]) {

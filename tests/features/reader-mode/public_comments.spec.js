@@ -1,151 +1,109 @@
 /**
- * Public Reader Comments E2E Suite — CU-wdqcq01xc2
+ * Public reader comments (PO-26) — CN-READER-007, CN-READER-008
  *
- * Verifies both `nests.public_comments` settings (`off`, `moderated`), anonymous sign-in CTA, pending comment moderation via steward
- * APIs, email masking, and that public readers cannot resolve/reopen threads
- * or enumerate the roster via `/mentionable`.
+ * The Discussion section of the in-app docs reader (ReaderDiscussion.tsx) and
+ * My Work → Reader comments (ReaderCommentRows.tsx).
+ *
+ * primary_user owns each nest; secondary_user reaches it only because it is
+ * Public. A signed-out visitor is normally sent to the docs site, which has no
+ * Discussion; `app=1` keeps them in the app.
  */
-
 import { test, expect } from '../../src/lib/base_test.js';
 import { samples } from '../../src/lib/roles.js';
 
 const primaryRole = samples.primary_user ?? null;
 const secondaryRole = samples.secondary_user ?? null;
 
-test.describe(
-  'Public reader comments', { tag: ['@regression', '@area-public-links-and-reader', '@journey-invited-member', '@journey-nest-owner'] }, () => {
-    test.skip(!primaryRole || !secondaryRole, 'primary_user and secondary_user are required.');
+/** A write on a shared server can take a while to land. */
+const WRITE = { timeout: 60_000 };
+const DOC_BODY = 'Public docs page for comment testing.';
 
-    const cleanups = [];
-    test.afterEach(async () => {
-      while (cleanups.length > 0) {
-        await cleanups.pop()().catch(() => {});
-      }
-    });
+test.describe('Public reader comments', { tag: ['@regression', '@area-public-links-and-reader', '@journey-invited-member', '@journey-nest-owner'] }, () => {
+  test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
+  test.skip(!secondaryRole, 'secondary_user is not configured. See tests/env.template.');
 
-    async function setupPublicReaderNest(commonFunction) {
-      await primaryRole.initialize();
-      await secondaryRole.initialize();
-
-      const ownerApi = primaryRole.readerModeApi;
-      const readerApi = secondaryRole.readerModeApi;
-      test.skip(!(await ownerApi.canCreateNests()), 'Owner cannot create nests.');
-
-      const nest = await ownerApi.createNest(
-        commonFunction.generateEntityName('PublicComments'),
-        'Public reader comment model E2E (safe to delete)',
-      );
-      cleanups.push(() => ownerApi.deleteCreatedNests());
-      cleanups.push(() => ownerApi.settleNotificationsFor(nest.id));
-
-      const doc = await ownerApi.createDoc(nest.id, {
-        title: 'Welcome',
-        content: '# Welcome\n\nPublic docs page for comment testing.\n',
-      });
-      await ownerApi.setVisibility(nest.id, 'public');
-      await ownerApi.setReaderMode(nest.id, true);
-
-      return { ownerApi, readerApi, nest, doc };
+  // Undo steps for this test, run newest first, whatever happened.
+  const cleanups = [];
+  test.afterEach(async () => {
+    while (cleanups.length > 0) {
+      await cleanups.pop()().catch(() => {});
     }
+  });
 
-    test('CN-READER-007 off mode blocks public-reader writes and hides Discussion in ReaderView', { tag: ['@po-26'] }, async ({
-      browser,
-      commonFunction,
-    }) => {
-      const { ownerApi, readerApi, nest, doc } = await setupPublicReaderNest(commonFunction);
+  /** A Public nest in Reader mode with one published page, and its two people signed in. */
+  async function setUp(owner, reader, commonFunction, publicComments) {
+    await owner.initialize();
+    await reader.initialize();
+    const ownerApi = owner.readerModeApi;
+    const readerApi = reader.readerModeApi;
+    test.skip(!(await ownerApi.canCreateNests()), 'This account may not create nests here.');
+    test.skip(await readerApi.isServerAdmin(), 'secondary_user is a server admin on this server, so never a public reader.');
 
-      // Default mode is off
-      const patchRes = await ownerApi.patch(`/nests/${nest.id}/reader-mode`, {
-        enabled: true,
-        public_comments: 'off',
-      });
-      expect(patchRes.ok).toBe(true);
-      expect(patchRes.data?.public_comments).toBe('off');
+    const nest = await ownerApi.createNest(commonFunction.generateEntityName('reader-comments'), 'Reader comments suite (safe to delete)');
+    cleanups.push(() => ownerApi.deleteCreatedNests());
+    cleanups.push(() => ownerApi.settleNotificationsFor(nest.id));
+    const doc = await ownerApi.createDoc(nest.id, { title: 'Welcome', content: `# Welcome\n\n${DOC_BODY}\n` });
+    await ownerApi.setVisibility(nest.id, 'public');
+    const saved = await ownerApi.expectOk('PATCH', `/nests/${nest.id}/reader-mode`, { enabled: true, public_comments: publicComments });
+    expect(saved.public_comments).toBe(publicComments);
+    return { ownerApi, readerApi, nest, doc, notes: `/nests/${nest.id}/nodes/${doc.id}/annotations`, path: `/nest/${nest.id}?doc=${encodeURIComponent(doc.id)}` };
+  }
 
-      // Reader cannot post annotation or legacy comment, nor see /mentionable
-      const postRes = await readerApi.post(`/nests/${nest.id}/nodes/${doc.id}/annotations`, {
-        body: 'Should be refused',
-      });
-      expect(postRes.status).toBe(403);
+  /** Open the page in the docs reader, and its Discussion section. */
+  async function openReader(page, path) {
+    await page.goto(path);
+    await expect(page.getByText(DOC_BODY)).toBeVisible(WRITE);
+    return page.getByRole('region', { name: 'Discussion' });
+  }
 
-      const legacyRes = await readerApi.post(`/nests/${nest.id}/nodes/${doc.id}/comments`, {
-        body: 'Should also be refused',
-      });
-      expect(legacyRes.status).toBe(403);
+  test('CN-READER-007 off: a public reader gets no Discussion and their comments are refused', { tag: ['@po-26'] }, async ({ primary_user, secondary_user, commonFunction }) => {
+    const { readerApi, nest, doc, notes, path } = await setUp(primary_user, secondary_user, commonFunction, 'off');
 
-      const mentionRes = await readerApi.get(`/nests/${nest.id}/mentionable`);
-      expect(mentionRes.status).toBe(403);
+    const loaded = secondary_user.page.waitForResponse((r) => r.request().method() === 'GET' && new URL(r.url()).pathname.endsWith('/annotations'));
+    const discussion = await openReader(secondary_user.page, path);
+    // The section decides whether to show from this answer.
+    expect((await (await loaded).json()).public_comments).toBe('off');
+    await expect(discussion).toHaveCount(0);
 
-      // Anonymous visitor sees no Discussion section
-      const ctx = await browser.newContext({ baseURL: test.info().project.use.baseURL });
-      cleanups.push(() => ctx.close());
-      const page = await ctx.newPage();
-      await page.goto(`/?nest=${nest.id}&doc=${encodeURIComponent(doc.id)}`);
-      await expect(page.locator('#reader-discussion')).toHaveCount(0);
-    });
+    expect((await readerApi.request('POST', notes, { body: 'Refused' })).status).toBe(403);
+    expect((await readerApi.request('POST', `/nests/${nest.id}/nodes/${doc.id}/comments`, { body: 'Refused' })).status).toBe(403);
+    expect((await readerApi.request('GET', `/nests/${nest.id}/mentionable`)).status).toBe(403);
+  });
 
-    test('CN-READER-008 moderated mode holds reader comments for steward approval and masks emails', { tag: ['@po-26'] }, async ({
-      browser,
-      commonFunction,
-    }) => {
-      const { ownerApi, readerApi, nest, doc } = await setupPublicReaderNest(commonFunction);
+  test('CN-READER-008 on: a reader comment waits for the owner, who approves it in My Work, and shows a name but no email', { tag: ['@po-26'] }, async ({ primary_user, secondary_user, commonFunction, browser }) => {
+    const { readerApi, nest, notes, path } = await setUp(primary_user, secondary_user, commonFunction, 'moderated');
+    const text = `Does this work offline? @${primaryRole.email}`;
 
-      await ownerApi.patch(`/nests/${nest.id}/reader-mode`, {
-        enabled: true,
-        public_comments: 'moderated',
-      });
+    const discussion = await openReader(secondary_user.page, path);
+    await discussion.getByLabel('Add a comment').fill(text);
+    await discussion.getByRole('button', { name: 'Post comment' }).click();
+    const mine = discussion.getByRole('listitem').filter({ hasText: text });
+    await expect(mine).toContainText('Awaiting steward review', WRITE);
 
-      // Logged-out visitor sees Discussion + sign-in prompt
-      const anonCtx = await browser.newContext({ baseURL: test.info().project.use.baseURL });
-      cleanups.push(() => anonCtx.close());
-      const anonPage = await anonCtx.newPage();
-      await anonPage.goto(`/?nest=${nest.id}&doc=${encodeURIComponent(doc.id)}`);
-      await expect(anonPage.locator('#reader-discussion')).toBeVisible();
-      await expect(anonPage.locator('#reader-discussion')).toContainText('Sign in');
+    const [thread] = (await readerApi.expectOk('GET', notes)).threads;
+    expect((await readerApi.request('POST', `${notes}/${thread.id}/resolve`, {})).status, 'a reader cannot resolve').toBe(403);
 
-      // Public reader posts a comment mentioning owner — mentions must be empty
-      const createRes = await readerApi.post(`/nests/${nest.id}/nodes/${doc.id}/annotations`, {
-        body: `Question from reader @${primaryRole.email}`,
-      });
-      expect(createRes.status).toBe(201);
-      expect(createRes.data?.mentions).toEqual([]);
-      expect(createRes.data?.thread?.moderationStatus).toBe('pending');
+    const context = await browser.newContext({ baseURL: test.info().project.use.baseURL });
+    cleanups.push(() => context.close());
+    const visitor = await context.newPage();
+    const seen = await openReader(visitor, `${path}&app=1`);
+    await expect(seen.getByRole('link', { name: 'Sign in' })).toBeVisible(WRITE);
+    await expect(seen.getByText(text)).toHaveCount(0);
 
-      const threadId = createRes.data.thread.id;
-      const commentId = createRes.data.thread.comments[0].id;
+    const owner = primary_user.page;
+    await owner.goto('/my-work');
+    await owner.getByTestId('my-work-tab-reader_comments').click(WRITE);
+    const row = owner.getByTestId('my-work-reader-comment').filter({ hasText: nest.name });
+    await expect(row).toContainText(text);
+    await row.getByTestId('my-work-reader-comment-approve').click();
+    await expect(row).toHaveCount(0, WRITE);
 
-      // Reader cannot resolve/reopen the thread
-      const resolveRes = await readerApi.post(
-        `/nests/${nest.id}/nodes/${doc.id}/annotations/${threadId}/resolve`,
-        {},
-      );
-      expect(resolveRes.status).toBe(403);
-
-      // Pending comment is hidden from anonymous readers
-      const anonList = await anonCtx.request.get(
-        `/nests/${nest.id}/nodes/${doc.id}/annotations`,
-      );
-      const anonBody = await anonList.json();
-      expect(anonBody.threads ?? []).toHaveLength(0);
-
-      // Owner sees it in /me/reader-comments and approves it
-      const pendingRes = await ownerApi.get(`/me/reader-comments`);
-      expect(pendingRes.ok).toBe(true);
-      expect(pendingRes.data.comments.some((c) => c.id === commentId)).toBe(true);
-
-      const modRes = await ownerApi.post(
-        `/nests/${nest.id}/nodes/${doc.id}/annotations/${threadId}/comments/${commentId}/moderate`,
-        { decision: 'approved', body: createRes.data.thread.comments[0].body },
-      );
-      expect(modRes.ok).toBe(true);
-
-      // Now anonymous reader sees the approved comment with author email masked
-      const afterList = await anonCtx.request.get(
-        `/nests/${nest.id}/nodes/${doc.id}/annotations`,
-      );
-      const afterBody = await afterList.json();
-      expect(afterBody.threads).toHaveLength(1);
-      expect(afterBody.threads[0].comments[0].author).not.toContain('@');
-    });
-  },
-);
+    const published = (await openReader(visitor, `${path}&app=1`)).getByRole('listitem').filter({ hasText: text });
+    await expect(published).toBeVisible(WRITE);
+    await expect(published).not.toContainText('Awaiting steward review');
+    await expect(published).not.toContainText(secondaryRole.email);
+    const stored = (await (await context.request.get(notes)).json()).threads;
+    expect(stored).toHaveLength(1);
+    expect(stored[0].comments[0].author).not.toContain('@');
+  });
+});

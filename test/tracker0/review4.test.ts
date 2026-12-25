@@ -172,13 +172,12 @@ describe("via_view scope on annotation comments", () => {
     else expect(r.text, `via_view in the text result: ${r.text}`).toContain(VIA);
   });
 
-  it("via_view scope: an anonymous reader of a public nest gets ed's app comment on T1 with no client key", async () => {
+  it("via_view scope: an anonymous reader of a public nest gets neither ed's app comment on T1 (PO-26) nor its via header", async () => {
     const { g, commentId } = await commented("public");
     const r = await annotations(g, null);
     expect(r.status, r.text).toBe(200);
-    const c = commentIn(r.data, commentId);
-    expect(c, `the comment is readable: ${r.text}`).toBeTruthy();
-    expect(c).not.toHaveProperty("client");
+    // The team's own threads are not shown to public readers.
+    expect(commentIn(r.data, commentId)).toBeUndefined();
     expect(r.text).not.toContain(VIA);
   });
 

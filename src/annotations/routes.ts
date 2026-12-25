@@ -168,6 +168,12 @@ export async function handleAnnotationReply(
 
   const origin = await checkCommentWriteGate(c, nestId, nodeId, userId, userEmail, input.body);
 
+  // A reader replies only in a thread they can see: a hidden one answers as
+  // one that isn't there.
+  if (origin === "public_reader" && !(await shownThread(nestId, nodeId, threadId, userId, userEmail))) {
+    throw new NotFoundError(`Thread not found: ${threadId}`);
+  }
+
   // addComment also reopens the thread when it was resolved (for approved replies).
   const thread = await addComment(
     nestId,

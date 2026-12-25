@@ -167,6 +167,7 @@ export const HISTORICAL_MIGRATIONS = [
   "127_memory_rules",
   "128_node_versions_read_index",
   "129_node_index_assignee",
+  "130_public_reader_comments",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
