@@ -3733,6 +3733,7 @@ export interface AgentStep {
 /** A change an agent proposed in a thread: a draft in the review queue (PO-1655). */
 export interface AgentProposal {
   node_id?: string | null;
+  version?: number | null;
   review_id?: string | null;
   title?: string;
   status?: string;

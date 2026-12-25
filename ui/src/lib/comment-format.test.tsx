@@ -10,6 +10,25 @@ describe("applyFormat", () => {
     expect(applyFormat("ab", 1, 1, "bold")).toEqual({ value: "a****b", start: 3, end: 3 });
   });
 
+  it("bold leaves leading and trailing whitespace outside the ** markers", () => {
+    expect(applyFormat("please review the budget today", 18, 25, "bold")).toEqual({
+      value: "please review the **budget** today",
+      start: 20,
+      end: 26,
+    });
+    expect(applyFormat("please review the budget today", 17, 24, "bold")).toEqual({
+      value: "please review the **budget** today",
+      start: 20,
+      end: 26,
+    });
+    expect(applyFormat("please review the budget today", 17, 25, "bold")).toEqual({
+      value: "please review the **budget** today",
+      start: 20,
+      end: 26,
+    });
+    expect(applyFormat("a   b", 1, 4, "bold")).toEqual({ value: "a**   **b", start: 3, end: 6 });
+  });
+
   it("line formats prefix every line the selection touches", () => {
     const v = "intro\none\ntwo\noutro";
     expect(applyFormat(v, 7, 11, "bullet").value).toBe("intro\n- one\n- two\noutro");
@@ -67,6 +86,13 @@ describe("CommentBody", () => {
     expect(h).toContain("<h3>Steps</h3>");
     expect(h).toContain("<ol>");
     expect(h).toContain("<strong>Open</strong>");
+  });
+
+  it("renders bold applied to a selection with a trailing space", () => {
+    const formatted = applyFormat("please review the budget today", 18, 25, "bold").value;
+    const h = html(formatted);
+    expect(h).toContain("<strong>budget</strong>");
+    expect(h).not.toContain("**");
   });
 
   it("keeps a plain comment's line breaks and still styles mentions", () => {
