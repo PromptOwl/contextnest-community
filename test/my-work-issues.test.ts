@@ -1,0 +1,274 @@
+/**
+ * My Work `issues` (PO-2102 server side): a person's whole issue list from
+ * the index in one call — every task assigned to them OR written by them,
+ * finished ones on request, paged by cursor. MCP `context_my_work` and REST
+ * `GET /me/work` take the same options. With no new option the answer is
+ * the same as before (EX-4).
+ */
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { setupTestEnv, createTestApp, registerUser, jsonRequest, resetAuthRateLimit, settleSeals } from "./helpers.js";
+
+type User = Awaited<ReturnType<typeof registerUser>>;
+const MCP_HEADERS = { "Content-Type": "application/json", Accept: "application/json, text/event-stream" };
+
+let env: ReturnType<typeof setupTestEnv>;
+let app: any;
+let owner: User, alice: User, bob: User;
+const nests: string[] = [];
+/** "nest node" keys of what Alice should see. */
+const expected = new Set<string>();
+let doneTask = "";
+let writtenTask = "";
+
+async function create(u: User, nest: string, body: Record<string, unknown>): Promise<string> {
+  const r = await jsonRequest(app, "POST", `/nests/${nest}/nodes`, { content: `# ${body.title}\n`, ...body }, u.apiKey);
+  expect(r.status, JSON.stringify(r.data)).toBeLessThan(300);
+  return r.data.node.id;
+}
+
+async function callTool(apiKey: string, name: string, args: Record<string, unknown>, nest = nests[0]) {
+  const res = await app.request(`/nests/${nest}/mcp`, {
+    method: "POST",
+    headers: { ...MCP_HEADERS, Authorization: `Bearer ${apiKey}` },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+  });
+  const ct = res.headers.get("content-type") || "";
+  const body = ct.includes("application/json")
+    ? await res.json()
+    : JSON.parse((await res.text()).split("\n").find((l: string) => l.startsWith("data: "))!.slice("data: ".length));
+  return {
+    text: String(body?.result?.content?.[0]?.text ?? JSON.stringify(body?.error ?? "")),
+    data: body?.result?.structuredContent,
+    isError: body?.result?.isError === true || !!body?.error,
+  };
+}
+
+const key = (i: { nest_id: string; node_id: string }) => `${i.nest_id} ${i.node_id}`;
+
+/** Count SQL statements issued through the app's DB adapter while `fn` runs. */
+async function countQueries<T>(fn: () => Promise<T>): Promise<{ out: T; queries: number }> {
+  const { getDb } = await import("../src/db/client.js");
+  const db = getDb() as any;
+  const originals = { get: db.get, all: db.all, run: db.run };
+  let queries = 0;
+  for (const m of ["get", "all", "run"] as const) {
+    db[m] = function (...a: any[]) {
+      queries++;
+      return originals[m].apply(this, a);
+    };
+  }
+  try {
+    return { out: await fn(), queries };
+  } finally {
+    Object.assign(db, originals);
+  }
+}
+
+beforeAll(async () => {
+  env = setupTestEnv();
+  app = await createTestApp("key", { ownerEmail: "owner@acme.com" });
+  owner = await registerUser(app, "owner@acme.com", "Owner");
+  await resetAuthRateLimit();
+  alice = await registerUser(app, "alice@acme.com", "Alice");
+  bob = await registerUser(app, "bob@acme.com", "Bob");
+  for (const name of ["Alpha", "Beta", "Gamma"]) {
+    const id = (await jsonRequest(app, "POST", "/nests", { name }, owner.apiKey)).data.nest.id;
+    nests.push(id);
+    for (const u of [alice, bob]) {
+      const r = await jsonRequest(app, "POST", `/nests/${id}/collaborators`, { email: u.email, permission: "write" }, owner.apiKey);
+      expect(r.status, JSON.stringify(r.data)).toBeLessThan(300);
+    }
+  }
+  const [a, b, c] = nests;
+  // Assigned to Alice: 3 open (one tagged with capitals and a parent), 1 done.
+  const parent = await create(owner, a, { title: "Epic", type: "task" });
+  const t1 = await create(owner, a, { title: "Open one", type: "task", assignee: alice.email, tags: ["#Stage:Doing", "Launch"], priority: "high", due: "2027-01-15", parent });
+  const t2 = await create(owner, b, { title: "Open two", type: "task", assignee: alice.email });
+  const t3 = await create(owner, c, { title: "Open three", type: "task", assignee: alice.email });
+  doneTask = await create(owner, b, { title: "Finished", type: "task", assignee: alice.email, tags: ["done"] });
+  // Written by Alice, assigned to Bob.
+  writtenTask = await create(alice, a, { title: "Alice wrote this", type: "task", assignee: bob.email });
+  const w2 = await create(alice, c, { title: "Alice wrote that", type: "task", assignee: bob.email });
+  for (const [n, id] of [[a, t1], [b, t2], [c, t3], [b, doneTask], [a, writtenTask], [c, w2]] as const) expected.add(`${n} ${id}`);
+  // Not hers: a document she wrote (not a task) and Bob's task by the owner.
+  await create(alice, a, { title: "Alice's notes" });
+  await create(owner, b, { title: "Bob's own", type: "task", assignee: bob.email });
+  await settleSeals();
+}, 180_000);
+afterAll(() => env.cleanup());
+
+describe("context_my_work issues", () => {
+  it("EX-1 every task assigned to or written by the person, done included, each once, in one call", async () => {
+    const r = await callTool(alice.apiKey, "context_my_work", { sections: ["issues"], include_done: true });
+    expect(r.isError, r.text).toBe(false);
+    const got = (r.data.issues as any[]).map(key);
+    expect(new Set(got)).toEqual(expected);
+    expect(got).toHaveLength(6);
+    expect(r.data.issues_pagination.has_more).toBe(false);
+    expect(r.data.issues_pagination.next_cursor).toBeNull();
+  });
+
+  it("EX-1 without include_done the finished task stays out", async () => {
+    const r = await callTool(alice.apiKey, "context_my_work", { sections: ["issues"] });
+    const got = (r.data.issues as any[]).map(key);
+    expect(got).toHaveLength(5);
+    expect(got).not.toContain(`${nests[1]} ${doneTask}`);
+  });
+
+  it("EX-2 each item carries the issue fields, tags as stored", async () => {
+    const r = await callTool(alice.apiKey, "context_my_work", { sections: ["issues"], include_done: true });
+    const items = r.data.issues as any[];
+    for (const i of items) {
+      for (const f of ["node_id", "nest_id", "nest_name", "title", "type", "stage", "status", "assignee", "author", "parent", "priority", "due", "created_at", "updated_at", "tags"]) {
+        expect(i, `${i.title} has ${f}`).toHaveProperty(f);
+      }
+      expect(Date.parse(i.created_at)).not.toBeNaN();
+      expect(Date.parse(i.updated_at)).not.toBeNaN();
+    }
+    const one = items.find((i) => i.title === "Open one");
+    expect(one).toMatchObject({ nest_name: "Alpha", type: "task", stage: "doing", status: "open", assignee: alice.email, author: owner.email, priority: "high", due: "2027-01-15" });
+    expect(one.parent).toBeTruthy();
+    // As stored: the leading # kept (not lowercased and stripped as in `assigned`).
+    const { getDb } = await import("../src/db/client.js");
+    const row = (await getDb().get("SELECT frontmatter_json FROM node_index WHERE nest_id = ? AND node_id = ?", [one.nest_id, one.node_id])) as { frontmatter_json: string };
+    expect(one.tags).toEqual(JSON.parse(row.frontmatter_json).tags);
+    expect(one.tags).toContain("#stage:doing");
+    const wrote = items.find((i) => i.node_id === writtenTask);
+    expect(wrote).toMatchObject({ author: alice.email, assignee: bob.email, status: "open" });
+    expect(items.find((i) => i.node_id === doneTask)).toMatchObject({ status: "done" });
+  });
+
+  it("EX-3 the cursor pages through every issue, none twice, none missed", async () => {
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    let pages = 0;
+    do {
+      const r = await callTool(alice.apiKey, "context_my_work", { sections: ["issues"], include_done: true, limit: 2, ...(cursor ? { cursor } : {}) });
+      expect(r.isError, r.text).toBe(false);
+      const items = r.data.issues as any[];
+      expect(items.length).toBeLessThanOrEqual(2);
+      seen.push(...items.map(key));
+      cursor = r.data.issues_pagination.next_cursor;
+      expect(r.data.issues_pagination.has_more).toBe(cursor !== null);
+      pages++;
+    } while (cursor && pages < 10);
+    expect(pages).toBe(3);
+    expect(seen).toHaveLength(6);
+    expect(new Set(seen)).toEqual(expected);
+  });
+
+  it("EX-3 newest first, ties broken by id", async () => {
+    const r = await callTool(alice.apiKey, "context_my_work", { sections: ["issues"], include_done: true });
+    const items = r.data.issues as any[];
+    const sorted = [...items].sort((x, y) => (x.updated_at === y.updated_at ? key(x).localeCompare(key(y)) : x.updated_at < y.updated_at ? 1 : -1));
+    expect(items.map(key)).toEqual(sorted.map(key));
+  });
+
+  it("EX-3 a cursor that is not one we gave is refused", async () => {
+    const r = await callTool(alice.apiKey, "context_my_work", { sections: ["issues"], cursor: "nonsense" });
+    expect(r.isError).toBe(true);
+  });
+
+  it("EX-4 with no new option the answer is unchanged (no issues key, same keys as the default)", async () => {
+    const plain = await callTool(alice.apiKey, "context_my_work", {});
+    expect(plain.isError, plain.text).toBe(false);
+    expect(plain.data).not.toHaveProperty("issues");
+    expect(plain.data).not.toHaveProperty("issues_pagination");
+    // include_done / cursor alone change nothing either: issues is opt-in by name.
+    const withFlags = await callTool(alice.apiKey, "context_my_work", { include_done: true });
+    expect(withFlags.data).toEqual(plain.data);
+    expect(withFlags.text).toEqual(plain.text);
+    const rest = await jsonRequest(app, "GET", "/me/work", undefined, alice.apiKey);
+    expect(rest.data).not.toHaveProperty("issues");
+    expect(Object.keys(rest.data).sort()).toMatchInlineSnapshot(`
+      [
+        "assigned",
+        "assigned_open_total",
+        "items",
+        "mentions",
+        "mentions_pagination",
+        "notifications",
+        "notifications_unread_total",
+        "pagination",
+        "urgent_reviews_total",
+        "waiting",
+        "waiting_on_me_total",
+      ]
+    `);
+  });
+
+  it("EX-7 REST /me/work takes the same options for an API key", async () => {
+    const mcp = await callTool(alice.apiKey, "context_my_work", { sections: ["issues"], include_done: true, limit: 4 });
+    const rest = await jsonRequest(app, "GET", "/me/work?sections=issues&include_done=1&limit=4", undefined, alice.apiKey);
+    expect(rest.status, JSON.stringify(rest.data)).toBe(200);
+    expect(rest.data.issues).toEqual(mcp.data.issues);
+    expect(rest.data.issues_pagination).toEqual(mcp.data.issues_pagination);
+    const next = await jsonRequest(app, "GET", `/me/work?sections=issues&include_done=true&limit=4&cursor=${encodeURIComponent(rest.data.issues_pagination.next_cursor)}`, undefined, alice.apiKey);
+    expect(next.status).toBe(200);
+    expect(new Set([...rest.data.issues, ...next.data.issues].map(key))).toEqual(expected);
+    const bad = await jsonRequest(app, "GET", "/me/work?sections=issues&cursor=nonsense", undefined, alice.apiKey);
+    expect(bad.status).toBe(400);
+  });
+
+  it("EX-5 a task in a nest the person can no longer read is not returned", async () => {
+    const gone = nests[2];
+    const roster = await jsonRequest(app, "GET", `/nests/${gone}/collaborators`, undefined, owner.apiKey);
+    const row = (roster.data.collaborators as any[]).find((c) => c.email === alice.email);
+    expect((await jsonRequest(app, "DELETE", `/nests/${gone}/collaborators/${row.id}`, undefined, owner.apiKey)).status).toBeLessThan(300);
+    await settleSeals();
+    const r = await callTool(alice.apiKey, "context_my_work", { sections: ["issues"], include_done: true });
+    const got = (r.data.issues as any[]).map(key);
+    expect(got).toHaveLength(4);
+    expect(got.some((k) => k.startsWith(`${gone} `))).toBe(false);
+  });
+});
+
+describe("EX-6 the database-call bound", () => {
+  it("60 nests, 20 tasks: issues reads the index, not each nest, within the assigned section's budget", async () => {
+    const { buildMyWork } = await import("../src/me/my-work.js");
+    await resetAuthRateLimit();
+    const carol = await registerUser(app, "carol@acme.com", "Carol");
+    const many: string[] = [];
+    for (let i = 0; i < 60; i++) {
+      const id = (await jsonRequest(app, "POST", "/nests", { name: `Bulk ${i}` }, owner.apiKey)).data.nest.id;
+      many.push(id);
+      expect((await jsonRequest(app, "POST", `/nests/${id}/collaborators`, { email: carol.email, permission: "write" }, owner.apiKey)).status).toBeLessThan(300);
+    }
+    // 20 tasks in 5 of the 60 nests: 10 assigned to Carol, 10 she wrote.
+    for (let i = 0; i < 10; i++) await create(owner, many[i % 5], { title: `For Carol ${i}`, type: "task", assignee: carol.email });
+    for (let i = 0; i < 10; i++) await create(carol, many[i % 5], { title: `By Carol ${i}`, type: "task", assignee: owner.email });
+    await settleSeals();
+    const base = { userId: carol.userId, limit: 50, offset: 0, mentionsLimit: 50, mentionsOffset: 0 };
+    // Warm the per-process caches both paths share.
+    await buildMyWork({ ...base, sections: ["assigned"] });
+    await buildMyWork({ ...base, sections: ["issues"], includeDoneTasks: true });
+    const assigned = await countQueries(() => buildMyWork({ ...base, sections: ["assigned"] }));
+    const issues = await countQueries(() => buildMyWork({ ...base, sections: ["issues"], includeDoneTasks: true }));
+    expect((issues.out as any).issues).toHaveLength(20);
+    expect((assigned.out as any).assigned).toHaveLength(10);
+    console.log(`[EX-6] db calls: assigned (4.7) ${assigned.queries}, issues ${issues.queries}`);
+    // Twice the rows of the 4.7 assigned section, inside its budget plus a
+    // small constant, and nowhere near one call per nest (60).
+    expect(issues.queries).toBeLessThanOrEqual(assigned.queries + 5);
+    expect(issues.queries).toBeLessThan(60);
+  }, 300_000);
+});
+
+describe("migration 130_node_versions_author_index", () => {
+  it("EX-6 node_versions has idx_versions_author on (author, nest_id, node_id), and the author lookup reads it", async () => {
+    const { getDb } = await import("../src/db/client.js");
+    const db = getDb();
+    const cols = (await db.all("PRAGMA index_info(idx_versions_author)")) as Array<{ name: string }>;
+    expect(cols.map((c) => c.name)).toEqual(["author", "nest_id", "node_id"]);
+    const plan = ((await db.all(
+      "EXPLAIN QUERY PLAN SELECT v.nest_id, v.node_id FROM node_versions v WHERE v.author IN (?, ?) AND v.nest_id IN (?, ?)",
+      ["a@x.com", "a@x.com", "n1", "n2"],
+    )) as Array<{ detail: string }>).map((r) => r.detail).join("\n");
+    expect(plan).toContain("idx_versions_author");
+    const pg = readFileSync(join(__dirname, "..", "src", "db", "migrations.postgres.ts"), "utf8");
+    expect(pg).toMatch(/name: "idx_versions_author", on: "node_versions\(author, nest_id, node_id\)"/);
+    expect(pg).toContain(`"130_node_versions_author_index"`);
+  });
+});

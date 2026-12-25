@@ -28,7 +28,7 @@ import { promoteRoutes } from "./stream/promote-routes.js";
 import { approveAlwaysRoutes, decisionRoutes, memoryChannelRoutes, memoryThreadRoutes, nestAgentRoutes } from "./memory/routes.js";
 import { mountMemoryRuleRoutes } from "./memory/rule-routes.js";
 import { agentRoutes } from "./agents/routes.js";
-import { buildMyWork, parseMyWorkPaging, parseMyWorkSections } from "./me/my-work.js";
+import { buildMyWork, parseMyWorkIssues, parseMyWorkPaging, parseMyWorkSections } from "./me/my-work.js";
 import { actingAgentHandle, markMentionDone } from "./mentions/mention-index.js";
 import { readClient } from "./shared/client-metadata.js";
 import { DOC_PINS_OFF, listHomePins } from "./nodes/doc-pins.js";
@@ -2853,14 +2853,19 @@ export function createApp(): Hono<AuthEnv> {
       mentions_limit: c.req.query("mentions_limit"),
       mentions_offset: c.req.query("mentions_offset"),
     });
+    const sections = parseMyWorkSections(c.req.query("sections"));
     return c.json(
       await buildMyWork({
         userId: c.get("userId"),
         ...paging,
-        sections: parseMyWorkSections(c.req.query("sections")),
+        sections,
         actingAs: actingAgentHandle(readClient(c)),
         // ?assigned_done=1 — My Work's "Done" / "All" task filter.
         includeDoneTasks: c.req.query("assigned_done") === "1",
+        // ?sections=issues&include_done=1&cursor=… — MCP's issues options.
+        issues: sections?.includes("issues")
+          ? parseMyWorkIssues({ include_done: c.req.query("include_done"), cursor: c.req.query("cursor") })
+          : undefined,
       }),
     );
   });
