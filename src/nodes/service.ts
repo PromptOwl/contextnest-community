@@ -720,10 +720,10 @@ const MAX_CONSTRUCT_BYTES = 4096;
 
 /** A validated construct block for a node of `type`; null clears it. */
 function constructBlock(value: unknown, type: string | undefined): ConstructBlock | null {
+  if (value === null) return null;
   if (!isRunnableType(type)) {
     throw new ValidationError("construct is only valid for agent and skill nodes");
   }
-  if (value === null) return null;
   if (typeof value !== "object" || Array.isArray(value)) {
     throw new ValidationError("construct must be an object");
   }
@@ -749,6 +749,16 @@ function constructBlock(value: unknown, type: string | undefined): ConstructBloc
 export function storedConstruct(metadata: unknown): ConstructBlock | undefined {
   const c = (metadata as any)?.construct;
   return c && typeof c === "object" && !Array.isArray(c) ? (c as ConstructBlock) : undefined;
+}
+
+/** The construct block of a version's raw bytes, for reads that serve the
+ *  approved version (see fieldsOfRaw). Unparseable → none (fail closed). */
+export function constructOfRaw(nodeId: string, raw: string): ConstructBlock | undefined {
+  try {
+    return storedConstruct(parseDocument(`${nodeId}.md`, raw, nodeId).frontmatter.metadata);
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -935,7 +945,7 @@ export function toNodeResponse(node: ContextNode): NodeResponse {
         : undefined,
     model:
       (fm.metadata as any)?.model != null ? String((fm.metadata as any).model) : undefined,
-    ...(storedConstruct(fm.metadata) ? { construct: storedConstruct(fm.metadata) } : {}),
+    construct: storedConstruct(fm.metadata),
     prime: documentPrimeFlag(fm.metadata),
     always_include: documentAlwaysIncludeFlag(fm.metadata),
     ...(fm.type === "pdf" && fm.pdf ? { pdf: fm.pdf } : {}),
@@ -1544,7 +1554,10 @@ export async function listNodesForCaller(
       const isOwn = own.has(doc.id);
       const servedApproved = (approvedFields && !isOwn) || withheld.has(doc.id);
       const approved = servedApproved ? await loadApproved(doc.id) : null;
-      if (servedApproved) setStoredFields(r, approved ? fieldsOfRaw(doc.id, approved.raw) : {});
+      if (servedApproved) {
+        setStoredFields(r, approved ? fieldsOfRaw(doc.id, approved.raw) : {});
+        r.construct = approved && isRunnableType(r.type) ? constructOfRaw(doc.id, approved.raw) : undefined;
+      }
 
       if ((approvedVersions && !isOwn) || withheld.has(doc.id)) {
         const wanted = (approvedVersions ?? approvedMap)?.get(doc.id);
@@ -2514,8 +2527,8 @@ async function createNodeOnce(
       );
     }
   }
-  const construct = input.construct == null ? null : constructBlock(input.construct, requestedType);
-  const description = input.description === undefined ? "" : normalizeDescription(input.description);
+  const construct = constructBlock(input.construct ?? null, requestedType);
+  const description = normalizeDescription(input.description ?? "");
 
   // Check-then-write must be atomic per node id, or two concurrent creates
   // (two tabs, REST + MCP, an agent retry) both see a free id and the second

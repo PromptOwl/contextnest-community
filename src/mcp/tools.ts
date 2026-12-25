@@ -99,6 +99,7 @@ import { config } from "../config.js";
 import {
   createNode,
   updateNode,
+  constructOfRaw,
   storedConstruct,
   deleteNode,
   deleteFolder,
@@ -1112,6 +1113,11 @@ export const TOOL_DEFINITIONS = [
           type: "object",
           description:
             "Custom field values, field key → value (see context_fields for this nest's fields and their types). Validated against the definitions: select takes one option, multi_select a list of options, user an email on the nest, date YYYY-MM-DD, url an http(s) URL, checkbox true/false, number a number. null clears a field. Computed fields (time in status) can't be set.",
+        },
+        description: {
+          type: "string",
+          maxLength: 500,
+          description: "One-line summary stored in frontmatter (at most 500 characters).",
         },
         construct: CONSTRUCT_PROPERTY,
         ...engineViewProperty("context_create"),
@@ -3367,6 +3373,8 @@ async function runTool(
       const served = await servedBodyFor(ctx, node);
       let body = served?.raw ?? null;
       const draftBody = served?.draft ? body : null;
+      // `whole`: the approved version's raw file is served, so its block is too.
+      const construct = served?.whole ? constructOfRaw(node.id, served.raw) : storedConstruct(node.frontmatter.metadata);
       // Board fields describe the task as it stands now, not a body version —
       // tasks skip review, so the live frontmatter is the answer.
       const fields = settableTaskFields(node.frontmatter.metadata);
@@ -3458,9 +3466,7 @@ async function runTool(
         node.frontmatter.type === "view" ? viewAppLine(viewAppInfo(node.frontmatter.view, node.frontmatter.tags)) : null,
         appFilesLine,
         // Prose only, for the same reason (PO-2043).
-        storedConstruct(node.frontmatter.metadata)
-          ? `**Construct (metadata.construct):** ${JSON.stringify(storedConstruct(node.frontmatter.metadata))}`
-          : null,
+        construct ? `**Construct (metadata.construct):** ${JSON.stringify(construct)}` : null,
         taskFieldLines(fields),
         ...describeFields(fieldValues, fieldDefs).map((l) => `**${l.replace(": ", ":** ")}`),
         hasRelations ? `**Relations:**\n${relationsProse(relations!)}` : null,
@@ -4095,6 +4101,7 @@ async function runTool(
                 ...(args.fields !== undefined ? { fields: args.fields } : {}),
                 ...(args.view !== undefined ? { view: args.view } : {}),
                 ...(args.construct !== undefined ? { construct: args.construct } : {}),
+                ...(args.description !== undefined ? { description: args.description } : {}),
               },
             ],
           },
@@ -4125,6 +4132,7 @@ async function runTool(
             ...(args.fields !== undefined ? { fields: args.fields } : {}),
             ...(args.view !== undefined ? { view: args.view } : {}),
             ...(args.construct !== undefined ? { construct: args.construct } : {}),
+            ...(args.description !== undefined ? { description: args.description } : {}),
           },
           userEmail,
           // publish: false only makes the write stricter (a draft), never looser.

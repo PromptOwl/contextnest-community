@@ -83,6 +83,7 @@ import {
   toNodeResponse,
   bodyOnly,
   withComputedFields,
+  constructOfRaw,
   fieldsOfRaw,
   setStoredFields,
   canSeeEditors,
@@ -837,6 +838,7 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
       let approvedRaw = "";
       // Field values are the approved version's too, never the live draft's.
       setStoredFields(response, {});
+      response.construct = undefined;
       try {
         ({ raw: approvedRaw, version: approved } = await reconstructApproved(
           versionManager,
@@ -846,6 +848,7 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
         ));
         response.content = bodyOnly(nodeId, approvedRaw);
         setStoredFields(response, fieldsOfRaw(nodeId, approvedRaw));
+        response.construct = constructOfRaw(nodeId, approvedRaw);
         await withComputedFields(nestId, [response]);
         // A pdf node's `pdf:` block must describe the same version as the
         // body — the approved one, whose binary is what /pdf serves here —

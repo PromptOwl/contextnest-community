@@ -71,6 +71,8 @@ export interface PushManifestEntry {
   tags: string[];
   /** Single-push GET only: the document body, for the reviewer to read. */
   content?: string;
+  /** Single-push GET only: an agent or skill's construct keys. */
+  construct?: ConstructBlock | null;
 }
 
 /**

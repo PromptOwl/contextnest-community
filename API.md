@@ -758,7 +758,7 @@ So the gate is a checkpoint on documents an agent *creates*, not a general write
 
 ### POST `/nests/:nestId/publish`
 
-The bulk write endpoint. Body: `{ documents?: [{ title, content, type?, tags?, scope? }], context_md? }`.
+The bulk write endpoint. Body: `{ documents?: [{ title, content, type?, tags?, scope?, folder?, description?, schedule?, model?, construct? }], context_md? }`. `schedule`, `model` and `construct` are for agents and skills, with the rules of `POST /nests/:nestId/nodes`; a document with a bad value is listed in `failed` and the rest are written. On a gated nest these values are checked when the push is confirmed, not when it is held.
 
 - **Ungated nest, or a whitelisted key** → applies immediately: `201 { published, context_md_updated, node_ids, skipped, failed }` (unchanged — see §8b for the full contract).
 - **Gated nest, non-whitelisted credential** → held: `202` (identical body from `POST /nests/:id/nodes` when that is held)
@@ -785,7 +785,7 @@ The poll endpoint. **Readable by the submitter (same key/user that pushed) OR a 
 ```json
 {
   "id": "…", "status": "pending|applied|rejected|expired",
-  "nest_name": "…", "doc_count": 3, "manifest": [{ "id", "title", "type", "tags" }],
+  "nest_name": "…", "doc_count": 3, "manifest": [{ "id", "title", "type", "tags", "content", "construct" }],
   "submitter_label": "…", "submitter_email": "…", "submitter_user_id": "…",
   "created_at": "…", "expires_at": "…",
   "decided_by": "…", "decided_at": "…", "applied_node_count": 3
@@ -1471,6 +1471,8 @@ Optional query params, applied before the per-node enrichment:
 - `409` when the derived id is already taken (same folder + same title). The existing document is left untouched — update it, or pick another folder or title. The same title in a *different* folder is still allowed here; MCP `context_create` is stricter and refuses it (see [§9 MCP](#9-mcp)).
 - Optional `schedule` (free-form cron/interval string, opaque to the server) — **only valid when `type` is `agent` or `skill`**; sent on any other type → `400`. Stored in frontmatter metadata and echoed back on every node response. See [§9 `GET /runnables`](#get-nestsnestidrunnables-read).
 - Optional `model` (model id, opaque to the server; 1–128 characters of letters, digits and `. _ : / @ -`, `400` otherwise): the model a runner should use for this agent. Same rules as `schedule`: runnable types only (`400` otherwise), stored in frontmatter `metadata.model`, echoed on node responses, and returned as `agent.model` in the run bundle (`null` when unset, meaning the runner's default).
+- Optional `construct` (object) — an agent or skill's Claude Code frontmatter keys: `name`, `tools`, `allowed-tools`, `reads`, `writes`, `mode`, `drive`, `source`, `runs`. Each value is a string or a list of strings; `drive` is one of `communication`, `organization`, `delegation`, `observation`, `setup`; `runs` is `local` or `cloud`; at most 4 KB as JSON. `400` for anything else, or on any other node type. Stored as `metadata.construct` and echoed on node responses; a read that serves the approved version carries that version's block. MCP `context_create` / `context_update` take the same object, and `context_get` shows it as a prose line.
+- Optional `description` — the frontmatter one-line summary: one line, at most 500 characters (`400` otherwise), as on `PATCH`. `null` is the same as leaving it out. MCP `context_create` takes it too.
 - Optional `prime` (boolean) flags the document as **prime** — it then always requires steward approval, whoever writes it. Owner/admin only; any other caller sending the field gets `403`. Omit to inherit from the nest's `prime_tags`; `false` exempts this document from an otherwise-prime tag. Echoed back on every node response as `prime` (absent when inherited). See `STEWARDSHIP.md → Prime documents`.
 - Optional `always_include` (boolean) — the document-scope **always-include** flag (stored as `metadata.always_include`): `true` pushes this document's approved text to every agent entering the nest, `false` exempts it from an always-include tag. Owner/admin only (`403` otherwise); not a boolean → `400`. An always-include document is also prime. Echoed on node responses as `always_include` (absent when inherited from `always_include_tags`).
 - If stewardship enabled → status defaults `draft`. Else `approved`.
@@ -1570,7 +1572,8 @@ Requires nest write permission.
 - `description` — the frontmatter one-line summary, which the public docs site uses as the page's meta description. Trimmed; one line, at most 500 characters (`400` otherwise). `""` removes it. MCP `context_update` takes the same field.
 - `schedule` — runnable types (`agent`/`skill`) only; sent for any other type → `400`. Send `""` to clear it.
 - `model` — the runner model for this agent; same rules as `schedule` (runnable types only, `""` clears it).
-- `type` — re-type the node in place (the editor's "Turn into…"): `document`, `artifact`, `table`, `agent`, `skill`, `tool`, or any other engine type. Same gate as create — the artifact/table feature flags and the accepted set (`400` otherwise). The body is kept as-is. Converting to `skill` defaults the trigger from the title; converting away from a runnable type drops its `schedule` and `model`.
+- `construct` — an agent or skill's construct keys, validated like create. Replaces the block whole; `null` removes it.
+- `type` — re-type the node in place (the editor's "Turn into…"): `document`, `artifact`, `table`, `agent`, `skill`, `tool`, or any other engine type. Same gate as create — the artifact/table feature flags and the accepted set (`400` otherwise). The body is kept as-is. Converting to `skill` defaults the trigger from the title; converting away from a runnable type drops its `schedule`, `model` and `construct`.
 - `prime` — owner/admin only (`403` otherwise). `true`/`false` set the document-scope flag, `null` clears it back to tag/nest inheritance. An edit that makes the document prime is itself gated, so it lands as a draft awaiting approval.
 - `always_include` — owner/admin only (`403` otherwise). `true`/`false` set the document-scope always-include flag, `null` clears it back to `always_include_tags`. An always-include document is prime, so an edit that makes it always-include is gated the same way — and until that version is approved, nothing new is injected.
 - `fields` — custom field values to set, merged into the stored ones (keys left out are untouched; `null` clears one; clearing a required field → `400`). Same validation as create. A value change seals a version like any edit; a `fields`-only PATCH that changes nothing seals none.

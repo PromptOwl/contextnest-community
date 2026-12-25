@@ -1377,6 +1377,8 @@ export interface PushManifestEntry {
   tags: string[];
   /** Single-push GET only: the document body. */
   content?: string;
+  /** Single-push GET only: an agent or skill's construct keys (tools, writes, …). */
+  construct?: Record<string, string | string[]> | null;
 }
 
 export interface PendingPush {
