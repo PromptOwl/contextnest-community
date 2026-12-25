@@ -128,6 +128,8 @@ Many more test IDs already exist across `ui/src/` (governance dialogs, document 
 | `artifact-preview-frame` | Hosted artifact preview iframe (mounted once, hidden outside Preview) |
 | `raw-markdown-highlights` | Mirror layer under the raw markdown textarea; commented spans are `mark[data-thread-id]` |
 | `document-editor-comments-toggle` | Document top bar: show or hide the comments rail (`aria-pressed`) — `DocumentEditor.tsx` |
+| `document-comments-rail` | The rail beside a document that holds the outline or the comments — `DocumentEditor.tsx` |
+| `document-comments-resize` | The rail's left edge while comments are open: drag, arrow keys or double-click to resize — `DocumentEditor.tsx` |
 | `annotations-panel` | The comments panel — `AnnotationsPanel.tsx` |
 | `annotations-new` | The comment box; absent for someone the panel is read-only for — `AnnotationsPanel.tsx` |
 
