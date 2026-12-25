@@ -65,7 +65,7 @@ describe("the welcome screen, final flow", () => {
       "Ask it something",
       "Pick what this nest is for",
       "Where else should your nest learn from?",
-      "Use your nest from Claude",
+      "Connect your AI tool",
       "Invite a reviewer",
     ]);
     expect(at.every((i) => i >= 0)).toBe(true);

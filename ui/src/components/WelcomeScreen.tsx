@@ -13,9 +13,9 @@
  *      the recipe goes on the nest that already holds the site's drafts
  *   6. Add more sources        — Upload files; GitHub and Google Drive once
  *      the server switches them on (state.sources); Skip for now
- *   7. Connect your AI tool    — the Claude plugin first where it fits, a
- *      custom connector as the fallback, other tools one screen each, the
- *      MCP URL, API keys and every harness under Advanced
+ *   7. Connect your AI tool    — chat apps and coding agents side by side,
+ *      Claude open first (the plugin where it fits, a custom connector as the
+ *      fallback); the MCP URL, API keys and other agents under Advanced
  *   8. Invite a reviewer       — one email field
  *
  * The setup checklist at the top sums up the four things a new nest needs.
@@ -64,7 +64,10 @@ import {
   FIRST_RUN_ROLES,
   FIRST_RUN_STEPS,
   FIRST_RUN_TOOLTIPS,
-  OTHER_TOOLS,
+  AI_TOOL_GROUPS,
+  DEFAULT_AI_TOOL,
+  aiTool,
+  toolSteps,
   UPLOAD_ACCEPT,
   claudeConnectorSteps,
   factPreview,
@@ -93,7 +96,6 @@ import {
   type FirstRunRole,
   type FirstRunStepId,
 } from "../lib/first-run";
-import { harnessById } from "../lib/agent-connect-docs";
 import { HOOTIE_OPEN_EVENT } from "../lib/hootie-panel";
 import { distillPath } from "../lib/distill";
 import { track } from "../lib/analytics";
@@ -253,7 +255,7 @@ function Markdown({ text }: { text: string }) {
 }
 
 /** The connect proof for one open tile: polls while the tile is open and not yet proven. */
-function ConnectionCheck({ tile, nestId }: { tile: HarnessTile; nestId: string }) {
+function ConnectionCheck({ tile, nestId }: { tile: Pick<HarnessTile, "id" | "name" | "clientPattern">; nestId: string }) {
   // The moment the tile opened: only reads after it count for this tile.
   const [since] = useState(() => new Date(Date.now() - 5_000).toISOString());
   const q = useQuery({
@@ -454,18 +456,41 @@ function FactCard({
   );
 }
 
-/** One other AI tool's guided screen, from this repo's harness list. */
-function OtherToolPanel({ id, state }: { id: string; state: OnboardingState }) {
-  const h = harnessById(id);
+/** One AI tool's guided screen: its steps on this server, the key steps as a fallback, and the connect proof. */
+function OtherToolPanel({ id, state, onManageKeys }: { id: string; state: OnboardingState; onManageKeys: () => void }) {
   const nest = state.nest!;
-  if (!h) return null;
+  const tool = aiTool(id);
+  const s = toolSteps(id, {
+    serverUrl: state.server_url,
+    serverMcpUrl: nest.server_mcp_url,
+    nestMcpUrl: nest.mcp_url,
+    oauth: state.mcp_oauth_enabled,
+    openMode: state.open_mode,
+  });
+  if (!tool || !s) return null;
+  const makeKey = (
+    <Button variant="outline" size="sm" onClick={onManageKeys}>
+      Create an API key
+    </Button>
+  );
   return (
-    <Card className="border-dashed" data-testid={`other-tool-${id}`}>
+    <Card data-testid={`other-tool-${id}`}>
       <CardContent className="space-y-3 pt-4">
-        <Markdown text={h.body({ serverUrl: state.server_url, openMode: state.open_mode }, nest.mcp_url)} />
-        <a className="inline-flex items-center gap-1 text-xs text-muted-foreground underline-offset-2 hover:underline" href={h.docs} target="_blank" rel="noopener noreferrer">
-          {h.name} documentation <ExternalLink className="h-3 w-3" />
+        <Markdown text={s.steps} />
+        {s.needsKey && makeKey}
+        {s.keyFallback && (
+          <details className="text-sm" data-testid={`other-tool-key-${id}`}>
+            <summary className="cursor-pointer text-muted-foreground underline-offset-2 hover:underline">Sign-in not working? Use an API key instead.</summary>
+            <div className="mt-3 space-y-3">
+              <Markdown text={s.keyFallback} />
+              {makeKey}
+            </div>
+          </details>
+        )}
+        <a className="inline-flex items-center gap-1 text-xs text-muted-foreground underline-offset-2 hover:underline" href={s.docs} target="_blank" rel="noopener noreferrer">
+          {tool.name} documentation <ExternalLink className="h-3 w-3" />
         </a>
+        <ConnectionCheck tile={tool} nestId={nest.id} />
       </CardContent>
     </Card>
   );
@@ -537,7 +562,7 @@ export function WelcomeScreen({ state, logoUrl, userName, userEmail, onOpenNest,
   const [uploaded, setUploaded] = useState(kept?.uploaded ?? 0);
   // 7. connect
   const [openTile, setOpenTile] = useState<string | null>(null);
-  const [otherTool, setOtherTool] = useState<string | null>(null);
+  const [tool, setTool] = useState<string>(DEFAULT_AI_TOOL);
   const [harness, setHarness] = useState<HarnessKind>("local");
   // 8. invite
   const [reviewer, setReviewer] = useState("");
@@ -990,47 +1015,51 @@ export function WelcomeScreen({ state, logoUrl, userName, userEmail, onOpenNest,
               <p className="text-sm text-muted-foreground">Build your nest first.</p>
             ) : (
               <div className="space-y-4">
-                <Card data-testid="welcome-connect-claude">
-                  <CardContent className="space-y-3 pt-4">
-                    {pluginFirst ? (
-                      <>
-                        <Markdown text={CLAUDE_PLUGIN_STEPS} />
-                        <details className="text-sm" data-testid="welcome-connect-fallback">
-                          <summary className="cursor-pointer text-muted-foreground underline-offset-2 hover:underline">Can’t add plugins at work? Set up a custom connector instead.</summary>
-                          <div className="mt-3 space-y-3">
-                            <Markdown text={claudeConnectorSteps({ serverMcpUrl: nest.server_mcp_url, nestMcpUrl: nest.mcp_url, oauth: state.mcp_oauth_enabled, openMode: state.open_mode })} />
-                          </div>
-                        </details>
-                      </>
-                    ) : (
-                      <Markdown text={claudeConnectorSteps({ serverMcpUrl: nest.server_mcp_url, nestMcpUrl: nest.mcp_url, oauth: state.mcp_oauth_enabled, openMode: state.open_mode })} />
-                    )}
-                    {claudeTile && <ConnectionCheck tile={claudeTile} nestId={nest.id} />}
-                  </CardContent>
-                </Card>
-
-                <div className="space-y-2">
-                  <p className="text-xs font-medium text-muted-foreground">Other AI tools</p>
-                  <div className="flex flex-wrap gap-2" role="tablist" aria-label="Other AI tools">
-                    {OTHER_TOOLS.map((t) => (
-                      <button
-                        key={t.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={otherTool === t.id}
-                        onClick={() => setOtherTool(otherTool === t.id ? null : t.id)}
-                        className={cn("rounded-md border px-3 py-1.5 text-sm hover:bg-muted/50", otherTool === t.id && "border-primary bg-muted/40")}
-                        data-testid={`welcome-tool-${t.id}`}
-                      >
-                        {t.name}
-                      </button>
-                    ))}
+                {AI_TOOL_GROUPS.map((g) => (
+                  <div key={g.label} className="space-y-2">
+                    <p className="text-xs font-medium text-muted-foreground">{g.label}</p>
+                    <div className="flex flex-wrap gap-2" role="group" aria-label={g.label}>
+                      {g.tools.map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          aria-pressed={tool === t.id}
+                          onClick={() => setTool(t.id)}
+                          className={cn("rounded-md border px-3 py-1.5 text-sm hover:bg-muted/50", tool === t.id && "border-primary bg-muted/40")}
+                          data-testid={`welcome-tool-${t.id}`}
+                        >
+                          {t.name}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                  {otherTool && <OtherToolPanel key={otherTool} id={otherTool} state={state} />}
-                </div>
+                ))}
+
+                {tool === DEFAULT_AI_TOOL ? (
+                  <Card data-testid="welcome-connect-claude">
+                    <CardContent className="space-y-3 pt-4">
+                      {pluginFirst ? (
+                        <>
+                          <Markdown text={CLAUDE_PLUGIN_STEPS} />
+                          <details className="text-sm" data-testid="welcome-connect-fallback">
+                            <summary className="cursor-pointer text-muted-foreground underline-offset-2 hover:underline">Can’t add plugins at work? Set up a custom connector instead.</summary>
+                            <div className="mt-3 space-y-3">
+                              <Markdown text={claudeConnectorSteps({ serverMcpUrl: nest.server_mcp_url, nestMcpUrl: nest.mcp_url, oauth: state.mcp_oauth_enabled, openMode: state.open_mode })} />
+                            </div>
+                          </details>
+                        </>
+                      ) : (
+                        <Markdown text={claudeConnectorSteps({ serverMcpUrl: nest.server_mcp_url, nestMcpUrl: nest.mcp_url, oauth: state.mcp_oauth_enabled, openMode: state.open_mode })} />
+                      )}
+                      {claudeTile && <ConnectionCheck tile={claudeTile} nestId={nest.id} />}
+                    </CardContent>
+                  </Card>
+                ) : (
+                  <OtherToolPanel key={tool} id={tool} state={state} onManageKeys={onManageKeys} />
+                )}
 
                 <details className="text-sm" data-testid="welcome-connect-advanced">
-                  <summary className="cursor-pointer text-muted-foreground underline-offset-2 hover:underline">Advanced: MCP, API keys and every agent</summary>
+                  <summary className="cursor-pointer text-muted-foreground underline-offset-2 hover:underline">Advanced: MCP, API keys and other agents</summary>
                   <div className="mt-3 space-y-3">
                     <HarnessStep
                       value={harness}

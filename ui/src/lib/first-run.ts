@@ -11,13 +11,14 @@
  *   4. Ask it something         — Hootie answers from the nest
  *   5. Pick what this nest is for — one of five recipe cards, the role's pre-picked
  *   6. Add more sources         — Upload files, GitHub, Google Drive, Skip
- *   7. Connect your AI tool     — the Claude plugin first, a custom connector as fallback
+ *   7. Connect your AI tool     — pick a chat app or a coding agent; Claude is open first
  *   8. Invite a reviewer        — one email field
  *
  * "Later, not now": Slack is suggested only once the nest is a few days old.
  * The setup checklist sums up the four things a new nest needs.
  */
 
+import { harnessById, renderSignIn } from "./agent-connect-docs";
 import { appliedSummary, type RecipeApplied } from "./recipes";
 
 export type FirstRunStepId = "website" | "learn" | "check" | "ask" | "recipe" | "sources" | "connect" | "invite";
@@ -36,7 +37,7 @@ export const FIRST_RUN_STEPS: readonly FirstRunStep[] = [
   { id: "ask", title: "Ask it something", description: "Ask a question about your company and see which approved fact the answer used." },
   { id: "recipe", title: "Pick what this nest is for", description: "We add the folders, starter pages and board for that work." },
   { id: "sources", title: "Where else should your nest learn from?", description: "Add the files your team already uses, and we’ll turn them into pages in your nest." },
-  { id: "connect", title: "Use your nest from Claude", description: "Add the ContextNest plugin in Claude, then press Connect to sign in. It takes about a minute." },
+  { id: "connect", title: "Connect your AI tool", description: "Pick a tool you already use, so it can answer from your nest. It takes about a minute." },
   { id: "invite", title: "Invite a reviewer", description: "Who should double-check facts?" },
 ];
 
@@ -255,12 +256,74 @@ export function claudeConnectorSteps(ctx: ConnectorContext): string {
   ].join("\n");
 }
 
-/** The other AI tools that get one guided screen each: ids in this repo's harness list (agent-connect-docs.ts). */
-export const OTHER_TOOLS = [
-  { id: "chatgpt", name: "ChatGPT" },
-  { id: "gemini-cli", name: "Gemini" },
-  { id: "cursor", name: "Cursor" },
-] as const;
+export interface AiTool {
+  id: string;
+  name: string;
+  /** Matches what the tool calls itself in the connect proof. */
+  clientPattern: RegExp;
+}
+
+/**
+ * The tools of the connect step, all shown at once. Claude has its own card;
+ * every other id is in this repo's harness list (agent-connect-docs.ts).
+ */
+export const AI_TOOL_GROUPS: ReadonlyArray<{ label: string; tools: readonly AiTool[] }> = [
+  {
+    label: "Chat apps",
+    tools: [
+      { id: "claude", name: "Claude", clientPattern: /claude/i },
+      { id: "chatgpt", name: "ChatGPT", clientPattern: /chatgpt|openai/i },
+    ],
+  },
+  {
+    label: "Coding agents",
+    tools: [
+      { id: "claude-code", name: "Claude Code", clientPattern: /claude/i },
+      { id: "codex", name: "Codex", clientPattern: /codex/i },
+      { id: "antigravity", name: "Antigravity", clientPattern: /antigravity/i },
+      { id: "cursor", name: "Cursor (now Grok Build)", clientPattern: /cursor|grok/i },
+      { id: "vscode", name: "VS Code", clientPattern: /visual studio code|vs ?code|copilot/i },
+      { id: "gemini-cli", name: "Gemini CLI", clientPattern: /gemini/i },
+      { id: "opencode-mcp", name: "OpenCode", clientPattern: /opencode/i },
+    ],
+  },
+];
+
+export const DEFAULT_AI_TOOL = "claude";
+
+export function aiTool(id: string): AiTool | undefined {
+  return AI_TOOL_GROUPS.flatMap((g) => g.tools).find((t) => t.id === id);
+}
+
+export interface ToolStepsContext extends ConnectorContext {
+  /** The server's public base URL. */
+  serverUrl: string;
+}
+
+export interface ToolSteps {
+  /** What to do in the tool, as markdown. */
+  steps: string;
+  /** The steps name an API key, so the screen offers to make one. */
+  needsKey: boolean;
+  /** The API key steps, for a coding agent whose sign-in does not work. */
+  keyFallback: string | null;
+  docs: string;
+}
+
+/**
+ * One tool's steps on this server: sign-in when the server offers it (no key
+ * to paste), an API key when it does not, neither in open mode. Null for an
+ * id that is not in the harness list (Claude has claudeConnectorSteps).
+ */
+export function toolSteps(id: string, ctx: ToolStepsContext): ToolSteps | null {
+  const h = harnessById(id);
+  if (!h) return null;
+  const byKey = h.body({ serverUrl: ctx.serverUrl, openMode: ctx.openMode }, ctx.nestMcpUrl);
+  if (ctx.openMode) return { steps: byKey, needsKey: false, keyFallback: null, docs: h.docs };
+  const signIn = ctx.oauth ? renderSignIn(h, ctx.serverUrl, pluginFits(ctx.serverUrl)) : null;
+  if (!signIn) return { steps: byKey, needsKey: true, keyFallback: null, docs: h.docs };
+  return { steps: signIn, needsKey: false, keyFallback: h.kind === "chat" ? null : byKey, docs: h.docs };
+}
 
 // ─── 8. Invite a reviewer ───────────────────────────────────────────────────
 

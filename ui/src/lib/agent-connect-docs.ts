@@ -22,8 +22,8 @@
  *    `/.well-known/*` 404s and those harnesses cannot connect. This panel's
  *    bodies still describe the key path, so `support: "oauth-only"` entries
  *    (Perplexity) still read "not yet": their sign-in path against this AS has
- *    not been verified here. The welcome screen (lib/onboarding.ts) gives the
- *    sign-in steps for the clients whose OAuth path is confirmed.
+ *    not been verified here. The welcome screen gives the sign-in steps: each
+ *    entry's `signIn` here, and lib/onboarding.ts for its agent tiles.
  *
  * Adding a harness: append one entry to HARNESSES. Add its id to the coverage
  * test so removal is deliberate rather than accidental.
@@ -66,6 +66,15 @@ export interface Harness {
   support: HarnessSupport;
   /** Markdown body. Must never contain key material. */
   body: (ctx: ConnectDocsContext, mcpUrl: string) => string;
+  /**
+   * The steps when this server signs people in (MCP_OAUTH_ENABLED): the tool
+   * opens the sign-in page, so no key is named. The welcome screen shows
+   * these; the Settings panel still shows `body`. Absent when no sign-in path
+   * is documented by the vendor. `plugin` is true on the one server the
+   * published ContextNest plugins connect to: a tool with an install command
+   * for its plugin or extension leads with that there.
+   */
+  signIn?: (mcpUrl: string, plugin: boolean) => string;
 }
 
 /**
@@ -113,6 +122,8 @@ function renderBody(...lines: (string | null)[]): string {
 
 const KEY_PLACEHOLDER = "<your ContextNest API key>";
 const KEY_ENV = "CONTEXTNEST_API_KEY";
+/** Holds the published plugins. Their MCP config names nest.promptowl.ai. */
+const PLUGIN_REPO = "PromptOwl/ContextNest";
 
 /**
  * The stock paragraph for a surface that only drives an OAuth client. Says
@@ -173,24 +184,32 @@ export const HARNESSES: Harness[] = [
     id: "chatgpt",
     name: "ChatGPT",
     kind: "chat",
-    where: "Settings → Security and login → Developer mode",
+    where: "Plugins → + → Add custom MCP server",
+    open: "https://chatgpt.com/plugins",
     docs: "https://developers.openai.com/plugins/deploy/connect-chatgpt",
     support: "header",
     body: (ctx, mcp) =>
       renderBody(
-        "1. Open **Settings → Security and login** and turn on **Developer mode**.",
-        "2. Go to the **Plugins** page and click the **+** button.",
-        "3. Give it a name and description you'll recognise in the tools menu later.",
-        `4. Under **Connection**, paste the MCP server URL \`${mcp}\` — including the \`/mcp\` path.`,
-        "5. Create the connection, then add it from the **tools menu** in a new conversation.",
+        "1. In ChatGPT on the web, open **Plugins**, click **+** and choose **Add custom MCP server**.",
+        "2. Give it a name and description you'll recognise later.",
+        `3. Under **Connection**, paste the server URL \`${mcp}\`, including the \`/mcp\` path.`,
+        "4. Accept the risk warning and click **Create as a plugin**.",
+        "5. Install the plugin. In a new chat, type **@** and pick it.",
         "",
-        "Developer mode is available on Plus, Pro, Business, Enterprise and Edu — not on the free tier. Public HTTPS is required.",
+        "Your ChatGPT plan or workspace decides whether you can add a custom server. Public HTTPS is required.",
         ctx.openMode ? null : "",
         ctx.openMode
           ? null
           : "> **This surface may not connect yet.** The connection step takes a URL and discovers the server's own authentication; OpenAI documents no field for a fixed API key or `Authorization` header. If the connection fails asking you to sign in, this server has no OAuth authorization server to offer it — use one of the command-line harnesses instead.",
+      ),
+    signIn: (mcp) =>
+      renderBody(
+        "1. In ChatGPT on the web, open **Plugins**, click **+** and choose **Add custom MCP server**.",
+        `2. Name it \`ContextNest\` and paste \`${mcp}\` as the server URL. For authentication, choose **OAuth**.`,
+        "3. Accept the risk warning, click **Create as a plugin**, and sign in here as yourself.",
+        "4. In a new chat, type **@**, pick ContextNest and ask a question about your company to check it works.",
         "",
-        "> ChatGPT renamed this surface in July 2026. Older guides point at **Settings → Connectors → Advanced**, which no longer exists.",
+        "If you don't see **Add custom MCP server**, your ChatGPT plan or workspace doesn't allow it. Ask your workspace admin.",
       ),
   },
   {
@@ -256,6 +275,25 @@ export const HARNESSES: Harness[] = [
         "",
         "A session started before the server was added must be restarted; a fresh session picks it up automatically.",
       ),
+    signIn: (mcp, plugin) =>
+      plugin
+        ? renderBody(
+            `1. In Claude Code, type \`/plugin install contextnest --marketplace ${PLUGIN_REPO}\`.`,
+            "2. Type `/reload-plugins`, then `/mcp`. Choose **contextnest**, then **Authenticate**, and sign in here as yourself.",
+            "3. Ask Claude Code a question about your company to check it works.",
+            "",
+            `On an older Claude Code, type \`/plugin marketplace add ${PLUGIN_REPO}\` first, then \`/plugin install contextnest@contextnest\`.`,
+          )
+        : renderBody(
+            "1. In a terminal, run:",
+            "",
+            "   ```bash",
+            `   claude mcp add --transport http --scope user contextnest ${mcp}`,
+            "   ```",
+            "",
+            "2. Start `claude`, type `/mcp`, choose **contextnest**, then **Authenticate**. Sign in here as yourself.",
+            "3. Ask Claude Code a question about your company to check it works.",
+          ),
   },
   {
     id: "codex",
@@ -283,6 +321,95 @@ export const HARNESSES: Harness[] = [
         ctx.openMode
           ? null
           : "Codex reads the token from the environment and sends it as an `Authorization: Bearer` header, so the value never lands in the config file.",
+      ),
+    signIn: (mcp) =>
+      renderBody(
+        "1. In a terminal, run:",
+        "",
+        "   ```bash",
+        `   codex mcp add contextnest --url ${mcp}`,
+        "   ```",
+        "",
+        "2. Codex opens a sign-in page in your browser. Sign in here as yourself. If no page opens, run `codex mcp login contextnest`.",
+        "3. Start a new Codex session and ask a question about your company to check it works.",
+        "",
+        "The ChatGPT desktop app, the Codex command line and the Codex editor extension share this setting, so you add it once.",
+      ),
+  },
+  {
+    id: "antigravity",
+    name: "Google Antigravity",
+    kind: "cli",
+    where: "Plugins → Installed → MCP Servers, or ~/.gemini/config/mcp_config.json",
+    docs: "https://antigravity.google/docs/mcp/",
+    support: "header",
+    body: (ctx, mcp) =>
+      renderBody(
+        "Add this to `~/.gemini/config/mcp_config.json`:",
+        "",
+        "```json",
+        "{",
+        '  "mcpServers": {',
+        '    "contextnest": {',
+        `      "serverUrl": "${mcp}"${ctx.openMode ? "" : ","}`,
+        ctx.openMode
+          ? null
+          : `      "headers": { "Authorization": "Bearer ${KEY_PLACEHOLDER}" }`,
+        "    }",
+        "  }",
+        "}",
+        "```",
+        "",
+        "In the Antigravity app you can fill in a form instead: **Plugins → Installed → MCP Servers → + → + Custom**.",
+        "",
+        "Antigravity speaks Streamable HTTP only, and it ignores Gemini CLI's `httpUrl` field. Use `serverUrl`.",
+      ),
+    signIn: (mcp, plugin) =>
+      renderBody(
+        "1. In the Antigravity app, open **Plugins → Installed → MCP Servers**. Click **+**, then **+ Custom**.",
+        `2. Paste \`${mcp}\` as the server URL and click **Continue**. Name it \`contextnest\` and click **Add**.`,
+        "3. Click **Authenticate** and sign in here as yourself. Copy the code you get, paste it into Antigravity and click **Submit**.",
+        "4. Ask Antigravity a question about your company to check it works.",
+        "",
+        "If you don't see **MCP Servers**, open **Settings → General** and set **Interface Layout** to **Software Engineering**.",
+        "",
+        plugin
+          ? `**In the terminal:** run \`agy plugin install https://github.com/${PLUGIN_REPO}/tree/main/plugins/shared\`. Then start \`agy\`, type \`/plugin\`, open **contextnest** under **Installed** and choose **Sign in**.`
+          : `**In the terminal:** run \`agy mcp add contextnest ${mcp}\`. Then start \`agy\`, type \`/mcp\`, choose **contextnest** and **Authenticate**.`,
+      ),
+  },
+  {
+    id: "opencode-mcp",
+    name: "OpenCode",
+    kind: "cli",
+    where: "opencode mcp add",
+    docs: "https://opencode.ai/docs/mcp-servers/",
+    support: "header",
+    body: (ctx, mcp) =>
+      renderBody(
+        "```bash",
+        ctx.openMode
+          ? `opencode mcp add contextnest --url ${mcp}`
+          : `opencode mcp add contextnest --url ${mcp} \\\n  --header 'Authorization=Bearer {env:${KEY_ENV}}'`,
+        "```",
+        "",
+        ctx.openMode
+          ? null
+          : `OpenCode reads the key from the \`${KEY_ENV}\` environment variable, so the value never lands in the config file.`,
+        ctx.openMode ? null : "",
+        "Run `opencode mcp list` to check that it connected.",
+      ),
+    signIn: (mcp) =>
+      renderBody(
+        "1. In a terminal, run these two commands:",
+        "",
+        "   ```bash",
+        `   opencode mcp add contextnest --url ${mcp}`,
+        "   opencode mcp auth contextnest",
+        "   ```",
+        "",
+        "2. OpenCode opens a sign-in page in your browser. Sign in here as yourself.",
+        "3. Start a new OpenCode session and ask a question about your company to check it works.",
       ),
   },
   {
@@ -334,15 +461,29 @@ export const HARNESSES: Harness[] = [
         "",
         "Gemini CLI picks the transport from the property name: `httpUrl` is Streamable HTTP, `url` would be SSE, `command` would be stdio. Use `httpUrl` here.",
       ),
+    signIn: (mcp, plugin) =>
+      renderBody(
+        plugin ? "1. In a terminal, run this and say yes when it asks:" : "1. In a terminal, run:",
+        "",
+        "   ```bash",
+        plugin ? `   gemini extensions install https://github.com/${PLUGIN_REPO}` : `   gemini mcp add --scope user --transport http contextnest ${mcp}`,
+        "   ```",
+        "",
+        "2. Start `gemini` and type `/mcp auth contextnest`. Sign in here as yourself.",
+        "3. Ask Gemini a question about your company to check it works.",
+        "",
+        "Google stopped serving Gemini CLI to personal accounts in June 2026. If yours no longer works, use Antigravity.",
+      ),
   },
 
   // ── Editors ────────────────────────────────────────────────────────────
   {
     id: "cursor",
-    name: "Cursor",
+    // Cursor became Grok Build on Nov 30, 2026. Its settings file kept the name.
+    name: "Cursor (now Grok Build)",
     kind: "editor",
     where: "~/.cursor/mcp.json (or .cursor/mcp.json in a project)",
-    docs: "https://cursor.com/docs/mcp",
+    docs: "https://docs.grok.com/build/agents-window/mcp",
     support: "header",
     body: (ctx, mcp) =>
       renderBody(
@@ -359,7 +500,66 @@ export const HARNESSES: Harness[] = [
         "}",
         "```",
         "",
-        "Cursor expands variables inside `url` and `headers`, so the key can come from the environment rather than the file.",
+        ctx.openMode
+          ? "The file applies to every project; `.cursor/mcp.json` in a project applies to that project only."
+          : "Cursor expands variables inside `url` and `headers`, so the key can come from the environment rather than the file.",
+      ),
+    signIn: (mcp) =>
+      renderBody(
+        "1. Add this to the file `~/.cursor/mcp.json`:",
+        "",
+        "   ```json",
+        "   {",
+        '     "mcpServers": {',
+        `       "contextnest": { "url": "${mcp}" }`,
+        "     }",
+        "   }",
+        "   ```",
+        "",
+        "2. Open **Customize** in the sidebar and turn **contextnest** on. The first time it connects, a sign-in page opens. Sign in here as yourself.",
+        "3. Ask the agent a question about your company to check it works.",
+        "",
+        `**In the terminal:** run \`grok mcp add --transport http contextnest ${mcp}\`. Then start \`grok\`, type \`/mcps\`, pick contextnest and press **i** to sign in.`,
+      ),
+  },
+  {
+    id: "vscode",
+    name: "VS Code (GitHub Copilot)",
+    kind: "editor",
+    where: "MCP: Add Server in the Command Palette, or .vscode/mcp.json",
+    docs: "https://code.visualstudio.com/docs/agent-customization/mcp-servers",
+    support: "header",
+    body: (ctx, mcp) =>
+      renderBody(
+        "Add this to `.vscode/mcp.json` in a project:",
+        "",
+        "```json",
+        "{",
+        ctx.openMode
+          ? null
+          : '  "inputs": [{ "type": "promptString", "id": "contextnest-key", "description": "ContextNest API key", "password": true }],',
+        '  "servers": {',
+        '    "contextnest": {',
+        '      "type": "http",',
+        `      "url": "${mcp}"${ctx.openMode ? "" : ","}`,
+        ctx.openMode
+          ? null
+          : '      "headers": { "Authorization": "Bearer ${input:contextnest-key}" }',
+        "    }",
+        "  }",
+        "}",
+        "```",
+        "",
+        ctx.openMode
+          ? "For every project, run **MCP: Add Server** from the Command Palette instead."
+          : "VS Code asks for the key the first time the server starts and stores it for you, so the value never lands in the file.",
+      ),
+    signIn: (mcp) =>
+      renderBody(
+        "1. In VS Code, open the Command Palette and run **MCP: Add Server**. Choose **HTTP**.",
+        `2. Paste \`${mcp}\`, name it \`contextnest\` and choose **Global**.`,
+        "3. When VS Code asks to sign in, allow it and sign in here as yourself.",
+        "4. Ask Copilot a question about your company to check it works.",
       ),
   },
 ];
@@ -387,6 +587,11 @@ export function renderHarnessDoc(h: Harness, ctx: ConnectDocsContext): string {
     .filter((l): l is string => l !== null)
     .join(" · ");
   return `${h.body(ctx, mcpEndpoint(ctx.serverUrl))}\n\n${links}`;
+}
+
+/** The harness's sign-in steps for this server, or null when it documents none. */
+export function renderSignIn(h: Harness, serverUrl: string, plugin = false): string | null {
+  return h.signIn?.(mcpEndpoint(serverUrl), plugin) ?? null;
 }
 
 const KIND_HEADINGS: { kind: HarnessKind; heading: string }[] = [

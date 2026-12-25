@@ -239,7 +239,8 @@ Many more test IDs already exist across `ui/src/` (governance dialogs, document 
 | `welcome-source-upload` / `welcome-upload-input` / `welcome-uploaded` | Upload files, its file input, and the count of files added |
 | `welcome-source-{github,gdrive}` | GitHub repo and Google Drive; shown only when the server switches them on |
 | `welcome-connect-claude` / `welcome-connect-fallback` | The Claude card and its custom connector fallback |
-| `welcome-tool-{id}` / `other-tool-{id}` | Another AI tool's button and its steps (`chatgpt`, `gemini-cli`, `cursor`) |
+| `welcome-tool-{id}` / `other-tool-{id}` | An AI tool's button and its steps (`chatgpt`, `claude-code`, `codex`, `antigravity`, `cursor`, `vscode`, `gemini-cli`, `opencode-mcp`); `welcome-tool-claude` opens `welcome-connect-claude` |
+| `other-tool-key-{id}` | A coding agent's API key steps, when its sign-in does not work |
 | `welcome-connect-advanced` | Advanced: the MCP URL, API keys and every agent tile (`tile-{id}`, `connection-{id}`) |
 | `welcome-reviewer` / `welcome-invite` / `welcome-invited` | The reviewer's email, Invite, and the line once invited |
 | `welcome-later` | Keep it up to date from Slack, once the nest is a few days old |
