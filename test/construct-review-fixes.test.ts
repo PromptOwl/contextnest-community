@@ -28,13 +28,13 @@ const read = async (nest: string, id: string, query = "", key = owner.apiKey) =>
 const listed = async (nest: string, id: string, query = "", key = owner.apiKey) =>
   (await ok(req("GET", `/nests/${nest}/nodes${query}`, undefined, key))).nodes.find((n: any) => n.id === id);
 
-async function callTool(nest: string, name: string, args: Record<string, unknown>) {
+async function callTool(nest: string, name: string, args: Record<string, unknown>, key = owner.apiKey) {
   const res = await app.request(`/nests/${nest}/mcp`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       Accept: "application/json, text/event-stream",
-      Authorization: `Bearer ${owner.apiKey}`,
+      Authorization: `Bearer ${key}`,
     },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
   });
@@ -64,6 +64,7 @@ describe("a pending draft's construct block stays out of approved reads", () => 
     await make("Changed", A);
     await make("Cleared", A);
     await make("Added");
+    await ok(req("POST", `/nests/${nest}/nodes`, { title: "Index", content: "See [[Changed]]." }));
     await govern(nest);
     await ok(req("POST", `/nests/${nest}/collaborators`, { email: "viewer@construct.test", permission: "read" }));
     const draft = (id: string, construct: object | null) =>
@@ -86,6 +87,19 @@ describe("a pending draft's construct block stays out of approved reads", () => 
     expect(got.isError, got.text).toBe(false);
     expect(got.text).not.toContain("delete_files");
     expect(got.text.includes("read_files")).toBe(approved !== undefined);
+  });
+
+  it("EX-18: search, query and linked reads never carry the draft's block", async () => {
+    const reads = [
+      JSON.stringify(await ok(req("GET", `/nests/${nest}/search?q=Changed`, undefined, viewer.apiKey))),
+      (await callTool(nest, "context_search", { query: "Changed" }, viewer.apiKey)).text,
+      (await callTool(nest, "context_query", { query: "type:agent" }, viewer.apiKey)).text,
+      (await callTool(nest, "context_get", { id: "nodes/index", include_links: true }, viewer.apiKey)).text,
+    ];
+    for (const text of reads) {
+      expect(text).toContain("Changed");
+      expect(text).not.toContain("delete_files");
+    }
   });
 
   it("EX-11: the owner's own read still shows the draft block", async () => {
@@ -138,6 +152,14 @@ describe("null and re-type edges", () => {
     const node = await read(nest, "nodes/plain");
     expect(node.construct).toBeUndefined();
     expect(node.description ?? "").toBe("");
+  });
+
+  it("EX-19: an empty construct block means none", async () => {
+    await create({ title: "Empty", type: "agent", construct: {} });
+    expect((await read(nest, "nodes/empty")).construct).toBeUndefined();
+    await ok(req("PATCH", `/nests/${nest}/nodes/nodes/empty`, { construct: A }));
+    await ok(req("PATCH", `/nests/${nest}/nodes/nodes/empty`, { construct: {} }));
+    expect((await read(nest, "nodes/empty")).construct).toBeUndefined();
   });
 
   it("EX-16: context_create stores description", async () => {

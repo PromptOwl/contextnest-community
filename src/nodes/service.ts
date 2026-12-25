@@ -718,7 +718,7 @@ const CONSTRUCT_CHOICES: Record<string, readonly string[]> = {
 };
 const MAX_CONSTRUCT_BYTES = 4096;
 
-/** A validated construct block for a node of `type`; null clears it. */
+/** A validated construct block for a node of `type`; null or {} clears it. */
 function constructBlock(value: unknown, type: string | undefined): ConstructBlock | null {
   if (value === null) return null;
   if (!isRunnableType(type)) {
@@ -743,7 +743,7 @@ function constructBlock(value: unknown, type: string | undefined): ConstructBloc
   if (Buffer.byteLength(JSON.stringify(value), "utf8") > MAX_CONSTRUCT_BYTES) {
     throw new ValidationError(`construct must be at most 4 KB (${MAX_CONSTRUCT_BYTES} bytes) as JSON`);
   }
-  return value as ConstructBlock;
+  return Object.keys(value).length > 0 ? (value as ConstructBlock) : null;
 }
 
 export function storedConstruct(metadata: unknown): ConstructBlock | undefined {
