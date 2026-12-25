@@ -105,6 +105,7 @@ describe("PO-1732: access is decided by the classification table, for every tool
       "context_appearance_update",
       "context_onboarding_update",
       "context_distill",
+      "context_distill_schedules",
       "nest_create",
       "context_app_pin",
       "nest_pin",

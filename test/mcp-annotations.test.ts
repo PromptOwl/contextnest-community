@@ -16,6 +16,8 @@ type Tool = { name: string; annotations?: Record<string, unknown> };
 
 /** Only reads: nothing in the nest or the server changes. */
 const READ_ONLY = [
+  // PO-1955: the caller's own distill jobs.
+  "context_distill_jobs",
   // Agent principal (PO-1425): a hired agent's own handle, nest and owner.
   "context_agent_identity",
   "context_public_links",
@@ -102,6 +104,8 @@ const READ_ONLY = [
 
 /** Can overwrite or remove something that already exists. */
 const DESTRUCTIVE = [
+  // PO-1955: update and delete change a schedule that exists; a run fetches its source.
+  "context_distill_schedules",
   "context_appearance_update",
   // Memory: deciding a digest archives the approved notes (restore brings them back).
   "context_memory_rules",
@@ -186,6 +190,7 @@ const OPEN_WORLD = [
   "context_upload",
   // Fetches a public URL (PO-1185).
   "context_distill",
+  "context_distill_schedules",
   // Each can change what a nest's public docs site serves.
   "context_create",
   "context_update",
@@ -423,7 +428,7 @@ describe("the classification", () => {
     const { mcpRegistry } = await import("../src/hootie/mcp-provider.js");
     const schemas = new Map(mcpRegistry().map((e) => [e.name, (e.write_schema ?? e.input_schema) as { properties?: Record<string, { enum?: unknown[] }> }]));
     const withReads = Object.entries(TOOL_CLASSIFICATION).filter(([, c]) => c.readActions);
-    expect(withReads.map(([n]) => n).sort()).toEqual(["context_memory_rules", "context_nest_teams", "context_systems"]);
+    expect(withReads.map(([n]) => n).sort()).toEqual(["context_distill_schedules", "context_memory_rules", "context_nest_teams", "context_systems"]);
     for (const [name, c] of withReads) {
       expect(c.readOnlyHint, name).toBe(false);
       const declared = schemas.get(name)?.properties?.action?.enum ?? [];

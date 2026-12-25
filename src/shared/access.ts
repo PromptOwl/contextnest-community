@@ -131,6 +131,19 @@ export interface NestAccess {
    *  not a chat member and gets no chat content (Misha 2026-11-28: "server
    *  admins should not see everyone's chat") — see isChatMember. */
   serverAdmin?: boolean;
+  /** A server admin who was also ADDED to the nest: the rank that their own
+   *  rows give them, capped for an archived nest. `permission` stays 'admin'. */
+  memberPermission?: NestPermission;
+}
+
+/**
+ * What this caller may do with the nest's CONTENT. Server admin is an operator
+ * role, not a membership: alone it gives nothing here, and an admin who was
+ * added holds the rank they were added with. A read-only credential reads.
+ */
+export function contentPermission(access: NestAccess, capability?: "read" | "write"): NestPermission {
+  const held = access.serverAdmin ? "none" : (access.memberPermission ?? access.permission);
+  return capability === "read" && PERMISSION_LEVELS[held] > PERMISSION_LEVELS.read ? "read" : held;
 }
 
 /**
@@ -172,6 +185,7 @@ export async function resolveNestAccess(
     ...access,
     rawPermission: access.permission,
     permission: capForArchive(access.permission, access.archived),
+    ...(access.memberPermission ? { memberPermission: capForArchive(access.memberPermission, access.archived) } : {}),
   };
 }
 
@@ -453,34 +467,27 @@ async function resolveNestAccessRaw(
     // Admin through the override alone, or also added to the nest? Only the
     // first is flagged: an admin who is a collaborator, steward or team member
     // is a chat member like anyone else added. Only a NEST steward counts.
-    const added =
-      !!row.collab_permission ||
-      Number(row.steward_hit) === 2 ||
-      (await resolveTeamRolesFromShared(parseSharedTeams(row.shared_teams), userId)).length > 0;
-    return { ...base, permission: "admin", isPublicReader: false, ...(added ? {} : { serverAdmin: true }) };
+    const { best, viaTeam } = await collaboratorOrTeamRank(row, userId);
+    const steward = Number(row.steward_hit) === 2;
+    const added = !!row.collab_permission || steward || viaTeam;
+    return {
+      ...base,
+      permission: "admin",
+      isPublicReader: false,
+      ...(added ? { memberPermission: steward ? higher(best, "read") : best } : { serverAdmin: true }),
+    };
   }
 
   // 4. Below owner/admin several sources can grant access at once (direct
   //    collaborator, team membership, steward, public visibility). They
   //    combine highest-wins, not first-match: a 'read' collaborator who is
   //    also an 'admin'-role member of a shared team resolves to 'admin'.
-  let best: NestPermission = higher("none", row.collab_permission);
-
-  // 'admin' is the ceiling below owner, so nothing left can raise it — skip
-  // the team query entirely.
-  if (best !== "admin") {
-    const teamRoles = await resolveTeamRolesFromShared(
-      parseSharedTeams(row.shared_teams),
-      userId,
-    );
-    for (const role of teamRoles) {
-      best = higher(best, teamRoleToPermission(role) as NestPermission);
-    }
-    // Reaching the nest through a team is a membership path, not public
-    // visibility — such a caller sees drafts like any collaborator.
-    if (teamRoles.length > 0) {
-      return { ...base, permission: best, isPublicReader: false, viewOnly: viewOnlyAt(best, row) };
-    }
+  const joined = await collaboratorOrTeamRank(row, userId);
+  let best = joined.best;
+  // Reaching the nest through a team is a membership path, not public
+  // visibility — such a caller sees drafts like any collaborator.
+  if (joined.viaTeam) {
+    return { ...base, permission: best, isPublicReader: false, viewOnly: viewOnlyAt(best, row) };
   }
   if (best === "admin") {
     return { ...base, permission: best, isPublicReader: false };
@@ -531,6 +538,20 @@ async function resolveNestAccessRaw(
     });
 
   return { ...base, permission: best, isPublicReader, orgContributor, viewOnly: !isPublicReader && viewOnlyAt(best, row) };
+}
+
+/** The higher of a collaborator row and the caller's team roles on the nest. */
+async function collaboratorOrTeamRank(
+  row: { collab_permission: NestPermission | null; shared_teams: string | null },
+  userId: string,
+): Promise<{ best: NestPermission; viaTeam: boolean }> {
+  let best: NestPermission = higher("none", row.collab_permission);
+  // 'admin' is the ceiling below owner, so nothing left can raise it — skip
+  // the team query entirely.
+  if (best === "admin") return { best, viaTeam: false };
+  const teamRoles = await resolveTeamRolesFromShared(parseSharedTeams(row.shared_teams), userId);
+  for (const role of teamRoles) best = higher(best, teamRoleToPermission(role) as NestPermission);
+  return { best, viaTeam: teamRoles.length > 0 };
 }
 
 /** po-1568: read at most, before the archive cap, and no nest-scope editor or

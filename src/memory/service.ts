@@ -143,7 +143,7 @@ async function nestTakesNoAsks(nestId: string): Promise<boolean> {
 /** Throws 503 read_only, worded like the server MCP's refusal, when the server takes no writes. */
 export async function assertWritable(userId: string): Promise<void> {
   if (await writesAllowed()) return;
-  const { readOnlyMessage } = await import("../mcp/server-routes.js");
+  const { readOnlyMessage } = await import("../auth/license-copy.js");
   throw new MemoryError(503, "read_only", await readOnlyMessage(userId), { read_only: true });
 }
 

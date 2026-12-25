@@ -25,17 +25,18 @@ export function parseSource(input: unknown): ParsedSource {
 }
 
 /**
- * The `{ url }` input (POST /onboarding/distill, MCP context_distill): a GitHub
- * repository URL goes to `github`, a Google Drive folder or file link to
- * `gdrive`, all else to `site`.
+ * A `{ url }` input as a source: a GitHub repository URL is `github`, a Google
+ * Drive folder or file link is `gdrive`, all else is `site`. The only place
+ * that decides it.
  */
-export function sourceFromUrl(url: unknown): ParsedSource {
+export function sourceInputFromUrl(url: unknown): { kind: string; [field: string]: unknown } {
   const checked = validateDistillUrl(url);
   const driveId = parseDriveUrl(checked);
-  if (driveId) return { source: gdriveSource, ref: gdriveSource.parse({ id: driveId, name: checked.toString() }) };
-  const source = parseGithubRepo(checked) ? githubSource : siteSource;
-  return { source, ref: source.parse({ url }) };
+  if (driveId) return { kind: gdriveSource.kind, id: driveId, name: checked.toString() };
+  return { kind: parseGithubRepo(checked) ? githubSource.kind : siteSource.kind, url };
 }
+
+export const sourceFromUrl = (url: unknown): ParsedSource => parseSource(sourceInputFromUrl(url));
 
 /** Reads a source. Each failure becomes a message that a person can act on. */
 export async function readSource({ source, ref }: ParsedSource, ctx: SourceContext): Promise<SourceDoc> {

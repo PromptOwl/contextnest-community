@@ -152,7 +152,12 @@ const MCP_DIR = join(REPO_ROOT, 'src', 'mcp');
 //   (no literal); context_ask_nest's literal moved out of NEST_AGENT_TOOL_DEFINITIONS into ASK_NEST_TOOL_DEFINITION
 //   (offered whenever HOOTIE_ENABLED, also on /mcp and /mcp/nests/<id>); context_init and context_nest_email join
 //   SERVER_NEST_TOOLS through withNestArg; context_share_nest / context_nest_teams gain welcome_email and note in place.
-const BASELINE = 137;
+//   137->139 context_distill_jobs, context_distill_schedules (PO-1955, src/mcp/distill-tools.ts) —
+//          PO-1955 EX-94 applies the Community-only exception in docs/prds/api-convergence.md:
+//          distill jobs and their schedules are Community-only tables; the
+//          engine's /api has no distill op. context_distill moved here from
+//          onboarding-tools.ts: same count.
+const BASELINE = 139;
 
 const INLINE_SCHEMA = /inputSchema:\s*\{/g;
 

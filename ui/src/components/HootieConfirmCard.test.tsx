@@ -6,7 +6,7 @@
  */
 import { describe, it, expect, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ConfirmCardView } from "./HootieCard";
+import { ConfirmCardView, removalWarning } from "./HootieCard";
 
 const send = vi.fn();
 const base = { kind: "confirm" as const, batch: "b1", strong: false, expires_at: "2026-12-05T12:30:00.000Z" };
@@ -170,5 +170,20 @@ describe("the confirm card", () => {
     expect(frame).toContain("connect-src &#x27;none&#x27;");
     expect(frame.indexOf("Content-Security-Policy")).toBeLessThan(frame.indexOf("Birch Ltd"));
     expect(frame).toContain("Birch Ltd");
+  });
+});
+
+describe("the second step of a removal (PO-1955 W3)", () => {
+  const remove = { effect: "remove" as const };
+  const undo = "The schedule moves to Deleted. You can restore it, paused.";
+  const CANT = "This removes something. It can't be undone from here.";
+  it("says how to undo it when the server says that it can be undone", () => {
+    expect(removalWarning([{ ...remove, undo }])).toBe(undo);
+    expect(removalWarning([{ ...remove, undo }, { ...remove, undo }])).toBe(undo);
+  });
+  it("keeps the warning when any one of them can't be undone", () => {
+    expect(removalWarning([remove])).toBe(CANT);
+    expect(removalWarning([{ ...remove, undo }, remove])).toBe(CANT);
+    expect(removalWarning([{ ...remove, undo }, { effect: "access" }])).toBe(CANT);
   });
 });

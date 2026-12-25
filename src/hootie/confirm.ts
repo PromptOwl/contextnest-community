@@ -152,6 +152,8 @@ export interface Proposal {
   /** A Forget rule draft's sample verdicts, on request (memory-card.ts). */
   samples?: ConfirmAction["samples"];
   caution?: string;
+  /** How this removal can be undone, when it can. */
+  undo?: string;
   /** Overrides the policy's effect (an outside tool's own annotations). */
   effect?: ConfirmAction["effect"];
   /** The executor (registerExecutor) and what it needs besides the args. Default "mcp". */
@@ -184,6 +186,7 @@ export function propose(
       effect: p.effect ?? effectOf(p.tool, p.args),
       fields: p.fields,
       ...(p.caution ? { caution: p.caution } : {}),
+      ...(p.undo ? { undo: p.undo } : {}),
       ...(p.recipients ? { recipients: p.recipients } : {}),
       ...(p.diff ? { diff: p.diff } : {}),
       ...(p.preview ? { preview: p.preview } : {}),

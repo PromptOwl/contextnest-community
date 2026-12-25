@@ -15,7 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { hootieChanged } from "@/lib/hootie-changes";
-import { confirmHootie, viewPageUrl, type ConfirmCard, type ConfirmResult, type HootieCard as Card, type ShapedCard, type ViewCard } from "@/lib/api";
+import { confirmHootie, viewPageUrl, type ConfirmAction, type ConfirmCard, type ConfirmResult, type HootieCard as Card, type ShapedCard, type ViewCard } from "@/lib/api";
 import { useAppNav } from "@/lib/app-nav";
 import { decisionRows, dueLabel, railTasks, RAIL_EMPTY, RAIL_TASKS_SHOWN, RAIL_DECISIONS_SHOWN } from "@/lib/home-rail";
 import { localToday } from "@/lib/board-tasks";
@@ -288,6 +288,12 @@ export function PlateCardView({
 type Send = typeof confirmHootie;
 type Phase = { at: "ready" } | { at: "arming" } | { at: "sending" } | { at: "done"; results: ConfirmResult[] } | { at: "cancelled" } | { at: "failed"; message: string };
 
+/** The second step's line for the ticked removals: how to undo them, when each one says how. */
+export function removalWarning(actions: Array<Pick<ConfirmAction, "effect" | "undo">>): string {
+  const ways = new Set(actions.map((a) => (a.effect === "remove" ? a.undo : undefined)));
+  return ways.size > 0 && !ways.has(undefined) ? [...ways].join(" ") : "This removes something. It can't be undone from here.";
+}
+
 /**
  * A change Hootie proposed (src/hootie/confirm.ts): what will run, where, for
  * whom, with the exact text — and one Confirm. Edit opens the text fields;
@@ -451,7 +457,7 @@ export function ConfirmCardView({
         <p className="mt-3 text-xs text-destructive" data-testid="hootie-confirm-arming">
           {accessOnly
             ? "Press once more to change who can see it. It takes effect at once."
-            : "This removes something. It can't be undone from here."}
+            : removalWarning(twice)}
         </p>
       )}
       {!settled && (
