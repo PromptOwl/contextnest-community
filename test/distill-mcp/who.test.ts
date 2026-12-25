@@ -166,8 +166,11 @@ describe("a key for one nest, and read-only credentials", () => {
     expect(expectOk(await jobs(SERVER, g)).jobs.map((x: any) => x.id)).toEqual([j]);
     expect(expectOk(await schedules(SERVER, g, "list")).schedules.map((x: any) => x.id)).toEqual([s]);
     await writesNothing([n1], async () => {
-      const r = await schedules(SERVER, g, "create", { nest: n1, ...EVERY_HOUR });
-      expect(r.text).toBe('This connection wasn\'t authorized for that. "context_distill_schedules" needs the nests:write scope — reconnect and approve it to use this tool.');
+      const needsWrite = (tool: string) => `This connection wasn't authorized for that. "${tool}" needs the nests:write scope — reconnect and approve it to use this tool.`;
+      for (const path of [SERVER, `/mcp/nests/${n1}`]) {
+        expectRefused(await schedules(path, g, "create", { nest: n1, ...EVERY_HOUR }), "UNAUTHORIZED_ACTION", needsWrite("context_distill_schedules"));
+        expectRefused(await distill(path, g, { nest: n1, url: ACME }), "UNAUTHORIZED_ACTION", needsWrite("context_distill"));
+      }
     });
   });
 

@@ -944,9 +944,8 @@ function createServerMcp(
         const needed = serverCallNeedsWrite(tool.name, args)
           ? "nests:write"
           : "nests:read";
-        return toCallToolResult(
-          `This connection wasn't authorized for that. "${tool.name}" needs the ${needed} scope — reconnect and approve it to use this tool.`,
-        );
+        const message = `This connection wasn't authorized for that. "${tool.name}" needs the ${needed} scope — reconnect and approve it to use this tool.`;
+        return toCallToolResult(isDistillTool(tool.name) ? toolError(message, "UNAUTHORIZED_ACTION") : message);
       }
       // See mcp/routes.ts: resolved per call, because the handshake that
       // reports `clientInfo` completes inside the transport.
