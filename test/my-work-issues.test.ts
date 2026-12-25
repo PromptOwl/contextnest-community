@@ -225,50 +225,116 @@ describe("context_my_work issues", () => {
   });
 });
 
+describe("review round 1", () => {
+  it("an archived task is not an issue", async () => {
+    const id = await create(owner, nests[0], { title: "Shelved", type: "task", assignee: alice.email });
+    await settleSeals();
+    const before = await callTool(alice.apiKey, "context_my_work", { sections: ["issues"] });
+    expect((before.data.issues as any[]).map((i) => i.node_id)).toContain(id);
+    const a = await callTool(owner.apiKey, "context_archive", { id });
+    expect(a.isError, a.text).toBe(false);
+    await settleSeals();
+    const after = await callTool(alice.apiKey, "context_my_work", { sections: ["issues"], include_done: true });
+    expect((after.data.issues as any[]).map((i) => i.node_id)).not.toContain(id);
+  });
+
+  it("a task whose stored version author has capitals is still found as written", async () => {
+    const id = await create(alice, nests[0], { title: "Mixed case author", type: "task", assignee: bob.email });
+    await settleSeals();
+    const { getDb } = await import("../src/db/client.js");
+    await getDb().run("UPDATE node_versions SET author = ? WHERE nest_id = ? AND node_id = ?", ["Alice@Acme.COM", nests[0], id]);
+    const r = await callTool(alice.apiKey, "context_my_work", { sections: ["issues"] });
+    const row = (r.data.issues as any[]).find((i) => i.node_id === id);
+    expect(row).toBeTruthy();
+    expect(row.author).toBe("Alice@Acme.COM");
+  });
+
+  it("naming every counted section plus issues returns the totals and issues both", async () => {
+    const r = await callTool(alice.apiKey, "context_my_work", { sections: ["mentions", "items", "assigned", "waiting", "notifications", "issues"] });
+    expect(r.isError, r.text).toBe(false);
+    expect(Array.isArray(r.data.issues)).toBe(true);
+    expect(r.data.issues.length).toBeGreaterThan(0);
+    expect(r.data).toHaveProperty("issues_pagination");
+    expect(r.data).toHaveProperty("waiting_on_me_total");
+  });
+
+  it("the real issues query reads the assignee and version-author indexes, not node_index whole", async () => {
+    const { issuesQuery } = await import("../src/nodes/assigned-service.js");
+    const { getDb } = await import("../src/db/client.js");
+    for (const after of [null, { u: "2026-12-25T00:00:00.000Z", n: nests[0], i: "nodes/x" }]) {
+      const q = issuesQuery(nests, "alice@acme.com", { includeDone: false, after, take: 11 });
+      const plan = ((await getDb().all(`EXPLAIN QUERY PLAN ${q.sql}`, q.params)) as Array<{ detail: string }>).map((r) => r.detail).join("\n");
+      expect(plan).toContain("idx_node_index_assignee");
+      expect(plan).toContain("idx_versions_author");
+      expect(plan).not.toMatch(/\bSCAN (n|node_index)\b(?! USING)/);
+      expect(plan).not.toMatch(/\bSCAN v\b(?! USING)/);
+    }
+  });
+});
+
 describe("EX-6 the database-call bound", () => {
-  it("60 nests, 20 tasks: issues reads the index, not each nest, within the assigned section's budget", async () => {
-    const { buildMyWork } = await import("../src/me/my-work.js");
+  const many: string[] = [];
+  let carol: User;
+  const base = () => ({ userId: carol.userId, limit: 50, offset: 0, mentionsLimit: 50, mentionsOffset: 0 });
+
+  beforeAll(async () => {
     await resetAuthRateLimit();
-    const carol = await registerUser(app, "carol@acme.com", "Carol");
-    const many: string[] = [];
+    carol = await registerUser(app, "carol@acme.com", "Carol");
     for (let i = 0; i < 60; i++) {
       const id = (await jsonRequest(app, "POST", "/nests", { name: `Bulk ${i}` }, owner.apiKey)).data.nest.id;
       many.push(id);
       expect((await jsonRequest(app, "POST", `/nests/${id}/collaborators`, { email: carol.email, permission: "write" }, owner.apiKey)).status).toBeLessThan(300);
     }
-    // 20 tasks in 5 of the 60 nests: 10 assigned to Carol, 10 she wrote.
+  }, 300_000);
+
+  it("60 nests, 20 tasks in 5 of them: issues reads the index, within the assigned section's budget", async () => {
+    const { buildMyWork } = await import("../src/me/my-work.js");
+    // 10 assigned to Carol, 10 she wrote.
     for (let i = 0; i < 10; i++) await create(owner, many[i % 5], { title: `For Carol ${i}`, type: "task", assignee: carol.email });
     for (let i = 0; i < 10; i++) await create(carol, many[i % 5], { title: `By Carol ${i}`, type: "task", assignee: owner.email });
     await settleSeals();
-    const base = { userId: carol.userId, limit: 50, offset: 0, mentionsLimit: 50, mentionsOffset: 0 };
+    const issuesOpts = { includeDone: true, cursor: null };
     // Warm the per-process caches both paths share.
-    await buildMyWork({ ...base, sections: ["assigned"] });
-    await buildMyWork({ ...base, sections: ["issues"], includeDoneTasks: true });
-    const assigned = await countQueries(() => buildMyWork({ ...base, sections: ["assigned"] }));
-    const issues = await countQueries(() => buildMyWork({ ...base, sections: ["issues"], includeDoneTasks: true }));
+    await buildMyWork({ ...base(), sections: ["assigned"] });
+    await buildMyWork({ ...base(), sections: ["issues"], issues: issuesOpts });
+    const assigned = await countQueries(() => buildMyWork({ ...base(), sections: ["assigned"] }));
+    const issues = await countQueries(() => buildMyWork({ ...base(), sections: ["issues"], issues: issuesOpts }));
     expect((issues.out as any).issues).toHaveLength(20);
     expect((assigned.out as any).assigned).toHaveLength(10);
-    console.log(`[EX-6] db calls: assigned (4.7) ${assigned.queries}, issues ${issues.queries}`);
-    // Twice the rows of the 4.7 assigned section, inside its budget plus a
-    // small constant, and nowhere near one call per nest (60).
+    console.log(`[EX-6] 5 nests: db calls assigned (4.7) ${assigned.queries}, issues ${issues.queries}`);
     expect(issues.queries).toBeLessThanOrEqual(assigned.queries + 5);
     expect(issues.queries).toBeLessThan(60);
+  }, 300_000);
+
+  it("tasks spread across all 60 nests: a page costs what its rows cost, not what the person ever touched", async () => {
+    const { buildMyWork } = await import("../src/me/my-work.js");
+    // One more task assigned to Carol in each of the other 55 nests.
+    for (let i = 5; i < 60; i++) await create(owner, many[i], { title: `Spread ${i}`, type: "task", assignee: carol.email });
+    await settleSeals();
+    const issuesOpts = { includeDone: true, cursor: null };
+    await buildMyWork({ ...base(), sections: ["assigned"] });
+    await buildMyWork({ ...base(), sections: ["issues"], issues: issuesOpts, sectionLimit: 100 });
+    const assigned = await countQueries(() => buildMyWork({ ...base(), sections: ["assigned"] }));
+    const full = await countQueries(() => buildMyWork({ ...base(), sections: ["issues"], issues: issuesOpts, sectionLimit: 100 }));
+    const page = await countQueries(() => buildMyWork({ ...base(), sections: ["issues"], issues: issuesOpts, sectionLimit: 10 }));
+    expect((assigned.out as any).assigned).toHaveLength(65);
+    expect((full.out as any).issues).toHaveLength(75);
+    expect((page.out as any).issues).toHaveLength(10);
+    console.log(`[EX-6] 60 nests spread: db calls assigned (4.7, 65 rows) ${assigned.queries}, issues 75 rows ${full.queries}, issues page of 10 ${page.queries}`);
+    // The whole list stays within the 4.7 assigned budget (per row it is lower),
+    // and a page of 10 costs a fraction of it: paging is in SQL.
+    expect(full.queries).toBeLessThanOrEqual(assigned.queries + 10);
+    expect(page.queries * 3).toBeLessThan(full.queries);
   }, 300_000);
 });
 
 describe("migration 130_node_versions_author_index", () => {
-  it("EX-6 node_versions has idx_versions_author on (author, nest_id, node_id), and the author lookup reads it", async () => {
+  it("EX-6 node_versions has idx_versions_author on (LOWER(author), nest_id, node_id), here and on Postgres", async () => {
     const { getDb } = await import("../src/db/client.js");
-    const db = getDb();
-    const cols = (await db.all("PRAGMA index_info(idx_versions_author)")) as Array<{ name: string }>;
-    expect(cols.map((c) => c.name)).toEqual(["author", "nest_id", "node_id"]);
-    const plan = ((await db.all(
-      "EXPLAIN QUERY PLAN SELECT v.nest_id, v.node_id FROM node_versions v WHERE v.author IN (?, ?) AND v.nest_id IN (?, ?)",
-      ["a@x.com", "a@x.com", "n1", "n2"],
-    )) as Array<{ detail: string }>).map((r) => r.detail).join("\n");
-    expect(plan).toContain("idx_versions_author");
+    const row = (await getDb().get("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_versions_author'")) as { sql: string };
+    expect(row.sql).toMatch(/ON node_versions\(LOWER\(author\), nest_id, node_id\)/);
     const pg = readFileSync(join(__dirname, "..", "src", "db", "migrations.postgres.ts"), "utf8");
-    expect(pg).toMatch(/name: "idx_versions_author", on: "node_versions\(author, nest_id, node_id\)"/);
+    expect(pg).toMatch(/name: "idx_versions_author", on: "node_versions\(LOWER\(author\), nest_id, node_id\)"/);
     expect(pg).toContain(`"130_node_versions_author_index"`);
   });
 });

@@ -8,8 +8,10 @@
  * surface someone else's card or a doc the caller can't open.
  */
 import { getDb } from "../db/client.js";
+import type { SqlParam } from "../db/adapter.js";
+import { ARCHIVED_LIKE } from "./node-index.js";
 import { canReadNode, filterAccessible } from "../governance/access-guard.js";
-import { nestDoneTagSet, nestTaskRules } from "../nests/service.js";
+import { nestDoneTagSet, nestDoneTagSetAndRules } from "../nests/service.js";
 import { ValidationError } from "../shared/errors.js";
 import { stageOf } from "../views/core.js";
 import { TASK_NODE_TYPE, assigneeKeyOf, taskFieldsOf } from "./task-fields.js";
@@ -189,16 +191,65 @@ export function decodeIssuesCursor(raw: unknown): CursorKey | null {
   }
   throw new ValidationError("cursor is not one this server gave: pass back issues_pagination.next_cursor as it came.");
 }
-/** Newest first, then nest id, then node id: a total order, so pages never overlap. */
-const issueOrder = (a: CursorKey, b: CursorKey) =>
-  a.u !== b.u ? (a.u < b.u ? 1 : -1) : a.n !== b.n ? (a.n < b.n ? -1 : 1) : a.i < b.i ? -1 : a.i > b.i ? 1 : 0;
+/** The issues query: one page of candidates after `after`, newest first.
+ *  Exported so the query-plan test EXPLAINs exactly this SQL. */
+export function issuesQuery(
+  nestIds: string[],
+  me: string,
+  opts: { includeDone?: boolean; after?: CursorKey | null; take: number },
+): { sql: string; params: SqlParam[] } {
+  const inNests = nestIds.map(() => "?").join(",");
+  // node_index.updated_at is the frontmatter's `updated_at`, the one source
+  // the order and the cursor use. A task edited while someone pages moves to
+  // the top: it shows on their next first page, not twice in one walk.
+  const u = "COALESCE(n.updated_at, '')";
+  const after = opts.after
+    ? ` AND (${u} < ? OR (${u} = ? AND (n.nest_id > ? OR (n.nest_id = ? AND n.node_id > ?))))`
+    : "";
+  return {
+    sql: `SELECT n.nest_id, n.node_id, n.frontmatter_json, ${u} AS sort_at,
+            (SELECT f.author FROM node_versions f
+              WHERE f.nest_id = n.nest_id AND f.node_id = n.node_id AND f.author NOT LIKE 'system:%'
+              ORDER BY f.version LIMIT 1) AS first_author
+       FROM node_index n
+       JOIN (SELECT nest_id, node_id FROM node_index WHERE assignee = ? AND nest_id IN (${inNests})
+             UNION
+             SELECT v.nest_id, v.node_id FROM node_versions v
+              WHERE LOWER(v.author) = ? AND v.nest_id IN (${inNests})
+                AND v.version = (SELECT MIN(f.version) FROM node_versions f
+                                  WHERE f.nest_id = v.nest_id AND f.node_id = v.node_id
+                                    AND f.author NOT LIKE 'system:%')) m
+         ON m.nest_id = n.nest_id AND m.node_id = n.node_id
+      WHERE n.type = ? AND n.frontmatter_json NOT LIKE ?${
+        // A completion stamp is a string value; a cleared one is gone or null.
+        opts.includeDone ? "" : ` AND n.frontmatter_json NOT LIKE '%"completed_at":"%'`
+      }${after}
+      ORDER BY ${u} DESC, n.nest_id, n.node_id
+      LIMIT ?`,
+    params: [
+      me,
+      ...nestIds,
+      me,
+      ...nestIds,
+      TASK_NODE_TYPE,
+      ARCHIVED_LIKE,
+      ...(opts.after ? [opts.after.u, opts.after.u, opts.after.n, opts.after.n, opts.after.i] : []),
+      opts.take,
+    ],
+  };
+}
 
 /**
- * Every task the caller is assigned to (any node type, as `assigned`) or wrote
- * (type `task`), across the nests in `nestName`, newest first, one page at a
- * time. One query: the assignee index and the version-author index, joined
- * to node_index; never a per-nest document scan. Rows are re-checked on the
- * parsed metadata and access-checked per document, as `listAssignedTo` does.
+ * Every task the caller is assigned to or wrote (first version's author, or
+ * the frontmatter author when set), across the nests in `nestName`, newest
+ * first, one page at a time. Keyset paging in SQL over the assignee index and
+ * the version-author index, so a page costs about the same however much the
+ * person has touched; never a per-nest document scan. Archived tasks are left
+ * out. Rows are re-checked on the parsed metadata and access-checked, one
+ * batch per nest on the page.
+ *
+ * Not covered: a task whose frontmatter names the person as author but with
+ * no version by them (an import) — no index finds it cheaply.
  */
 export async function listMyIssues(
   email: string,
@@ -210,98 +261,96 @@ export async function listMyIssues(
   const nestIds = [...nestName.keys()];
   if (nestIds.length === 0 || !email) return { items: [], limit, next_cursor: null, has_more: false };
   const me = email.toLowerCase();
-  const inNests = nestIds.map(() => "?").join(",");
-  const rows = (await getDb().all(
-    `SELECT n.nest_id, n.node_id, n.frontmatter_json, n.updated_at,
-            (SELECT f.author FROM node_versions f
-              WHERE f.nest_id = n.nest_id AND f.node_id = n.node_id AND f.author NOT LIKE 'system:%'
-              ORDER BY f.version LIMIT 1) AS first_author
-       FROM node_index n
-       JOIN (SELECT nest_id, node_id FROM node_index WHERE assignee = ? AND nest_id IN (${inNests})
-             UNION
-             SELECT v.nest_id, v.node_id FROM node_versions v
-               JOIN node_index t ON t.nest_id = v.nest_id AND t.node_id = v.node_id AND t.type = 'task'
-              WHERE v.author IN (?, ?) AND v.nest_id IN (${inNests})) m
-         ON m.nest_id = n.nest_id AND m.node_id = n.node_id`,
-    [me, ...nestIds, email, me, ...nestIds],
-  )) as Array<{ nest_id: string; node_id: string; frontmatter_json: string; updated_at: string | null; first_author: string | null }>;
 
-  const perNest = new Map<string, Promise<{ done: Set<string>; rules: Awaited<ReturnType<typeof nestTaskRules>> }>>();
+  // Per-nest rules, loaded only for nests that have a row in a fetched batch.
+  const perNest = new Map<string, ReturnType<typeof nestDoneTagSetAndRules>>();
   const nestRules = (nestId: string) => {
     let p = perNest.get(nestId);
     if (!p) {
-      p = Promise.all([nestDoneTagSet(nestId).catch(() => new Set<string>()), nestTaskRules(nestId)]).then(([done, rules]) => ({ done, rules }));
+      p = nestDoneTagSetAndRules(nestId);
       perNest.set(nestId, p);
     }
     return p;
   };
-
-  const candidates: Array<{ k: CursorKey; item: IssueItem }> = [];
-  for (const r of rows) {
+  const toItem = async (r: { nest_id: string; node_id: string; frontmatter_json: string; sort_at: string; first_author: string | null }): Promise<IssueItem | null> => {
     let fm: any;
     try {
       fm = JSON.parse(r.frontmatter_json);
     } catch {
-      continue;
+      return null;
     }
     const f = taskFieldsOf(fm?.metadata);
     const author = (fm?.author ? String(fm.author) : r.first_author) ?? null;
-    const assigned = assigneeKeyOf(fm?.metadata) === me;
-    const wrote = (fm?.type || "document") === TASK_NODE_TYPE && author?.toLowerCase() === me;
     // The indexes find candidates; the parsed document decides.
-    if (!assigned && !wrote) continue;
+    if (assigneeKeyOf(fm?.metadata) !== me && author?.toLowerCase() !== me) return null;
     const tags: string[] = Array.isArray(fm?.tags) ? fm.tags.map(String) : [];
     const { done: doneTags, rules } = await nestRules(r.nest_id);
     const finished = !!f.completed_at || tags.some((t) => doneTags.has(normTag(t)));
-    if (finished && !opts.includeDone) continue;
-    const updated = fm?.updated_at ?? r.updated_at ?? null;
-    candidates.push({
-      k: { u: updated ?? "", n: r.nest_id, i: r.node_id },
-      item: {
-        nest_id: r.nest_id,
-        nest_name: nestName.get(r.nest_id) ?? r.nest_id,
-        node_id: r.node_id,
-        title: fm?.title != null ? String(fm.title) : r.node_id,
-        type: fm?.type || "document",
-        stage: stageOf(tags, rules),
-        status: finished ? "done" : "open",
-        assignee: f.assignee ?? null,
-        author,
-        parent: f.parent ?? null,
-        priority: f.priority ?? null,
-        due: f.due ?? null,
-        created_at: fm?.created_at ?? null,
-        updated_at: updated,
-        tags,
-      },
-    });
-  }
-  candidates.sort((a, b) => issueOrder(a.k, b.k));
-  const after = opts.cursor ?? null;
-  const rest = after ? candidates.filter((c) => issueOrder(c.k, after) > 0) : candidates;
-  // Access is checked a page's worth at a time, one batch per nest
-  // (filterAccessible, the list form of canReadNode); a row the batch leaves
-  // out is re-checked with canReadNode, so the rows kept are exactly the
-  // per-document rule's. The cursor is the last row looked at, so a row the
-  // caller cannot read is never checked twice.
+    if (finished && !opts.includeDone) return null;
+    return {
+      nest_id: r.nest_id,
+      nest_name: nestName.get(r.nest_id) ?? r.nest_id,
+      node_id: r.node_id,
+      title: fm?.title != null ? String(fm.title) : r.node_id,
+      type: fm?.type || "document",
+      stage: stageOf(tags, rules),
+      status: finished ? "done" : "open",
+      assignee: f.assignee ?? null,
+      author,
+      parent: f.parent ?? null,
+      priority: f.priority ?? null,
+      due: f.due ?? null,
+      created_at: fm?.created_at ?? null,
+      updated_at: r.sort_at || null,
+      tags,
+    };
+  };
+
+  // Fetch a little more than a page; when re-checks or access drop rows,
+  // fetch the next batch after the last row looked at. The cursor is the last
+  // row looked at, so a dropped row is never looked at twice.
+  const take = Math.min(limit * 2, ISSUES_PAGE_MAX * 2);
   const items: IssueItem[] = [];
-  let pos = 0;
-  while (items.length < limit && pos < rest.length) {
-    const chunk = rest.slice(pos, pos + limit - items.length);
-    pos += chunk.length;
-    const readable = new Set<string>();
-    const byNest = new Map<string, string[]>();
-    for (const c of chunk) byNest.set(c.k.n, [...(byNest.get(c.k.n) ?? []), c.k.i]);
-    for (const [nestId, ids] of byNest) {
-      const ok = await filterAccessible(nestId, userId, me, ids.map((id) => ({ id }))).catch(() => [] as Array<{ id: string }>);
-      for (const n of ok) readable.add(`${nestId}\u0000${n.id}`);
-      for (const id of ids) {
-        if (!readable.has(`${nestId}\u0000${id}`) && (await canReadNode(nestId, id, userId, me))) readable.add(`${nestId}\u0000${id}`);
+  let after = opts.cursor ?? null;
+  let hasMore = false;
+  for (;;) {
+    const q = issuesQuery(nestIds, me, { includeDone: opts.includeDone, after, take: take + 1 });
+    const fetched = (await getDb().all(q.sql, q.params)) as Array<{ nest_id: string; node_id: string; frontmatter_json: string; sort_at: string; first_author: string | null }>;
+    const batch = fetched.slice(0, take);
+    // A page's worth at a time, so per-nest rules and access are read only
+    // for the nests of rows that can still land on this page.
+    let pos = 0;
+    while (pos < batch.length && items.length < limit) {
+      const chunk = batch.slice(pos, pos + limit - items.length);
+      pos += chunk.length;
+      const kept: IssueItem[] = [];
+      for (const r of chunk) {
+        const item = await toItem(r);
+        if (item) kept.push(item);
       }
+      // One access batch per nest (filterAccessible, the list form of
+      // canReadNode); whatever it leaves out is re-checked with canReadNode,
+      // so the rows kept are exactly the per-document rule's.
+      const readable = new Set<string>();
+      const byNest = new Map<string, string[]>();
+      for (const it of kept) byNest.set(it.nest_id, [...(byNest.get(it.nest_id) ?? []), it.node_id]);
+      for (const [nestId, ids] of byNest) {
+        const ok = await filterAccessible(nestId, userId, me, ids.map((id) => ({ id }))).catch(() => [] as Array<{ id: string }>);
+        for (const n of ok) readable.add(`${nestId}\u0000${n.id}`);
+        for (const id of ids) {
+          if (!readable.has(`${nestId}\u0000${id}`) && (await canReadNode(nestId, id, userId, me))) readable.add(`${nestId}\u0000${id}`);
+        }
+      }
+      for (const it of kept) if (readable.has(`${it.nest_id}\u0000${it.node_id}`)) items.push(it);
     }
-    for (const c of chunk) if (readable.has(`${c.k.n}\u0000${c.k.i}`)) items.push(c.item);
+    const last = pos - 1;
+    if (last >= 0) after = { u: batch[last].sort_at ?? "", n: batch[last].nest_id, i: batch[last].node_id };
+    const rowsBeyond = last < batch.length - 1 || fetched.length > take;
+    if (items.length >= limit) {
+      hasMore = rowsBeyond;
+      break;
+    }
+    if (!rowsBeyond) break;
   }
-  const last = pos - 1;
-  const hasMore = last + 1 < rest.length;
-  return { items, limit, next_cursor: hasMore ? encodeCursor(rest[last].k) : null, has_more: hasMore };
+  return { items, limit, next_cursor: hasMore && after ? encodeCursor(after) : null, has_more: hasMore };
 }

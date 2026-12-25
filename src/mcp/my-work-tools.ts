@@ -199,6 +199,8 @@ export async function runMyWorkTool(
     ...paging,
     onlyNestId: ctx.crossNest === true ? null : ctx.nestId,
     sections: all ? null : sections,
+    // Named opt-in sections still come back on the full object.
+    alsoNamed: all ? sections.filter((s) => s === "decisions" || s === "issues") : null,
     actingAs,
     issues,
   });

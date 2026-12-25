@@ -161,12 +161,16 @@ export async function buildMyWork(params: {
   /** The `issues` section's options (parseMyWorkIssues); used only when
    *  `issues` is named in `sections`. */
   issues?: ReturnType<typeof parseMyWorkIssues>;
+  /** Opt-in sections (`decisions`, `issues`) to add to the full object when
+   *  `sections` is null: a call that names every counted section plus one
+   *  of these gets the totals and the opt-in section both. */
+  alsoNamed?: MyWorkSection[] | null;
 }) {
   const { userId, limit, offset, mentionsLimit, mentionsOffset, onlyNestId } = params;
   const sections = params.sections?.length ? params.sections : null;
   const want = (s: MyWorkSection) => !sections || sections.includes(s);
   // Opt-in sections: computed only when named (the default inbox is unchanged).
-  const wantNamed = (s: MyWorkSection) => !!sections && sections.includes(s);
+  const wantNamed = (s: MyWorkSection) => (!!sections && sections.includes(s)) || !!params.alsoNamed?.includes(s);
   // Reviews, deletion flags and access requests fill `items` and `waiting`.
   const wantQueue = want("items") || want("waiting");
   const me = await resolveCallerEmail(userId);
