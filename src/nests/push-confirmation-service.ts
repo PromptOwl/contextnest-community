@@ -388,7 +388,7 @@ export async function getPendingPush(
   const view = toView(row, await nestName(nestId));
   // The single view carries what would be written, so a reviewer can read it
   // before confirming. manifest_json was built from publishableDocs too, in order.
-  let docs: Array<{ content?: string }> = [];
+  let docs: Array<Pick<PushManifestEntry, "content" | "construct">> = [];
   try {
     docs = publishableDocs(JSON.parse(row.payload_blob) as PublishPayload);
   } catch {
@@ -396,7 +396,7 @@ export async function getPendingPush(
   }
   return {
     ...view,
-    manifest: view.manifest.map((m, i) => ({ ...m, content: docs[i]?.content })),
+    manifest: view.manifest.map((m, i) => ({ ...m, content: docs[i]?.content, construct: docs[i]?.construct })),
     context_md: row.context_md,
   };
 }

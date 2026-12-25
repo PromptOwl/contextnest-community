@@ -86,9 +86,11 @@ import {
   toNodeResponse,
   bodyOnly,
   withComputedFields,
+  constructOfRaw,
   fieldsOfRaw,
   setStoredFields,
   canSeeEditors,
+  type ConstructBlock,
 } from "./service.js";
 import {
   addRelation,
@@ -328,6 +330,8 @@ nodeRoutes.post("/", async (c) => {
     status?: string;
     schedule?: string;
     model?: string;
+    construct?: ConstructBlock | null;
+    description?: string;
     folder?: string;
     prime?: boolean;
     always_include?: boolean;
@@ -410,6 +414,8 @@ nodeRoutes.post("/", async (c) => {
             status: body.status,
             schedule: body.schedule,
             model: body.model,
+            construct: body.construct,
+            description: body.description,
             folder: body.folder,
             prime: body.prime,
             alwaysInclude: body.always_include,
@@ -433,6 +439,8 @@ nodeRoutes.post("/", async (c) => {
       status: body.status,
       schedule: body.schedule,
       model: body.model,
+      construct: body.construct,
+      description: body.description,
       folder: body.folder,
       prime: body.prime,
       alwaysInclude: body.always_include,
@@ -864,6 +872,7 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
       let approvedRaw = "";
       // Field values are the approved version's too, never the live draft's.
       setStoredFields(response, {});
+      response.construct = undefined;
       try {
         ({ raw: approvedRaw, version: approved } = await reconstructApproved(
           versionManager,
@@ -873,6 +882,7 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
         ));
         response.content = bodyOnly(nodeId, approvedRaw);
         setStoredFields(response, fieldsOfRaw(nodeId, approvedRaw));
+        response.construct = constructOfRaw(nodeId, approvedRaw);
         await withComputedFields(nestId, [response]);
         // A pdf node's `pdf:` block must describe the same version as the
         // body — the approved one, whose binary is what /pdf serves here —
@@ -1001,6 +1011,7 @@ nodeRoutes.patch("/:nodeId{.+}", async (c) => {
     changeNote?: string;
     schedule?: string;
     model?: string;
+    construct?: unknown;
     prime?: boolean | null;
     always_include?: boolean | null;
     client?: unknown;
@@ -1109,6 +1120,7 @@ nodeRoutes.patch("/:nodeId{.+}", async (c) => {
       changeNote: body.changeNote,
       schedule: body.schedule,
       model: body.model,
+      construct: body.construct,
       prime: body.prime,
       alwaysInclude: body.always_include,
       client: attributeRequest(c, body.client),

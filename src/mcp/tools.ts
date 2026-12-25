@@ -100,6 +100,8 @@ import { config } from "../config.js";
 import {
   createNode,
   updateNode,
+  constructOfRaw,
+  storedConstruct,
   deleteNode,
   deleteFolder,
   moveNode,
@@ -722,6 +724,12 @@ const TASK_FIELD_PROPERTIES = {
   },
 };
 
+const CONSTRUCT_PROPERTY = {
+  type: "object",
+  description:
+    "Agent and skill nodes only: their Claude Code frontmatter keys, stored as metadata.construct. Keys: name, tools, allowed-tools, reads, writes, mode, drive, source, runs; each a string or a list of strings. drive is one of communication, organization, delegation, observation, setup; runs is local or cloud. At most 4 KB as JSON.",
+} as const;
+
 /** A tool's input schema from the engine catalog, for tools that mirror an op. */
 function engineToolSchema(op: string) {
   const desc = engineApi.getOperation(op);
@@ -1136,6 +1144,12 @@ export const TOOL_DEFINITIONS = [
           description:
             "Custom field values, field key → value (see context_fields for this nest's fields and their types). Validated against the definitions: select takes one option, multi_select a list of options, user an email on the nest, date YYYY-MM-DD, url an http(s) URL, checkbox true/false, number a number. null clears a field. Computed fields (time in status) can't be set.",
         },
+        description: {
+          type: "string",
+          maxLength: 500,
+          description: "One-line summary stored in frontmatter (at most 500 characters).",
+        },
+        construct: CONSTRUCT_PROPERTY,
         ...engineViewProperty("context_create"),
       },
       required: ["title", "content"],
@@ -1250,6 +1264,7 @@ export const TOOL_DEFINITIONS = [
           description:
             "Custom field values, field key → value (see context_fields for this nest's fields and their types). Validated against the definitions: select takes one option, multi_select a list of options, user an email on the nest, date YYYY-MM-DD, url an http(s) URL, checkbox true/false, number a number. null clears a field; keys you leave out are untouched. Computed fields (time in status) can't be set.",
         },
+        construct: { ...CONSTRUCT_PROPERTY, type: ["object", "null"], description: `${CONSTRUCT_PROPERTY.description} Replaces the block whole; null removes it.` },
         ...engineViewProperty("context_update"),
       },
       // Neither is required alone — one of them is (the engine catalog's
@@ -3416,6 +3431,8 @@ async function runTool(
       const served = await servedBodyFor(ctx, node);
       let body = served?.raw ?? null;
       const draftBody = served?.draft ? body : null;
+      // `whole`: the approved version's raw file is served, so its block is too.
+      const construct = served?.whole ? constructOfRaw(node.id, served.raw) : storedConstruct(node.frontmatter.metadata);
       // Board fields describe the task as it stands now, not a body version —
       // tasks skip review, so the live frontmatter is the answer.
       const fields = settableTaskFields(node.frontmatter.metadata);
@@ -3506,6 +3523,8 @@ async function runTool(
         // an app and how it opens; the author sets it with the view:app tag.
         node.frontmatter.type === "view" ? viewAppLine(viewAppInfo(node.frontmatter.view, node.frontmatter.tags)) : null,
         appFilesLine,
+        // Prose only, for the same reason (PO-2043).
+        construct ? `**Construct (metadata.construct):** ${JSON.stringify(construct)}` : null,
         taskFieldLines(fields),
         ...describeFields(fieldValues, fieldDefs).map((l) => `**${l.replace(": ", ":** ")}`),
         hasRelations ? `**Relations:**\n${relationsProse(relations!)}` : null,
@@ -4139,6 +4158,8 @@ async function runTool(
                 folder: args.folder,
                 ...(args.fields !== undefined ? { fields: args.fields } : {}),
                 ...(args.view !== undefined ? { view: args.view } : {}),
+                ...(args.construct !== undefined ? { construct: args.construct } : {}),
+                ...(args.description !== undefined ? { description: args.description } : {}),
               },
             ],
           },
@@ -4168,6 +4189,8 @@ async function runTool(
             ...taskFields,
             ...(args.fields !== undefined ? { fields: args.fields } : {}),
             ...(args.view !== undefined ? { view: args.view } : {}),
+            ...(args.construct !== undefined ? { construct: args.construct } : {}),
+            ...(args.description !== undefined ? { description: args.description } : {}),
           },
           userEmail,
           // publish: false only makes the write stricter (a draft), never looser.
@@ -4266,6 +4289,7 @@ async function runTool(
             ...taskFields,
             ...(args.fields !== undefined ? { fields: args.fields } : {}),
             ...(args.view !== undefined ? { view: args.view } : {}),
+            ...(args.construct !== undefined ? { construct: args.construct } : {}),
           },
           userEmail,
         );
