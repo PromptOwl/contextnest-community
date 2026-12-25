@@ -160,6 +160,7 @@ export const TOOL_CLASSIFICATION: Record<string, ToolClassification> = {
   // nest's own rules; never changes who can read anything.
   context_convert: { ...add("Make tasks from document", "Creates tasks or a document from part of a document and turns those lines into links to them, in one write; nothing is removed and the change can be undone."), access: () => false },
   context_update: overwriteOutside("Update document", "Replaces content, tags and fields of an existing node. On a nest with a docs site, this can change a public page."),
+  context_board_rank: overwrite("Rank board column", "Reorders one column of a saved board; cards not named keep their places."),
   context_bulk_update: overwriteOutside("Update many documents", "Changes tags, fields and columns on up to 100 existing nodes. On a nest with a docs site, this can change a public page."),
   context_delete: overwriteOutside("Delete documents", "Deletes nodes with their history, irreversibly. On a nest with a docs site, this can change a public page."),
   context_archive: addOutside("Archive document", "Takes a node out of lists and retrieval; nothing is deleted and context_unarchive restores it."),

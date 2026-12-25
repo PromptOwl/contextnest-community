@@ -157,7 +157,11 @@ const MCP_DIR = join(REPO_ROOT, 'src', 'mcp');
 //          distill jobs and their schedules are Community-only tables; the
 //          engine's /api has no distill op. context_distill moved here from
 //          onboarding-tools.ts: same count.
-const BASELINE = 139;
+//   139->140 context_board_rank (Tracker 0, PO-1894, src/mcp/tools.ts) — twin of POST /nests/:id/boards/:boardId/rank:
+//   reorders one column of a saved board with the same merge a live view's drag uses. Saved boards are a Community-only
+//   table (boards) the engine does not model, so no engine op exists. Same maintainer decision 2026-10-24
+//   (Community-only MCP tools ship inline).
+const BASELINE = 140;
 
 const INLINE_SCHEMA = /inputSchema:\s*\{/g;
 

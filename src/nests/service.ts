@@ -21,7 +21,7 @@ import { rm } from "fs/promises";
 import type { Nest } from "../shared/types.js";
 import { jsonTextValues, suffixOf } from "../db/sql.js";
 import { ARCHIVED_LIKE, DERIVED_ANNOTATIONS_SUFFIX } from "../nodes/node-index.js";
-import { bareTag, defaultTaskRules, doneTagSet, newNestTaskRules, parseTaskRules, serializeTaskRules, tagNamespace, withStageFlowFrom, type TaskRules } from "../nodes/task-rules.js";
+import { bareTag, defaultTaskRules, doneTagSet, newNestTaskRules, parseTaskRules, serializeTaskRules, stageNamespaceOf, tagNamespace, withStageFlowFrom, type TaskRules } from "../nodes/task-rules.js";
 import { purgeEmailRows } from "../email-nest/schema-ddl.js";
 
 /**
@@ -658,8 +658,8 @@ export async function nestDoneTagSet(nestId: string): Promise<Set<string>> {
     ]) as Promise<Array<{ config_json: string }>>,
   ]);
   const namespaces = new Set<string>();
-  const stage = tagNamespace(rules.default_stage_tag) ?? rules.exclusive_namespaces[0];
-  if (stage) namespaces.add(stage.toLowerCase());
+  const stage = stageNamespaceOf(rules);
+  if (stage) namespaces.add(stage);
   for (const b of boards) {
     try {
       const c = JSON.parse(b.config_json);

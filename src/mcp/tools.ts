@@ -55,7 +55,7 @@ import {
   submitReviewVerdict,
   proposeEdit,
 } from "../governance/org-contribution.js";
-import { listBoards } from "../nests/board-service.js";
+import { listBoards, rankColumn } from "../nests/board-service.js";
 import { listBoardItems } from "../nests/board-items.js";
 import { bulkUpdateNodes } from "../nodes/bulk-update.js";
 import { bulkMoveNodes, bulkDeleteNodes, type BulkActionResult } from "../nodes/bulk-actions.js";
@@ -132,7 +132,7 @@ import {
   type FieldDefinition,
 } from "../nodes/custom-fields.js";
 import { readIndexedNodes } from "../nodes/node-index.js";
-import { AppError, BillingConfirmError, PlanLimitError } from "../shared/errors.js";
+import { AppError, BillingConfirmError, PlanLimitError, VersionConflictError } from "../shared/errors.js";
 import { billingConfirmed, confirmBillingToolField, BILLING_CONFIRM_TOOLS } from "../auth/seats.js";
 import { listThreads } from "../annotations/service.js";
 import { withNodeWriteLock, nodeWriteKey } from "../shared/node-write-lock.js";
@@ -186,7 +186,7 @@ import { ASK_NEST_TOOL, askReadOnlyRefusal, isNestAgentTool, runNestAgentTool } 
 import { dropReservedAgent } from "../agents/reserved.js";
 import { isHireTool, runHireTool } from "./hire-tools.js";
 import { channelsHint } from "./channel-tools.js";
-import { channelIdFor, channelPostRefusal, isChannelDoc, parseChannelName } from "../channels/channel-service.js";
+import { channelIdFor, channelPostRefusal, isChannelDoc, isNestMember, parseChannelName } from "../channels/channel-service.js";
 import { messageClient } from "../channels/message-meta.js";
 import { fanOutPostedMessage, mentionsLine } from "../channels/post-message.js";
 import { inviteFields, inviteOfferLine } from "../mentions/invite-offer.js";
@@ -197,7 +197,7 @@ import { setNestVisibility } from "../nests/visibility-service.js";
 import { StreamToolInput, streamToolEnabled, streamToolResult } from "./stream-tool.js";
 import { mcpInputSchema } from "../workflow/agent-event-schema.js";
 import * as systems from "../auth/systems.js";
-import { APP_RECIPE, APP_RECIPE_UPDATE_HINT, appFilesOfView } from "../views/app-recipe.js";
+import { APP_RECIPE, APP_RECIPE_UPDATE_HINT, TASK_APP_RECIPE, appFilesOfView } from "../views/app-recipe.js";
 import {
   accessRequestHint,
   accessTargetTitle,
@@ -304,6 +304,30 @@ function fieldToolError(err: unknown): ToolResult {
         ? "DOCUMENT_NOT_FOUND"
         : "VALIDATION_FAILED";
   return toolError(err.message, code);
+}
+
+/** A board named by id or name, as the caller sees it. Board names aren't
+ *  unique (a shared and a private board can share one), so a name that
+ *  matches several boards is refused, not guessed. */
+async function boardByRef(
+  nestId: string,
+  userId: string,
+  raw: unknown,
+): Promise<{ board: Awaited<ReturnType<typeof listBoards>>[number] } | { error: ToolResult }> {
+  const ref = String(raw ?? "").trim();
+  if (!ref) return { error: toolError("board is required — an id or name from context_boards.", "VALIDATION_FAILED") };
+  const boards = await listBoards(nestId, userId);
+  const byName = boards.filter((b) => b.name.toLowerCase() === ref.toLowerCase());
+  if (!boards.some((b) => b.id === ref) && byName.length > 1) {
+    return {
+      error: toolError(
+        `Several boards are named "${ref}": ${byName.map((b) => `\`${b.id}\``).join(", ")}. Pass the board id.`,
+        "VALIDATION_FAILED",
+      ),
+    };
+  }
+  const board = boards.find((b) => b.id === ref) ?? byName[0];
+  return board ? { board } : { error: toolError(`Board not found: ${ref}`, "DOCUMENT_NOT_FOUND") };
 }
 
 /** A field definition, for prose. */
@@ -881,7 +905,7 @@ export const TOOL_DEFINITIONS = [
           items: { type: "object" },
           maxItems: 100,
         },
-        base_version: { type: "number", description: "The head version you read; a different head is refused as a conflict." },
+        base_version: { type: "integer", description: "The head version you read; a different head is refused as a conflict." },
         submit_review: { type: "boolean", description: "On a governed nest, submit the draft for review." },
         change_note: { type: "string", description: "Version note (max 500 chars)." },
       },
@@ -1107,7 +1131,7 @@ export const TOOL_DEFINITIONS = [
     name: "context_create",
     description:
       "Create a new knowledge node in the vault (type \"task\" for a board task; any node may carry assignee/due/priority/parent). To post an HTML page (a deck, dashboard, report or any web page), set type \"artifact\" and put the raw HTML document in `content` — it renders as a page in the web app. The title must not already be in use — these tools resolve documents by title, so a duplicate is refused rather than filed as an unreachable twin. To change an existing document use context_update; to refile it use context_move. The result gives the document's web app link: that is the link to hand a person. " +
-      APP_RECIPE,
+      APP_RECIPE + " " + TASK_APP_RECIPE,
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -1264,6 +1288,16 @@ export const TOOL_DEFINITIONS = [
           description:
             "Custom field values, field key → value (see context_fields for this nest's fields and their types). Validated against the definitions: select takes one option, multi_select a list of options, user an email on the nest, date YYYY-MM-DD, url an http(s) URL, checkbox true/false, number a number. null clears a field; keys you leave out are untouched. Computed fields (time in status) can't be set.",
         },
+        stage: {
+          type: "string",
+          description:
+            'Tasks: move to this stage (e.g. "doing"). Sets the task\'s stage tag in place; other tags are kept.',
+        },
+        base_version: {
+          type: "integer",
+          description:
+            "The version you last read. The update is refused (conflict: true, current_version) if the document has changed since; read it again and retry.",
+        },
         construct: { ...CONSTRUCT_PROPERTY, type: ["object", "null"], description: `${CONSTRUCT_PROPERTY.description} Replaces the block whole; null removes it.` },
         ...engineViewProperty("context_update"),
       },
@@ -1391,6 +1425,20 @@ export const TOOL_DEFINITIONS = [
         offset: { type: "number", description: "Rows to skip" },
       },
       required: ["board"],
+    },
+  },
+  {
+    name: "context_board_rank",
+    description:
+      "Reorder cards in one column of a saved board: the same merge a live view's drag uses. Name the column by its rank key (\"tag:stage::todo\") and give the ids in the order you want; cards you leave out keep their places, new ones go last. Needs write access.",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        board: { type: "string", description: "Board id or name (see context_boards)" },
+        key: { type: "string", description: 'The column\'s rank key, e.g. "tag:stage::todo"' },
+        order: { type: "array", items: { type: "string" }, description: "Card ids in the new order" },
+      },
+      required: ["board", "key", "order"],
     },
   },
   {
@@ -3846,8 +3894,10 @@ async function runTool(
       if ((isChannelDoc(node) || isConversationDoc(node)) && !(await nestChatEnabled(nestId))) {
         return oneThread ? toolError("Thread not found", "DOCUMENT_NOT_FOUND") : `Node not found: ${args.title || args.id}`;
       }
+      // Which view an app comment came through: for people added to the nest.
+      const viaView = await isNestMember(nestId, ctx.userId);
       if (oneThread) {
-        const t = (await listThreads(nestId, node.id)).find((x) => x.id === oneThread);
+        const t = (await listThreads(nestId, node.id, { viaView })).find((x) => x.id === oneThread);
         if (!t) return toolError("Thread not found", "DOCUMENT_NOT_FOUND");
         const lines = t.comments.map((c) => `- **${c.author}** (${c.createdAt}): ${c.body}`).join("\n");
         const quote = t.anchor?.quote ? `> ${t.anchor.quote.replace(/\n/g, " ")}\n\n` : "";
@@ -3856,7 +3906,7 @@ async function runTool(
           data: { node_id: node.id, title: node.frontmatter.title, thread: t },
         };
       }
-      const threads = await listThreads(nestId, node.id);
+      const threads = await listThreads(nestId, node.id, { viaView });
       if (!threads.length)
         return `No comments on "${node.frontmatter.title}".`;
       const openCount = threads.filter((t) => t.status === "open").length;
@@ -3873,7 +3923,11 @@ async function runTool(
           return `${head}\n${quote}${comments}`;
         })
         .join("\n\n");
-      return `# Comments on "${node.frontmatter.title}" — ${threads.length} thread(s), ${openCount} open\n\n${sections}`;
+      return {
+        text: `# Comments on "${node.frontmatter.title}" — ${threads.length} thread(s), ${openCount} open\n\n${sections}`,
+        // The threads as REST lists them (GET …/annotations), for the same reader.
+        data: { node_id: node.id, title: node.frontmatter.title, threads },
+      };
     }
 
     // ── Comments: write half of context_comments ──────────────────────────
@@ -4255,6 +4309,9 @@ async function runTool(
           { type: "node", id: node.id },
         );
       }
+      if (args.base_version !== undefined && !(Number.isInteger(args.base_version) && args.base_version >= 0)) {
+        return toolError("base_version must be the whole-number version you read (e.g. 4).", "VALIDATION_FAILED");
+      }
       let taskFields: TaskFieldsPatch;
       try {
         taskFields = taskFieldsFromInput(args);
@@ -4278,6 +4335,7 @@ async function runTool(
           nestId,
           node.id,
           {
+            ...(typeof args.stage === "string" ? { stage: args.stage } : {}),
             content: html ? html.content : args.content,
             append: args.append,
             tags: args.tags,
@@ -4292,8 +4350,16 @@ async function runTool(
             ...(args.construct !== undefined ? { construct: args.construct } : {}),
           },
           userEmail,
+          args.base_version !== undefined ? { expectHead: args.base_version } : {},
         );
       } catch (err) {
+        if (err instanceof VersionConflictError) {
+          return toolError(
+            versions.conflictMessage(label, args.base_version, err.currentVersion),
+            "VALIDATION_FAILED",
+            { conflict: true, current_version: err.currentVersion },
+          );
+        }
         // Roster / date / priority / parent refusals: a typed tool error the
         // agent can read, the same sentence REST answers 400 with.
         if (err instanceof ValidationError) {
@@ -4690,21 +4756,29 @@ async function runTool(
       return { text: `# Boards\n\n${list}`, data: { boards: data } };
     }
 
-    case "context_board_items": {
-      const ref = String(args.board ?? "").trim();
-      if (!ref) return toolError("board is required — an id or name from context_boards.", "VALIDATION_FAILED");
-      const boards = await listBoards(nestId, userId);
-      // Board names aren't unique (a shared and a private board can share
-      // one), so a name that matches several boards is refused, not guessed.
-      const byName = boards.filter((b) => b.name.toLowerCase() === ref.toLowerCase());
-      if (!boards.some((b) => b.id === ref) && byName.length > 1) {
-        return toolError(
-          `Several boards are named "${ref}": ${byName.map((b) => `\`${b.id}\``).join(", ")}. Pass the board id.`,
-          "VALIDATION_FAILED",
-        );
+    case "context_board_rank": {
+      const found = await boardByRef(nestId, userId, args.board);
+      if ("error" in found) return found.error;
+      const permission = config.AUTH_MODE === "open" ? ("owner" as const) : await resolveNestPermission(nestId, userId);
+      if (permissionLevel(permission) < permissionLevel("write")) {
+        return toolError("You need write access to rank this board.", "UNAUTHORIZED_ACTION");
       }
-      const board = boards.find((b) => b.id === ref) ?? byName[0];
-      if (!board) return toolError(`Board not found: ${ref}`, "DOCUMENT_NOT_FOUND");
+      try {
+        const board = await rankColumn(nestId, found.board.id, userId, { key: args.key, order: args.order });
+        const order = board.config.ranks?.[String(args.key)] ?? [];
+        return {
+          text: `Ranked **${board.name}** column \`${args.key}\`: ${order.length} card${order.length === 1 ? "" : "s"} in order.`,
+          data: { board: board.id, key: args.key, order },
+        };
+      } catch (err) {
+        return fieldToolError(err);
+      }
+    }
+
+    case "context_board_items": {
+      const found = await boardByRef(nestId, userId, args.board);
+      if ("error" in found) return found.error;
+      const board = found.board;
       try {
         const res = await listBoardItems(nestId, board.id, userId, {
           sort: args.sort ?? undefined,

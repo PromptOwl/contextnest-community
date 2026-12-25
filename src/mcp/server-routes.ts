@@ -123,6 +123,7 @@ export const SERVER_WRITE_TOOLS = new Set([
   "context_request_access",
   "context_task_log",
   "context_bulk_update",
+  "context_board_rank",
 ]);
 
 // Server-level reads REST licenses even on GET (the nestsApp gate's
@@ -376,6 +377,7 @@ const SERVER_NEST_TOOLS = [
   "context_boards",
   "context_board_items",
   "context_bulk_update",
+  "context_board_rank",
   // po-1214 — `nest` optional: omitted, it is the caller's whole stream (one
   // merged, newest-first feed, not a per-nest fan-out).
   STREAM_TOOL,
@@ -1257,7 +1259,7 @@ Streamable HTTP, stateless. Three endpoints:
     \`context_delete\`, \`context_archive\`, \`context_unarchive\`, \`context_move\`, \`context_submit_review\`,
     \`context_request_access\` (ask for write access when a write is refused),
     \`context_task_log\` (log what you did on a task: working / done / blocked),
-    \`context_bulk_update\` (one change over up to 100 nodes)
+    \`context_bulk_update\` (one change over up to 100 nodes), \`context_board_rank\` (reorder one board column)
   - Yours: \`nest_pin\` (pin or unpin a nest for yourself; \`nest_index\` shows \`pinned\`)
   - Apps (pins switch on): \`context_app_pins\` (your Home apps, or a nest's app tiles), \`context_app_pin\` (pin a view that is an app to your Home or a nest's front)
   - Feed: \`context_stream\` (every document version across your nests, people and agents)
@@ -1274,7 +1276,7 @@ Streamable HTTP, stateless. Three endpoints:
   server-level tools without the \`nest\` argument, plus:
   - read: \`context_init\` (operating instructions plus the nest's always-include documents — call first), \`context_instructions_history\`, \`context_export\`, \`context_table_query\`, \`context_versions\`
   - write: \`context_update\`, \`context_table_rows\` (change table rows by key), \`context_delete\`, \`context_move\`, \`context_request_deletion\`, \`context_request_access\`, \`context_bulk_update\`
-  - boards: \`context_boards\`, \`context_board_items\` (a board as a sortable, grouped list)
+  - boards: \`context_boards\`, \`context_board_items\` (a board as a sortable, grouped list), \`context_board_rank\` (reorder one column; cards not named keep their places)
   - review: \`context_submit_review\`, \`context_approve\`, \`context_reject\`, \`context_review_queue\`, \`context_my_drafts\`
   - comments: \`context_comment\` (a document, or \`channel\` to post in a channel), \`context_resolve_comment\`, \`context_promote_thread\` (turn a thread into a decision or task node)
   - people: \`context_stewards\`, \`context_assign_steward\`, \`context_share_nest\`, \`context_grant\`, \`context_nest_teams\` (list, share, unshare teams)

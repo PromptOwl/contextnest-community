@@ -16,7 +16,7 @@ import { setupTestEnv, createTestApp, registerUser, jsonRequest, authed, resetAu
 import { ARTIFACT_SANDBOX_CSP_NO_POPUPS } from "../src/shared/artifact-sandbox.js";
 import { WRITE_BRIDGE_JS, writeBridgeCspHash } from "../src/views/write.js";
 
-type User = { apiKey: string; userId: string; email: string };
+type User = { apiKey: string; userId: string; email: string; cookie: string };
 
 const ART_HTML = "<!doctype html><html><head><script>/*app*/</script></head><body></body></html>";
 const T_CSV = "id:key,stage,amount:number\nr1,lead,10\nr2,won,20";
@@ -35,8 +35,9 @@ let vDraftId: string;
 let vByAuthor: string;
 let authorCollabId: string;
 
+// A browser session: an API key never gets the write bridge (Tracker 0 review R1-K).
 const page = (viewId: string, q = "", who: User = editor) =>
-  app.request(`/nests/${nestId}/nodes/${viewId}/view/hosted${q}`, { headers: authed(who.apiKey) });
+  app.request(`/nests/${nestId}/nodes/${viewId}/view/hosted${q}`, { headers: { Cookie: who.cookie } });
 
 function config(body: string): any {
   const m = /<script type="application\/json" id="cn-write-config">([\s\S]*?)<\/script>/.exec(body);
@@ -223,8 +224,12 @@ describe("trust: only reviewed layouts and code written by writers", () => {
     expect(down.status, JSON.stringify(down.data)).toBe(200);
     try {
       const res = await page(vByAuthor);
-      expect(res.headers.get("content-security-policy")).toContain("script-src 'none'");
-      expect(await res.text()).not.toContain("cn-write-config");
+      // The trust rule (not a kill switch) withheld the bridge: the page keeps
+      // only the read_only answerer — no write config, no network.
+      const csp = res.headers.get("content-security-policy") ?? "";
+      expect(csp).toContain("script-src 'sha256-");
+      expect(csp).not.toContain("connect-src");
+      expect(await res.text()).not.toContain('id="cn-write-config"');
     } finally {
       await jsonRequest(app, "PATCH", `/nests/${nestId}/collaborators/${authorCollabId}`, { permission: "admin" }, owner.apiKey);
     }

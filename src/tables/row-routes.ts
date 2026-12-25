@@ -30,8 +30,7 @@ import { engineCache } from "../nodes/engine.js";
 import { updateNode } from "../nodes/service.js";
 import { canReadNode, resolveCallerEmail } from "../governance/access-guard.js";
 import * as versions from "../governance/version-service.js";
-import * as reviews from "../governance/review-service.js";
-import { isStewardshipEnabled } from "../nests/service.js";
+import { submitDraftIfAsked, writeStateOf } from "../governance/draft-state.js";
 import { attributeRequest, type ClientMetadata } from "../shared/client-metadata.js";
 import { requestBaseUrl } from "../shared/base-url.js";
 import { ConflictError, NotFoundError, ValidationError } from "../shared/errors.js";
@@ -164,10 +163,8 @@ export async function writeTableRows(
 
   const applied = applyRowOps(current, ops);
   const counts = { appended: applied.appended, updated: applied.updated, deleted: applied.deleted };
-  const stateOf = async (v: number) =>
-    (await versions.getApprovedVersion(nestId, nodeId)) === v ? "published" : "draft";
   if (!applied.changed) {
-    return { status: 200, body: { table: nodeId, version: head, state: await stateOf(head), applied: counts, unchanged: true } };
+    return { status: 200, body: { table: nodeId, version: head, state: await writeStateOf(nestId, nodeId, head), applied: counts, unchanged: true } };
   }
 
   let version: number;
@@ -192,34 +189,16 @@ export async function writeTableRows(
     throw err;
   }
 
-  const state = await stateOf(version);
-  let reviewId: string | undefined;
-  let reviewError: string | undefined;
-  if (state === "draft" && body.submit_review === true && (await isStewardshipEnabled(nestId))) {
-    // The author's own open review was repointed to this draft by updateNode.
-    const pending = await reviews.getPendingReview(nestId, nodeId);
-    if (pending) {
-      reviewId = pending.id;
-    } else {
-      // The write has landed; a failed submission must not read as a failed
-      // write (a retry would then append twice). Report it alongside.
-      try {
-        const request = await reviews.submitForReview({
-          nestId,
-          nodeId,
-          version,
-          requestedBy: userEmail,
-          note: (note as string | undefined) ?? describe(counts),
-          baseUrl: caller.baseUrl,
-          client,
-        });
-        reviewId = request.id;
-      } catch (err) {
-        reviewError = err instanceof Error ? err.message : String(err);
-      }
-    }
-  }
-
+  const { state, review_id: reviewId, review_error: reviewError } = await submitDraftIfAsked({
+    nestId,
+    nodeId,
+    version,
+    ask: body.submit_review === true,
+    requestedBy: userEmail,
+    note: (note as string | undefined) ?? describe(counts),
+    baseUrl: caller.baseUrl,
+    client,
+  });
   return {
     status: 200,
     body: {

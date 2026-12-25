@@ -16,6 +16,7 @@ import { getDb } from "../db/client.js";
 import type { NestPermission } from "../shared/access.js";
 import type { Querier, SqlParam } from "../db/adapter.js";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
+import { filterAccessible, resolveCallerEmail } from "../governance/access-guard.js";
 
 const DIMENSIONS = ["folder", "status", "tag", "assignee", "priority", "field", "creator"] as const;
 const SWIMLANES = ["assignee", "priority", "parent", "field"] as const;
@@ -375,9 +376,26 @@ export async function updateBoard(
 }
 
 /**
+ * A column's new order from what a caller sent. The caller only names what it
+ * can see, so an id it did not name keeps its slot; the slots of the ids it
+ * named are refilled in its order, and new ids go last. An id the caller
+ * cannot read is dropped from what it sent, so nobody can rank (or learn the
+ * place of) a card they can't open. A full-column order replaces as before.
+ */
+export function mergeRank(stored: string[], incoming: string[], readable: Set<string>): string[] {
+  const named = [...new Set(incoming.filter((id) => readable.has(id)))];
+  const inNamed = new Set(named);
+  const queue = [...named];
+  const out: string[] = [];
+  for (const id of stored) out.push(inNamed.has(id) ? queue.shift()! : id);
+  return [...out, ...queue].filter((id, i, all) => all.indexOf(id) === i);
+}
+
+/**
  * Set one column's card order. Read-modify-write in a transaction, touching
  * only that column's entry — two people reordering different columns at once
- * both land, which a whole-config PUT would not give.
+ * both land, which a whole-config PUT would not give. Stored cards that left
+ * the column are dropped, so an order never outgrows its column.
  */
 export async function rankColumn(
   nestId: string,
@@ -391,14 +409,23 @@ export async function rankColumn(
   const key = input.key;
   const order = strList(input.order, "order");
   if (!order) throw new ValidationError("order is required");
-  await getVisible(nestId, boardId, userId);
+  const board = await getVisible(nestId, boardId, userId);
+  const kept = await filterAccessible(nestId, userId, await resolveCallerEmail(userId), order.map((id) => ({ id })));
+  const readable = new Set(kept.map((n) => n.id));
+  const named = new Set(order);
+  const unnamed = (board.config.ranks?.[key] ?? []).filter((id) => !named.has(id));
+  // Imported here: board-items imports this module.
+  const gone = unnamed.length
+    ? await (await import("./board-items.js")).leftColumn(nestId, board, userId, key, unnamed)
+    : new Set<string>();
   await getDb().transaction(async (tx) => {
     const config = await lockedConfig(tx, boardId);
     // This column goes last; past the key/size limits the least recently
     // ranked columns are dropped, so a board never becomes un-rankable.
     const ranks = { ...(config.ranks ?? {}) };
+    const merged = mergeRank((ranks[key] ?? []).filter((id) => !gone.has(id)), order, readable);
     delete ranks[key];
-    ranks[key] = order;
+    ranks[key] = merged;
     const keys = Object.keys(ranks);
     while (
       keys.length > 1 &&

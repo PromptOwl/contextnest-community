@@ -100,6 +100,8 @@ describe("PO-1732: access is decided by the classification table, for every tool
     // Stack integration 2026-12-11: the template tools (#770) write drafts
     // that a library reviewer approves, or change what New nest offers;
     // none changes who can read a nest.
+    // Tracker 0 (PO-1894): context_board_rank reorders cards; it changes no
+    // one's access.
     const NOT_ACCESS = new Set([
       "context_hootie_instructions",
       "context_appearance_update",
@@ -182,6 +184,7 @@ describe("PO-1732: access is decided by the classification table, for every tool
       "context_metacognition_schedule",
       "context_nest_email",
       "context_email_settings",
+      "context_board_rank",
       "context_memory_rules",
       "context_propose_retire",
       "context_propose_merge",

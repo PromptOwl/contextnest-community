@@ -17,7 +17,7 @@ import {
 } from "./helpers.js";
 import { WRITE_BRIDGE_JS } from "../src/views/write.js";
 
-type User = { apiKey: string; userId: string; email: string };
+type User = { apiKey: string; userId: string; email: string; cookie: string };
 
 const ART_HTML = "<!doctype html><html><head><script>/*app*/</script></head><body></body></html>";
 const T_CSV = "id:key,label,amount:number\nr1,Alpha,10\nr2,Beta,20";
@@ -149,7 +149,8 @@ describe("EX-4: access is the page's", () => {
 
 describe("EX-5: write-back survives app mode", () => {
   it("the frame keeps its token and the page carries the bridge", async () => {
-    const res = await get(page(writeId, "?mode=app"), owner);
+    // A browser session: an API key never gets the write bridge (Tracker 0 review R1-K).
+    const res = await app.request(page(writeId, "?mode=app"), { headers: { Cookie: owner.cookie } });
     expect(res.status).toBe(200);
     const body = await res.text();
     expect(body).toMatch(/\/view\/blocks\/h\/hosted\?wt=[^"&]+&amp;av=\d+/);

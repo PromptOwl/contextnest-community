@@ -16,6 +16,9 @@ import {
 import { listBoardItems } from "./board-items.js";
 import { permissionLevel } from "../shared/access.js";
 import { ValidationError } from "../shared/errors.js";
+import { callerCanReadNode } from "../governance/access-guard.js";
+import { conflictMessage, headConflict } from "../governance/version-service.js";
+import { titleForNode } from "../governance/title-resolver.js";
 
 export const boardRoutes = new Hono<AuthEnv>();
 
@@ -73,6 +76,35 @@ boardRoutes.patch("/:boardId", async (c) => {
 // server-side, so concurrent reorders of different columns don't clobber.
 boardRoutes.post("/:boardId/rank", async (c) => {
   const body = await jsonObject(c);
+  // Through a live view (viewWriteGuard passed): a rank move names the task it
+  // moves and the version the frame saw, and is refused if that task changed.
+  if (c.get("viaView")) {
+    const nestId = c.req.param("nestId")!;
+    const task = body.task;
+    if (typeof task !== "string" || !Number.isInteger(body.base_version)) {
+      throw new ValidationError("A rank move from a view needs task and base_version.");
+    }
+    // The task moved must be one of the cards ordered: anything else would
+    // reorder cards the move doesn't name. Checked here, for the bridge too.
+    if (!Array.isArray(body.order) || !body.order.includes(task)) {
+      throw new ValidationError("A rank move from a view must name its task in order.");
+    }
+    if (!(await callerCanReadNode(nestId, task, c.get("userId")))) return c.json({ error: "Not found" }, 404);
+    // ponytail: checked outside rankColumn's board lock, so a task edit can land
+    // in between. Rank writes board config, not the task; lock both if that matters.
+    const current = await headConflict(nestId, task, body.base_version as number);
+    if (current !== null) {
+      return c.json(
+        {
+          error: "Version conflict",
+          message: conflictMessage(await titleForNode(nestId, task), body.base_version as number, current),
+          your_version: body.base_version,
+          current_version: current,
+        },
+        409,
+      );
+    }
+  }
   const board = await rankColumn(
     c.req.param("nestId")!,
     c.req.param("boardId")!,

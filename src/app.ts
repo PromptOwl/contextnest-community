@@ -75,6 +75,7 @@ import { resolveNodeGrant } from "./governance/grants-service.js";
 import { nodeRoutes } from "./nodes/routes.js";
 import { annotationRoutes } from "./annotations/routes.js";
 import { viewRoutes } from "./views/routes.js";
+import { viewWriteGuard } from "./views/guard.js";
 import { tableRowRoutes } from "./tables/row-routes.js";
 import { queryRoutes } from "./nodes/query-routes.js";
 import { pushRoutes } from "./nests/push-routes.js";
@@ -405,6 +406,8 @@ const SYSTEM_DENIED_RESOURCES = new Set([
   "pins",
 ]);
 
+/** A live view's page or one of its block frames; group 1 is the nest id. */
+const VIEW_PAGE_PATH = /^\/nests\/([^/]+)\/nodes\/.+\/view\/(?:hosted|blocks\/[^/]+\/hosted)$/;
 /** What an app signed in with OAuth (PO-1969) may read but never change —
  *  each one steers the nest's agents or runs them, and would outlive
  *  disconnecting the app: the standing instructions every agent loads, the
@@ -643,6 +646,16 @@ const flexAuthMiddleware = createMiddleware<AuthEnv>(async (c, next) => {
 
   if (isPublicReadEligiblePath(c.req.method, c.req.path)) {
     const anonId = await ensureAnonymousUser();
+    // A live view's page and frames, on a nest that isn't public, ask an
+    // anonymous caller to sign in (Tracker 0 EX-70) instead of the not-found
+    // the nest gate would give. A public nest's views stay open to everyone.
+    const viewNest = VIEW_PAGE_PATH.exec(c.req.path)?.[1];
+    if (viewNest && (await resolveNestAccess(viewNest, anonId)).visibility !== "public") {
+      return c.json(
+        { error: "Authentication required — sign in or provide an API key.", code: "missing_credentials" },
+        401,
+      );
+    }
     c.set("userId", anonId);
     c.set("nestScope", null);
     c.set("keyCapability", "write");
@@ -4355,7 +4368,8 @@ export function createApp(): Hono<AuthEnv> {
       return deny(
         403,
         hint
-          ? `You don't have edit access here. Your permission: '${permission}'. You can request write access from the nest owner or an admin (POST /nests/${nestId}/access-requests).`
+          ? // Words a person reads: how to ask, not the route (the hint fields carry that for agents).
+            `You don't have edit access here. Your permission: '${permission}'. You can ask the nest owner or an admin for write access.`
           : resource === "settings" && required === "admin"
             ? // The settings route's own refusal (nests/routes.ts), said here
               // since this tier check answers first (Email a nest §11).
@@ -4365,6 +4379,8 @@ export function createApp(): Hono<AuthEnv> {
           required_permission: required,
           your_permission: permission,
           ...hint,
+          // For agents and scripts: where the ask goes (people get the words above).
+          ...(hint ? { request_access: `POST /nests/${nestId}/access-requests` } : {}),
         },
       );
     }
@@ -4406,6 +4422,10 @@ export function createApp(): Hono<AuthEnv> {
     assertSafeNodeId(c.req.param("nodeId")!);
     return next();
   });
+
+  // A write a live view's bridge sent (X-CN-Via-View): re-checked here, after
+  // the access gate, so the header only ever narrows what the caller may do.
+  nestsApp.use("*", viewWriteGuard);
 
   // A browser opening a node's API URL (a pasted or agent-written link) gets
   // the app's document page, not raw JSON. Such links often drop the `nodes/`

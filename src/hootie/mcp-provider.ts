@@ -152,7 +152,7 @@ const PAGE_ARGS = ["id", "node_id", "node"];
 const UNAVAILABLE = "That isn't available to this person.";
 /** The board surface: closed to someone who reaches a nest only through
  *  shares, as over REST (security r1 F4). */
-const BOARD_OPS = new Set(["context_boards", "context_board_items"]);
+const BOARD_OPS = new Set(["context_boards", "context_board_items", "context_board_rank"]);
 
 /** Whether this turn offers a registry tool at all. A channel answer keeps
  *  only the reads its audience narrows (audience.ts). */
