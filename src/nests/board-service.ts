@@ -376,11 +376,6 @@ export async function updateBoard(
 }
 
 /**
- * Set one column's card order. Read-modify-write in a transaction, touching
- * only that column's entry — two people reordering different columns at once
- * both land, which a whole-config PUT would not give.
- */
-/**
  * A column's new order from what a caller sent. The caller only names what it
  * can see, so an id it did not name keeps its slot; the slots of the ids it
  * named are refilled in its order, and new ids go last. An id the caller
@@ -396,6 +391,12 @@ export function mergeRank(stored: string[], incoming: string[], readable: Set<st
   return [...out, ...queue].filter((id, i, all) => all.indexOf(id) === i);
 }
 
+/**
+ * Set one column's card order. Read-modify-write in a transaction, touching
+ * only that column's entry — two people reordering different columns at once
+ * both land, which a whole-config PUT would not give. Stored cards that left
+ * the column are dropped, so an order never outgrows its column.
+ */
 export async function rankColumn(
   nestId: string,
   boardId: string,
@@ -408,15 +409,21 @@ export async function rankColumn(
   const key = input.key;
   const order = strList(input.order, "order");
   if (!order) throw new ValidationError("order is required");
-  await getVisible(nestId, boardId, userId);
+  const board = await getVisible(nestId, boardId, userId);
   const kept = await filterAccessible(nestId, userId, await resolveCallerEmail(userId), order.map((id) => ({ id })));
   const readable = new Set(kept.map((n) => n.id));
+  const named = new Set(order);
+  const unnamed = (board.config.ranks?.[key] ?? []).filter((id) => !named.has(id));
+  // Imported here: board-items imports this module.
+  const gone = unnamed.length
+    ? await (await import("./board-items.js")).leftColumn(nestId, board, userId, key, unnamed)
+    : new Set<string>();
   await getDb().transaction(async (tx) => {
     const config = await lockedConfig(tx, boardId);
     // This column goes last; past the key/size limits the least recently
     // ranked columns are dropped, so a board never becomes un-rankable.
     const ranks = { ...(config.ranks ?? {}) };
-    const merged = mergeRank(ranks[key] ?? [], order, readable);
+    const merged = mergeRank((ranks[key] ?? []).filter((id) => !gone.has(id)), order, readable);
     delete ranks[key];
     ranks[key] = merged;
     const keys = Object.keys(ranks);

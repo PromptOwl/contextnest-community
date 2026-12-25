@@ -11,6 +11,7 @@ import {
   evaluate,
   Resolver,
   isPublished,
+  isArchived,
   isForgotten,
   isRejected,
   viewMetaSchema,
@@ -19,7 +20,7 @@ import type { ContextNode, ViewMeta } from "@promptowl/contextnest-engine";
 import { getDb } from "../db/client.js";
 import { config } from "../config.js";
 import { engineCache } from "../nodes/engine.js";
-import { filterAccessible, resolveCallerEmail } from "../governance/access-guard.js";
+import { approvedOnlyIdsFor, filterAccessible, resolveCallerEmail } from "../governance/access-guard.js";
 import { getApprovedVersion, getApprovedVersions, getVersion } from "../governance/version-service.js";
 import { isChatMember, resolveNestAccess } from "../shared/access.js";
 import { assertSafeNodeId } from "../shared/node-id.js";
@@ -37,10 +38,11 @@ import { addComputedFields, appliesTo, listFieldDefinitions, type FieldDefinitio
 import { nestTaskRules } from "../nests/service.js";
 import { getBoard, type Board } from "../nests/board-service.js";
 import { boardConfigOf, boardSummary, columnKeysOf, layoutKeyOf, resolvedColumns, type BoardConfig } from "../nests/board-items.js";
-import { addedToNest, listNestPeople } from "../nests/people-service.js";
+import { addedToNest, canSeeRoster, listNestPeople } from "../nests/people-service.js";
 import { getDisplayState } from "../governance/version-service.js";
 import { hasViewTag, VIEW_VIEWER_TAG } from "./app-mode.js";
 import { displayNames } from "../channels/message-meta.js";
+import { isHidden } from "../surfaces/draft-visibility.js";
 
 /** Version rows that were releases when they were cut. */
 const SEALED = new Set(["published", "approved"]);
@@ -84,33 +86,40 @@ async function visibleTo(nestId: string, ids: string[], p: Principal[]): Promise
  * to approved VALUES, not just approved ids: a live copy's `status:
  * published` is a claim, not a review, so evaluation runs over each node's
  * approved version. Members see live copies: published ones, plus drafts
- * when `drafts` (a task row shows a task in review as it now reads).
+ * when `drafts` (a task row shows a task in review as it now reads), except
+ * the ones some principal is served at the approved version everywhere else
+ * (approvedOnlyIdsFor). `approved` names the documents read that way.
  */
 async function selectDocs(
   nestId: string,
   selector: string,
   p: Principal[],
   drafts: boolean,
-): Promise<{ matched: ContextNode[]; seen: Set<string> }> {
+): Promise<{ matched: ContextNode[]; seen: Set<string>; approved: Set<string> }> {
   const { storage, versions: versionManager } = await engineCache.get(nestId);
   const all = await storage.discoverDocuments();
-  let docs = all.filter((d) => (drafts || isPublished(d)) && !isForgotten(d));
-  if (p.some((x) => x.approvedOnly)) {
-    const approved = await getApprovedVersions(nestId);
-    const live = all.filter((d) => !isForgotten(d) && !isRejected(d));
-    const rebuilt: ContextNode[] = [];
-    for (const d of live) {
-      const v = approved.get(d.id);
-      if (v == null) continue;
-      try {
-        const raw = await versionManager.reconstructVersion(d.id, v);
-        const past = parseDocument(`${d.id}.md`, raw, d.id);
-        rebuilt.push({ ...past, id: d.id, frontmatter: { ...past.frontmatter, status: "published" as any } });
-      } catch {
-        /* an unreadable approved version is simply not listed */
-      }
+  const approvedOnly = p.some((x) => x.approvedOnly);
+  const withheld = await Promise.all(p.map((x) => approvedOnlyIdsFor(nestId, x.userId)));
+  const live = all.filter(
+    (d) => !isForgotten(d) && !isArchived(d) && (approvedOnly ? !isRejected(d) : drafts || isPublished(d)),
+  );
+  const approved = new Set(live.filter((d) => approvedOnly || withheld.some((w) => isHidden(w, d.id))).map((d) => d.id));
+  const approvedVersions = approved.size ? await getApprovedVersions(nestId) : new Map<string, number>();
+  const docs: ContextNode[] = [];
+  for (const d of live) {
+    if (!approved.has(d.id)) {
+      docs.push(d);
+      continue;
     }
-    docs = rebuilt;
+    const v = approvedVersions.get(d.id);
+    if (v == null) continue;
+    try {
+      const raw = await versionManager.reconstructVersion(d.id, v);
+      const past = parseDocument(`${d.id}.md`, raw, d.id);
+      docs.push({ ...past, id: d.id, frontmatter: { ...past.frontmatter, status: "published" as any } });
+    } catch {
+      /* an unreadable approved version is simply not listed */
+    }
   }
   const seen = await visibleTo(nestId, docs.map((d) => d.id), p);
   const documents = docs.filter((d) => seen.has(d.id));
@@ -119,7 +128,7 @@ async function selectDocs(
   const matched = await evaluate(parseSelector(selector), {
     resolver: new Resolver({ documents }),
   });
-  return { matched: matched.filter((d) => seen.has(d.id) && (drafts || isPublished(d))), seen };
+  return { matched: matched.filter((d) => seen.has(d.id) && (drafts || isPublished(d))), seen, approved };
 }
 
 const fieldDefOf = (d: FieldDefinition): TaskFieldDef => ({
@@ -149,15 +158,15 @@ async function taskRowsOf(
   nestId: string,
   docs: ContextNode[],
   p: Principal[],
+  approved: Set<string>,
   ctx: TaskContext,
   board?: { cfg: BoardConfig; readable: Set<string> },
 ): Promise<Map<string, TaskRow>> {
   const out = new Map<string, TaskRow>();
   if (docs.length === 0) return out;
-  const approvedOnly = p.some((x) => x.approvedOnly);
   const noPeople = p.some((x) => x.visibility === "public");
   const { rules, defs, taskDefs } = ctx;
-  const display = approvedOnly ? null : await getDisplayState(nestId);
+  const display = docs.every((d) => approved.has(d.id)) ? null : await getDisplayState(nestId);
   const fieldOf = (d: FieldDefinition, v: unknown) => (noPeople && d.type === "user" ? null : (v ?? null));
   const nodes = addComputedFields(docs.map(toNodeResponse), defs);
   const lk = board ? layoutKeyOf(board.cfg) : "";
@@ -173,7 +182,7 @@ async function taskRowsOf(
       body,
       excerpt,
       excerpt_truncated: truncated,
-      status: approvedOnly ? "published" : (display?.statuses.get(n.id) ?? n.status),
+      status: approved.has(n.id) ? "published" : (display?.statuses.get(n.id) ?? n.status),
       stage: stageOf(n.tags, rules),
       ...(board
         ? {
@@ -241,9 +250,9 @@ export function createViewDeps(): ViewDeps {
     },
 
     async selectNodes(nestId, selector, p) {
-      const { matched } = await selectDocs(nestId, selector, p, false);
+      const { matched, approved } = await selectDocs(nestId, selector, p, false);
       const tasks = matched.filter((d) => d.frontmatter.type === TASK_NODE_TYPE);
-      const rows = tasks.length ? await taskRowsOf(nestId, tasks, p, await taskContext(nestId)) : new Map<string, TaskRow>();
+      const rows = tasks.length ? await taskRowsOf(nestId, tasks, p, approved, await taskContext(nestId)) : new Map<string, TaskRow>();
       return matched.map(
         (d): NodeSummary => ({
           id: d.id,
@@ -271,11 +280,12 @@ export function createViewDeps(): ViewDeps {
         }
         cfg = await boardConfigOf(nestId, board!);
       }
-      const { matched, seen } = await selectDocs(nestId, q.select, p, true);
+      const { matched, seen, approved } = await selectDocs(nestId, q.select, p, true);
       const tasks = matched.filter((d) => d.frontmatter.type === TASK_NODE_TYPE && (!q.ids || q.ids.includes(d.id)));
       const [ctx, people] = await Promise.all([taskContext(nestId), listNestPeople(nestId)]);
       const { rules, taskDefs } = ctx;
-      const byId = await taskRowsOf(nestId, tasks, p, ctx, cfg && { cfg, readable: seen });
+      const roster = (await canSeeRoster(nestId, viewer.userId, viewer.email, people)) ? people : [];
+      const byId = await taskRowsOf(nestId, tasks, p, approved, ctx, cfg && { cfg, readable: seen });
       const ordered = orderTaskRows([...byId.values()], cfg && { columns: resolvedColumns(cfg).order ?? [] });
       const limit = q.ids ? ordered.length : q.limit;
       return {
@@ -284,7 +294,7 @@ export function createViewDeps(): ViewDeps {
         field_defs: taskDefs.map(fieldDefOf),
         priorities: effectivePriorities(rules).map((x) => ({ key: x.key, label: x.label })),
         stages: [...rules.stage_order],
-        assignees: people.filter((x) => addedToNest(x) && !x.partial).map((x) => ({ email: x.email, name: x.name ?? x.email })),
+        assignees: roster.filter((x) => addedToNest(x) && !x.partial).map((x) => ({ email: x.email, name: x.name ?? x.email })),
         ...(board && cfg ? { board: boardSummary(board, cfg) } : {}),
       };
     },

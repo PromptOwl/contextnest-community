@@ -19,6 +19,8 @@ import {
   ACCEPTED_NODE_TYPES,
   type NodeResponse,
 } from "../nodes/service.js";
+import { isArchived } from "@promptowl/contextnest-engine";
+import { readIndexedNodes } from "../nodes/node-index.js";
 import { ValidationError } from "../shared/errors.js";
 import {
   appliesTo,
@@ -450,6 +452,32 @@ export async function boardConfigOf(nestId: string, board: Board): Promise<Board
     priorities: effectivePriorities(rules),
     stageOrder: stageOrderOf(rules),
   };
+}
+
+/**
+ * Of `ids` stored in the rank `key`, the ones no longer in that column: a
+ * card that moved, or was deleted or archived. A card this caller can't read
+ * is kept, since only someone who sees it can tell where it is.
+ */
+export async function leftColumn(
+  nestId: string,
+  board: Board,
+  userId: string,
+  key: string,
+  ids: string[],
+): Promise<Set<string>> {
+  const c = await boardConfigOf(nestId, board);
+  const cols = resolvedColumns(c);
+  const prefix = `${layoutKeyOf(c)}::`;
+  const mine = new Map((await listNodesForCaller(nestId, userId)).map((n) => [n.id, n]));
+  const live = new Set((await readIndexedNodes(nestId)).filter((n) => !isArchived(n)).map((n) => n.id));
+  return new Set(
+    ids.filter((id) => {
+      const n = mine.get(id);
+      if (!n) return !live.has(id);
+      return key.startsWith(prefix) && !shownKeys(n, c, cols).includes(key.slice(prefix.length));
+    }),
+  );
 }
 
 /** What a reader is told about a board: its id, name and grouping. */
