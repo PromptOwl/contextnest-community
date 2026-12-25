@@ -12,6 +12,7 @@ import type { SqlParam } from "../db/adapter.js";
 import { ARCHIVED_LIKE } from "./node-index.js";
 import { canReadNode, filterAccessible } from "../governance/access-guard.js";
 import { nestDoneTagSet, nestDoneTagSetAndRules } from "../nests/service.js";
+import { defaultTaskRules } from "./task-rules.js";
 import { ValidationError } from "../shared/errors.js";
 import { stageOf } from "../views/core.js";
 import { TASK_NODE_TYPE, assigneeKeyOf, taskFieldsOf } from "./task-fields.js";
@@ -267,7 +268,8 @@ export async function listMyIssues(
   const nestRules = (nestId: string) => {
     let p = perNest.get(nestId);
     if (!p) {
-      p = nestDoneTagSetAndRules(nestId);
+      // One nest's rules failing must not fail the whole list: that nest falls back to the defaults.
+      p = nestDoneTagSetAndRules(nestId).catch(() => ({ done: new Set<string>(), rules: defaultTaskRules("") }));
       perNest.set(nestId, p);
     }
     return p;

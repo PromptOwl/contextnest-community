@@ -265,7 +265,7 @@ describe("review round 1", () => {
       const q = issuesQuery(nests, "alice@acme.com", { includeDone: false, after, take: 11 });
       const plan = ((await getDb().all(`EXPLAIN QUERY PLAN ${q.sql}`, q.params)) as Array<{ detail: string }>).map((r) => r.detail).join("\n");
       expect(plan).toContain("idx_node_index_assignee");
-      expect(plan).toContain("idx_versions_author");
+      expect(plan).toContain("idx_versions_author_lower");
       expect(plan).not.toMatch(/\bSCAN (n|node_index)\b(?! USING)/);
       expect(plan).not.toMatch(/\bSCAN v\b(?! USING)/);
     }
@@ -329,12 +329,12 @@ describe("EX-6 the database-call bound", () => {
 });
 
 describe("migration 130_node_versions_author_index", () => {
-  it("EX-6 node_versions has idx_versions_author on (LOWER(author), nest_id, node_id), here and on Postgres", async () => {
+  it("EX-6 node_versions has idx_versions_author_lower on (LOWER(author), nest_id, node_id), here and on Postgres", async () => {
     const { getDb } = await import("../src/db/client.js");
-    const row = (await getDb().get("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_versions_author'")) as { sql: string };
+    const row = (await getDb().get("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_versions_author_lower'")) as { sql: string };
     expect(row.sql).toMatch(/ON node_versions\(LOWER\(author\), nest_id, node_id\)/);
     const pg = readFileSync(join(__dirname, "..", "src", "db", "migrations.postgres.ts"), "utf8");
-    expect(pg).toMatch(/name: "idx_versions_author", on: "node_versions\(LOWER\(author\), nest_id, node_id\)"/);
+    expect(pg).toMatch(/name: "idx_versions_author_lower", on: "node_versions\(LOWER\(author\), nest_id, node_id\)"/);
     expect(pg).toContain(`"130_node_versions_author_index"`);
   });
 });

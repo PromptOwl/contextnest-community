@@ -3294,7 +3294,7 @@ export function runMigrations(db: Database.Database): void {
   //   `issues` finds the tasks a person wrote by their version author (any case),
   //   instead of reading every version of every visible nest.
   if (!hasMigration("130_node_versions_author_index")) {
-    db.exec("CREATE INDEX IF NOT EXISTS idx_versions_author ON node_versions(LOWER(author), nest_id, node_id)");
+    db.exec("CREATE INDEX IF NOT EXISTS idx_versions_author_lower ON node_versions(LOWER(author), nest_id, node_id)");
     recordMigration("130_node_versions_author_index");
   }
 }
