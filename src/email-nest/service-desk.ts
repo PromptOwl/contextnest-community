@@ -1031,18 +1031,41 @@ export interface ListInput {
   q?: unknown;
   company?: unknown;
   limit?: unknown;
+  /** next_cursor from the page before. */
+  cursor?: unknown;
 }
 
-export async function listRequests(nestId: string, caller: DeskCaller, input: ListInput = {}): Promise<{ requests: RequestSummary[]; total: number }> {
+/** A request's place in the list order: SLA state, then due time, then newest number. */
+type ListKey = [order: number, due: string, number: number];
+const listKey = (s: RequestSummary): ListKey => [SLA_ORDER[s.sla.state], String(s.sla.due_at ?? "~"), s.number];
+const compareKeys = (a: ListKey, b: ListKey) => a[0] - b[0] || a[1].localeCompare(b[1]) || b[2] - a[2];
+const encodeCursor = (k: ListKey) => Buffer.from(JSON.stringify(k)).toString("base64url");
+function decodeCursor(v: unknown): ListKey | null {
+  if (v === undefined || v === null || v === "") return null;
+  try {
+    const k = JSON.parse(Buffer.from(String(v), "base64url").toString("utf8"));
+    if (Array.isArray(k) && k.length === 3 && typeof k[0] === "number" && typeof k[1] === "string" && Number.isInteger(k[2])) return k as ListKey;
+  } catch {
+    /* refused below */
+  }
+  throw new ValidationError("cursor isn't one this list gave out. Start again without it.");
+}
+
+export async function listRequests(
+  nestId: string,
+  caller: DeskCaller,
+  input: ListInput = {},
+): Promise<{ requests: RequestSummary[]; total: number; next_cursor: string | null }> {
   await requireDeskRead(nestId, caller);
   const status = lower(input.status || "open").replace(/[\s-]+/g, "_");
   if (!["open", "any", ...SERVICE_DESK_STATUSES].includes(status)) throw new ValidationError(`status must be open, any, or one of ${SERVICE_DESK_STATUSES.join(", ")}.`);
   const scope = lower(input.scope || "all");
   if (!["mine", "unassigned", "all"].includes(scope)) throw new ValidationError("scope must be mine, unassigned or all.");
   const limit = Math.min(Math.max(Number(input.limit) || 100, 1), 500);
+  const after = decodeCursor(input.cursor);
   const rows = (await getDb().all(
     `SELECT r.*, i.frontmatter_json FROM service_requests r LEFT JOIN node_index i ON i.nest_id = r.nest_id AND i.node_id = r.node_id
-      WHERE r.nest_id = ? ORDER BY r.number DESC LIMIT 5000`,
+      WHERE r.nest_id = ? ORDER BY r.number DESC`,
     [nestId],
   )) as Array<RequestRow & { frontmatter_json: string | null }>;
   const { filterAccessible } = await import("../governance/access-guard.js");
@@ -1058,8 +1081,12 @@ export async function listRequests(nestId: string, caller: DeskCaller, input: Li
     .filter((s) => (scope === "mine" ? lower(s.assignee) === me : scope === "unassigned" ? !s.assignee : true))
     .filter((s) => !company || s.requester.company === company)
     .filter((s) => !q || `${s.id} ${s.subject} ${s.requester.email} ${s.requester.name ?? ""}`.toLowerCase().includes(q))
-    .sort((a, b) => SLA_ORDER[a.sla.state] - SLA_ORDER[b.sla.state] || String(a.sla.due_at ?? "~").localeCompare(String(b.sla.due_at ?? "~")) || b.number - a.number);
-  return { requests: out.slice(0, limit), total: out.length };
+    .sort((a, b) => compareKeys(listKey(a), listKey(b)));
+  // Keyset paging on the sort order: the rows after the last one handed out.
+  const rest = after ? out.filter((s) => compareKeys(listKey(s), after) > 0) : out;
+  const page = rest.slice(0, limit);
+  const next_cursor = rest.length > limit ? encodeCursor(listKey(page[page.length - 1])) : null;
+  return { requests: page, total: out.length, next_cursor };
 }
 
 export async function getRequest(nestId: string, caller: DeskCaller, ref: unknown): Promise<RequestView> {

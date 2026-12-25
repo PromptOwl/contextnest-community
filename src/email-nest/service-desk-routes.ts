@@ -58,7 +58,7 @@ serviceDeskRoutes.patch("/settings", async (c) => {
 
 serviceDeskRoutes.get("/requests", async (c) => {
   const q = c.req.query();
-  return c.json(await listRequests(nest(c), await caller(c), { status: q.status, scope: q.scope, q: q.q, company: q.company, limit: q.limit }));
+  return c.json(await listRequests(nest(c), await caller(c), { status: q.status, scope: q.scope, q: q.q, company: q.company, limit: q.limit, cursor: q.cursor }));
 });
 
 serviceDeskRoutes.get("/requests/:ref", async (c) => c.json(await getRequest(nest(c), await caller(c), c.req.param("ref"))));

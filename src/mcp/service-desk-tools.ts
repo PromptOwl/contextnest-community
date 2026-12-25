@@ -46,6 +46,7 @@ export const ServiceDeskListInput = z.object({
   q: z.string().optional().describe("Search the id, subject and requester."),
   company: z.string().optional().describe("Only requests from this email domain, such as acme.com."),
   limit: z.number().optional().describe("Rows to return (default 100, max 500)."),
+  cursor: z.string().optional().describe("next_cursor from the page before, for the next page. total is always the whole count for the filter."),
 });
 export const ServiceDeskGetInput = z.object({ request: REQUEST });
 export const ServiceDeskSetInput = z.object({
@@ -189,7 +190,8 @@ export async function runServiceDeskTool(name: string, args: Record<string, any>
     switch (name) {
       case SERVICE_DESK_TOOLS.list: {
         const r = await listRequests(nestId, caller, args);
-        return { text: r.requests.length ? `${r.total} request(s):\n${r.requests.map(line).join("\n")}` : "No requests match.", data: r };
+        const more = r.next_cursor ? `\nMore: call again with cursor "${r.next_cursor}".` : "";
+        return { text: r.requests.length ? `${r.total} request(s):\n${r.requests.map(line).join("\n")}${more}` : "No requests match.", data: r };
       }
       case SERVICE_DESK_TOOLS.get: {
         const r = await getRequest(nestId, caller, args.request);

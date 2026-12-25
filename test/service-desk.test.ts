@@ -570,6 +570,7 @@ describe("review R1-H1: requests never reach readers outside the nest", () => {
     await jsonRequest(app, "POST", `/nests/${nestId}/nodes`, { title: "Handbook", content: "open to all", type: "document" }, owner.apiKey);
     await jsonRequest(app, "PATCH", `/nests/${nestId}/service-desk/settings`, { enabled: false }, owner.apiKey);
     expect((await jsonRequest(app, "PATCH", `/nests/${nestId}/visibility`, { visibility: "public", acknowledge_public: true }, owner.apiKey)).status).toBe(200);
+    await resetAuthRateLimit();
     const outsider = { ...(await registerUser(app, `out-${tag()}@else.example`, "Out Sider")) } as any;
     const id = encodeURIComponent("nodes/requests/sr-1");
     const denied = await jsonRequest(app, "GET", `/nests/${nestId}/nodes/${id}`, undefined, outsider.apiKey);
@@ -792,6 +793,7 @@ describe("review R3: lows", () => {
     expect(await fetchAsset(reader.apiKey)).toBe(200);
     await jsonRequest(app, "PATCH", `/nests/${nestId}/service-desk/settings`, { enabled: false }, owner.apiKey);
     expect((await jsonRequest(app, "PATCH", `/nests/${nestId}/visibility`, { visibility: "public", acknowledge_public: true }, owner.apiKey)).status).toBe(200);
+    await resetAuthRateLimit();
     const outsider = (await registerUser(app, `out-${tag()}@else.example`, "Out Sider")) as any;
     expect([403, 404]).toContain(await fetchAsset(outsider.apiKey));
     expect(await fetchAsset(reader.apiKey)).toBe(200);
@@ -812,4 +814,130 @@ describe("review R3: lows", () => {
     // A real level and a member are taken.
     expect((await jsonRequest(app, "PATCH", `/nests/${nestId}/service-desk/requests/SR-1`, { priority: "high", assignee: reader.email }, agent.apiKey)).status).toBe(200);
   });
+});
+
+// ─── PR #847 app review: the server-level /mcp and paging ──────────────
+
+const DESK_TOOL_NAMES = [
+  "context_service_desk_list",
+  "context_service_desk_get",
+  "context_service_desk_set",
+  "context_service_desk_reply",
+  "context_service_desk_note",
+  "context_service_desk_held_list",
+  "context_service_desk_held_accept",
+  "context_service_desk_held_drop",
+  "context_service_desk_settings",
+];
+
+async function serverTools(key: string): Promise<any[]> {
+  const res = await app.request("/mcp", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", Authorization: `Bearer ${key}` },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+  });
+  const text = await res.text();
+  const line = text.split("\n").find((l: string) => l.startsWith("data: "));
+  const body = line ? JSON.parse(line.slice(6)) : JSON.parse(text);
+  return body?.result?.tools ?? [];
+}
+
+describe("PR847: the desk tools on the server-level /mcp", () => {
+  it("lists all nine with a required nest argument; a read-only key sees the reads and settings", async () => {
+    const tools = await serverTools(agent.apiKey);
+    for (const name of DESK_TOOL_NAMES) {
+      const t = tools.find((x) => x.name === name);
+      expect(t, name).toBeTruthy();
+      expect(t.inputSchema.required, name).toContain("nest");
+    }
+    const { mintKey } = await import("./email-nest-r1-helpers.js");
+    const { nestId } = await deskNest();
+    const ro = await mintKey(app, reader.apiKey, { capability: "read", nest_id: nestId });
+    const roNames = (await serverTools(ro)).map((t) => t.name).filter((n: string) => n.startsWith("context_service_desk_"));
+    expect(roNames.sort()).toEqual(["context_service_desk_get", "context_service_desk_held_list", "context_service_desk_list", "context_service_desk_settings"]);
+  });
+
+  it("a writer works a request through /mcp with the same checks as the nest's own endpoint", async () => {
+    const { nestId, address } = await deskNest();
+    await email(address, { text: "Help" });
+    const list = await callTool(app, "/mcp", "context_service_desk_list", { nest: nestId }, agent.apiKey);
+    expect(list.isError, list.text).toBe(false);
+    expect(list.text).toContain("SR-1");
+    const set = await callTool(app, "/mcp", "context_service_desk_set", { nest: nestId, request: "SR-1", status: "in_progress" }, agent.apiKey);
+    expect(set.isError, set.text).toBe(false);
+    const note = await callTool(app, "/mcp", "context_service_desk_note", { nest: nestId, request: "SR-1", text: "Checking" }, agent.apiKey);
+    expect(note.isError, note.text).toBe(false);
+    const got = await callTool(app, "/mcp", "context_service_desk_get", { nest: nestId, request: "SR-1" }, agent.apiKey);
+    expect(got.text).toContain("Checking");
+    const held = await callTool(app, "/mcp", "context_service_desk_held_list", { nest: nestId }, agent.apiKey);
+    expect(held.isError, held.text).toBe(false);
+    // Settings are the owner's: a writer is refused, as on the nest endpoint.
+    const s = await callTool(app, "/mcp", "context_service_desk_settings", { nest: nestId, auto_ack: false }, agent.apiKey);
+    expect(s.isError).toBe(true);
+    const missing = await callTool(app, "/mcp", "context_service_desk_list", {}, agent.apiKey);
+    expect(missing.isError || /nest/.test(missing.text)).toBe(true);
+  });
+
+  it("a reader reads but can't change; a non-member gets nothing", async () => {
+    const { nestId, address } = await deskNest();
+    await email(address, { text: "Private details" });
+    const list = await callTool(app, "/mcp", "context_service_desk_list", { nest: nestId }, reader.apiKey);
+    expect(list.isError, list.text).toBe(false);
+    expect((await callTool(app, "/mcp", "context_service_desk_get", { nest: nestId, request: "SR-1" }, reader.apiKey)).text).toContain("Private details");
+    for (const [name, args] of [
+      ["context_service_desk_note", { request: "SR-1", text: "x" }],
+      ["context_service_desk_set", { request: "SR-1", status: "resolved" }],
+      ["context_service_desk_reply", { request: "SR-1", text: "x" }],
+    ] as const) {
+      const r = await callTool(app, "/mcp", name, { nest: nestId, ...args }, reader.apiKey);
+      expect(r.isError, name).toBe(true);
+    }
+    expect((await get(nestId, "SR-1")).data.status).toBe("new");
+    await resetAuthRateLimit();
+    const outsider = (await registerUser(app, `out-${tag()}@else.example`, "Out Sider")) as any;
+    for (const name of ["context_service_desk_list", "context_service_desk_get", "context_service_desk_held_list"]) {
+      const r = await callTool(app, "/mcp", name, { nest: nestId, request: "SR-1" }, outsider.apiKey);
+      expect(r.isError, name).toBe(true);
+      expect(r.text).not.toContain("Private details");
+    }
+  });
+});
+
+describe("PR847: list pages past 500", () => {
+  it("returns total for the filter and a next_cursor that walks every row once, in order", async () => {
+    const { nestId } = await deskNest();
+    const { getDb } = await import("../src/db/client.js");
+    const t = Date.now();
+    for (let n = 1; n <= 520; n++) {
+      const due = new Date(t + (n % 7) * 3_600_000).toISOString();
+      await getDb().run(
+        "INSERT INTO service_requests (nest_id, number, node_id, requester_email, subject, created_at, updated_at, sla_kind, sla_due_at) VALUES (?, ?, ?, 'a@b.co', ?, ?, ?, 'first', ?)",
+        [nestId, n, `nodes/requests/sr-${n}`, `s${n}`, new Date(t).toISOString(), new Date(t).toISOString(), due],
+      );
+    }
+    const page1 = await jsonRequest(app, "GET", `/nests/${nestId}/service-desk/requests?limit=500`, undefined, owner.apiKey);
+    expect(page1.status, JSON.stringify(page1.data).slice(0, 300)).toBe(200);
+    expect(page1.data.total).toBe(520);
+    expect(page1.data.requests.length).toBe(500);
+    expect(typeof page1.data.next_cursor).toBe("string");
+    const page2 = await jsonRequest(app, "GET", `/nests/${nestId}/service-desk/requests?limit=500&cursor=${encodeURIComponent(page1.data.next_cursor)}`, undefined, owner.apiKey);
+    expect(page2.data.total).toBe(520);
+    expect(page2.data.requests.length).toBe(20);
+    expect(page2.data.next_cursor).toBeNull();
+    const all = [...page1.data.requests, ...page2.data.requests].map((r: any) => r.number);
+    expect(new Set(all).size).toBe(520);
+    // Small pages over MCP give the same order as one big read.
+    const whole = (await jsonRequest(app, "GET", `/nests/${nestId}/service-desk/requests?limit=500`, undefined, owner.apiKey)).data.requests.map((r: any) => r.number);
+    const walked: number[] = [];
+    let cursor: string | undefined;
+    for (let i = 0; i < 4; i++) {
+      const r = await callTool(app, "/mcp", "context_service_desk_list", { nest: nestId, limit: 125, ...(cursor ? { cursor } : {}) }, owner.apiKey);
+      expect(r.isError, r.text).toBe(false);
+      expect(r.data.total).toBe(520);
+      walked.push(...r.data.requests.map((x: any) => x.number));
+      cursor = r.data.next_cursor;
+    }
+    expect(walked).toEqual(whole);
+    expect((await jsonRequest(app, "GET", `/nests/${nestId}/service-desk/requests?cursor=garbage`, undefined, owner.apiKey)).status).toBe(400);
+  }, 120_000);
 });
