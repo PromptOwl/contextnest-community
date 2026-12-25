@@ -388,6 +388,7 @@ const SERVER_NEST_TOOLS = [
 /** Where a SERVER_NEST_TOOLS entry's per-nest definition lives. */
 const PER_NEST_DEFINITIONS: Array<{ name: string; description: string; inputSchema: unknown }> = [
   ...TOOL_DEFINITIONS,
+  ...DISTILL_TOOL_DEFINITIONS,
   ASK_NEST_TOOL_DEFINITION,
   NEST_EMAIL_TOOL_DEFINITION,
 ];
@@ -564,7 +565,7 @@ export async function handleServerToolCall(
   contributorCredential = false,
   /** What the /mcp address knows of the call. Without it the caller is Hootie:
    *  the person's own session, or a turn that a key started. */
-  via: Pick<DistillToolContext, "surface" | "ownCredential" | "capability"> = { surface: "hootie", ownCredential: contributorCredential, capability },
+  via: Pick<DistillToolContext, "surface" | "ownCredential" | "capability" | "nestDefaults"> = { surface: "hootie", ownCredential: contributorCredential, capability },
 ): Promise<ToolResult> {
   /** A nest the caller reads, by id, name or slug. */
   const readableNest = async (ref: string) => {
@@ -919,13 +920,14 @@ function createServerMcp(
     if (scoped && listed.name === "nest_create") continue;
     // A read-only key sees a dual tool's read part (routes.ts readKeyToolView).
     // Account tools such as email settings and schedules keep their optional `nest`.
-    const accountView = capability === "read" && (listed.name === EMAIL_SETTINGS_TOOL || isDistillTool(listed.name)) ? readKeyToolView(listed.name) : undefined;
-    const view = accountView ?? (capability === "read" && SERVER_NEST_TOOLS.includes(listed.name) ? readKeyToolView(listed.name) : undefined);
+    const perNest = SERVER_NEST_TOOLS.includes(listed.name) || (scoped && isDistillTool(listed.name));
+    const accountView = capability === "read" && (listed.name === EMAIL_SETTINGS_TOOL || (!scoped && isDistillTool(listed.name))) ? readKeyToolView(listed.name) : undefined;
+    const view = accountView ?? (capability === "read" && perNest ? readKeyToolView(listed.name) : undefined);
     const base = accountView
       ? undefined
       : view
       ? { name: listed.name, description: view.description, inputSchema: view.schema }
-      : scoped && SERVER_NEST_TOOLS.includes(listed.name)
+      : scoped && perNest
         ? PER_NEST_DEFINITIONS.find((t) => t.name === listed.name)
         : undefined;
     const tool = base ? withNestArg(base, scoped) : accountView ? withAccountView(listed, accountView) : listed;
@@ -964,6 +966,7 @@ function createServerMcp(
         credentialMayContribute(c),
         {
           surface: "server_mcp",
+          nestDefaults: scoped,
           ownCredential: credentialMayContribute(c, { allowNestScope: true }),
           capability: granted && !granted.includes("nests:write") ? "read" : capability,
         },

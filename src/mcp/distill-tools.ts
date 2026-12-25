@@ -108,6 +108,8 @@ export interface DistillToolContext {
   nestId?: string;
   /** /mcp: the one nest of the key, and the lookup of the `nest` argument. */
   nestScope?: string | null;
+  /** Only /mcp/nests/:nestId supplies a default for writes, not a scoped key on /mcp. */
+  nestDefaults?: boolean;
   resolveNest?: (ref: string) => Promise<{ id: string } | null>;
 }
 
@@ -226,7 +228,7 @@ async function runSchedules(args: Record<string, unknown>, ctx: DistillToolConte
   if ((action === "create" || action === "update") && every_minutes != null && at_time != null) throw new ValidationError("Give every_minutes or at_time, not both.");
   const reply = async (done: string, schedule: ScheduleView) => ({ text: `Schedule ${done}.\n${scheduleLine(schedule, (await intoNests([schedule], ctx))(schedule.nest_id))}`, data: { schedule } });
   if (action === "create") {
-    if (!nestId || !(ctx.nestId || args.nest)) throw new ValidationError("nest is required to create a schedule on this endpoint.");
+    if (!nestId || !(ctx.nestId || ctx.nestDefaults || args.nest)) throw new ValidationError("nest is required to create a schedule on this endpoint.");
     const schedule = await createSchedule(userId, { ...fields, nest_id: nestId, source: sourceOf(args) });
     return reply("created", schedule);
   }
@@ -272,8 +274,8 @@ async function runJobs(args: Record<string, unknown>, ctx: DistillToolContext): 
 }
 
 async function runStart(args: Record<string, unknown>, ctx: DistillToolContext): Promise<ToolResult> {
-  if (!ctx.nestId && !args.nest) throw new ValidationError("This tool requires a `nest` argument. Use nest_index to see available nests.");
-  const nestId = (await nestInScope(args, ctx))!;
+  const nestId = await nestInScope(args, ctx);
+  if (!nestId || !(ctx.nestId || ctx.nestDefaults || args.nest)) throw new ValidationError("This tool requires a `nest` argument. Use nest_index to see available nests.");
   const out = await startDistill({ nestId, userId: ctx.userId, userEmail: ctx.userEmail, source: sourceOf(args), onNestMcp: ctx.surface === "nest_mcp" });
   return { text: startedText(out, ctx), data: out };
 }

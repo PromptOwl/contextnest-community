@@ -25,7 +25,7 @@ afterEach(async () => {
 async function damage(): Promise<{ file: string; text: string }> {
   await ontology(n1, true);
   const root = process.env.DATA_ROOT!;
-  const files = (readdirSync(root, { recursive: true }) as string[]).filter((f) => f.includes(n1) && f.endsWith("distill/default-ontology.md"));
+  const files = (readdirSync(root, { recursive: true }) as string[]).filter((f) => f.includes(n1) && f.endsWith(join("distill", "default-ontology.md")));
   expect(files).toHaveLength(1);
   const file = join(root, files[0]!);
   const text = `---\ntitle: [broken\n---\n${readFileSync(file, "utf8")}`;
