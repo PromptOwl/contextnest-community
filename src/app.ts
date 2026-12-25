@@ -64,6 +64,7 @@ import {
   titleScore,
 } from "./nodes/search.js";
 import { resolveCallerEmail, filterAccessible, canReadNode } from "./governance/access-guard.js";
+import { pendingCommentsFor } from "./annotations/public-comments.js";
 import { swapSurfaceEditBodies } from "./nodes/readable-body.js";
 import { assertSoleNodePatchRoute, credentialMayContribute } from "./governance/org-contribution.js";
 import { contributionRoutes } from "./nests/contribution-routes.js";
@@ -2887,6 +2888,13 @@ export function createApp(): Hono<AuthEnv> {
     );
   });
 
+  // GET /me/reader-comments — public readers' comments waiting for the
+  // caller's decision, across nests (CU-wdqcq01xc2). My Work's Reader comments tab.
+  app.get("/me/reader-comments", async (c) => {
+    const userId = c.get("userId");
+    return c.json({ comments: await pendingCommentsFor(userId, await resolveCallerEmail(userId)) });
+  });
+
   // GET /me/drafts — the documents YOU left unsubmitted, across every nest you
   // can see. Its own endpoint (and its own dashboard tab) rather than a third
   // bucket in /me/work: that inbox is already dense with reviews, deletions and
@@ -4014,7 +4022,7 @@ export function createApp(): Hono<AuthEnv> {
       isPost &&
       (/\/annotations$/.test(path) ||
         /\/annotations\/[^/]+\/(comments|resolve|reopen)$/.test(path) ||
-        /\/annotations\/[^/]+\/comments\/[^/]+\/(edit|delete)$/.test(path));
+        /\/annotations\/[^/]+\/comments\/[^/]+\/(edit|delete|moderate)$/.test(path));
     // Marking a channel read (PO-1189) is the caller's own bookmark, like a
     // pin: anyone who can read the channel may, a read-only member most of
     // all. The handler checks channel access. Exact segments.

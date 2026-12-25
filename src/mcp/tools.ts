@@ -91,6 +91,7 @@ import {
   syncAnnotationsNode,
 } from "../annotations/service.js";
 import { anchorForQuote } from "../annotations/projection.js";
+import { isCommentGuest, threadsForCaller } from "../annotations/public-comments.js";
 import {
   listUnsyncedFolders,
   syncUnsyncedFolder,
@@ -135,7 +136,6 @@ import {
 import { readIndexedNodes } from "../nodes/node-index.js";
 import { AppError, BillingConfirmError, PlanLimitError, VersionConflictError } from "../shared/errors.js";
 import { billingConfirmed, confirmBillingToolField, BILLING_CONFIRM_TOOLS } from "../auth/seats.js";
-import { listThreads } from "../annotations/service.js";
 import { withNodeWriteLock, nodeWriteKey } from "../shared/node-write-lock.js";
 import {
   parseTaskFieldsFilter,
@@ -187,7 +187,7 @@ import { ASK_NEST_TOOL, askReadOnlyRefusal, isNestAgentTool, runNestAgentTool } 
 import { dropReservedAgent } from "../agents/reserved.js";
 import { isHireTool, runHireTool } from "./hire-tools.js";
 import { channelsHint } from "./channel-tools.js";
-import { channelIdFor, channelPostRefusal, isChannelDoc, isNestMember, parseChannelName } from "../channels/channel-service.js";
+import { channelIdFor, channelPostRefusal, isChannelDoc, parseChannelName } from "../channels/channel-service.js";
 import { messageClient } from "../channels/message-meta.js";
 import { fanOutPostedMessage, mentionsLine } from "../channels/post-message.js";
 import { inviteFields, inviteOfferLine } from "../mentions/invite-offer.js";
@@ -3900,10 +3900,9 @@ async function runTool(
       if ((isChannelDoc(node) || isConversationDoc(node)) && !(await nestChatEnabled(nestId))) {
         return oneThread ? toolError("Thread not found", "DOCUMENT_NOT_FOUND") : `Node not found: ${args.title || args.id}`;
       }
-      // Which view an app comment came through: for people added to the nest.
-      const viaView = await isNestMember(nestId, ctx.userId);
+      const threads = await threadsForCaller(nestId, node.id, ctx.userId, userEmail);
       if (oneThread) {
-        const t = (await listThreads(nestId, node.id, { viaView })).find((x) => x.id === oneThread);
+        const t = threads.find((x) => x.id === oneThread);
         if (!t) return toolError("Thread not found", "DOCUMENT_NOT_FOUND");
         const lines = t.comments.map((c) => `- **${c.author}** (${c.createdAt}): ${c.body}`).join("\n");
         const quote = t.anchor?.quote ? `> ${t.anchor.quote.replace(/\n/g, " ")}\n\n` : "";
@@ -3912,7 +3911,6 @@ async function runTool(
           data: { node_id: node.id, title: node.frontmatter.title, thread: t },
         };
       }
-      const threads = await listThreads(nestId, node.id, { viaView });
       if (!threads.length)
         return `No comments on "${node.frontmatter.title}".`;
       const openCount = threads.filter((t) => t.status === "open").length;
@@ -4052,6 +4050,15 @@ async function runTool(
       // A channel or a conversation while the nest's chat is off (C2): not found, as on REST.
       if ((isChannelDoc(node) || isConversationDoc(node)) && !(await nestChatEnabled(nestId))) return notFound();
       const label = node.frontmatter.title || node.id;
+
+      // A public reader comments as a person in the web app, where the comment
+      // waits for a steward (annotations/public-comments.ts); never over MCP.
+      if (await isCommentGuest(nestId, node.id, ctx.userId)) {
+        return toolError(
+          "You read this nest as a public reader. Reader comments are posted from the web app, and only its members resolve threads.",
+          "UNAUTHORIZED_ACTION",
+        );
+      }
 
       // A channel takes posts — and resolves — from people added to the nest
       // only; the same rule the REST comment routes apply.

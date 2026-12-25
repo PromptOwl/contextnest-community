@@ -1899,13 +1899,17 @@ export async function removeSystemNest(systemId: string, nestId: string) {
   });
 }
 
-// Configure Public Docs Reader Mode (superadmin-only). Either field may be sent
-// on its own; home_node: null clears the designated landing node.
+// Configure Public Docs Reader Mode (owner / nest admin / server admin).
+// Either field may be sent on its own; home_node: null clears the designated landing node.
 export async function setNestReaderMode(
   nestId: string,
-  body: { enabled?: boolean; home_node?: string | null },
+  body: { enabled?: boolean; home_node?: string | null; public_comments?: PublicCommentsMode },
 ) {
-  return request<{ reader_mode: number; reader_home_node: string | null }>(
+  return request<{
+    reader_mode: number;
+    reader_home_node: string | null;
+    public_comments?: PublicCommentsMode;
+  }>(
     `/nests/${nestId}/reader-mode`,
     { method: "PATCH", body: JSON.stringify(body) },
   );
@@ -3251,6 +3255,10 @@ export interface AnnotationAnchor {
   after: string;
 }
 
+export type CommentModerationStatus = "approved" | "pending" | "rejected";
+export type CommentOrigin = "member" | "public_reader";
+export type PublicCommentsMode = "off" | "moderated";
+
 export interface AnnotationComment {
   id: string;
   author: string;
@@ -3260,6 +3268,8 @@ export interface AnnotationComment {
   runId?: string;
   /** When its author last edited it. */
   editedAt?: string;
+  moderationStatus?: CommentModerationStatus;
+  origin?: CommentOrigin;
 }
 
 export interface AnnotationThread {
@@ -3273,6 +3283,8 @@ export interface AnnotationThread {
   createdAt: string;
   resolvedBy: string | null;
   resolvedAt: string | null;
+  moderationStatus?: CommentModerationStatus;
+  origin?: CommentOrigin;
   comments: AnnotationComment[];
 }
 
@@ -3348,9 +3360,41 @@ export async function fetchArtifactHtml(
 }
 
 export async function listAnnotations(nestId: string, nodeId: string) {
-  return request<{ threads: AnnotationThread[] }>(
+  return request<{ threads: AnnotationThread[]; public_comments?: PublicCommentsMode }>(
     `/nests/${nestId}/nodes/${nodeId}/annotations`,
   );
+}
+
+export async function moderateAnnotationComment(
+  nestId: string,
+  nodeId: string,
+  threadId: string,
+  commentId: string,
+  decision: "approved" | "rejected",
+  /** The text the moderator read; the server refuses to approve a different one. */
+  body: string,
+) {
+  return request<{ thread: AnnotationThread }>(
+    `/nests/${nestId}/nodes/${nodeId}/annotations/${threadId}/comments/${commentId}/moderate`,
+    { method: "POST", body: JSON.stringify({ decision, body }) },
+  );
+}
+
+export interface PendingPublicComment {
+  id: string;
+  threadId: string;
+  nestId: string;
+  nestName: string;
+  nodeId: string;
+  title: string;
+  author: string;
+  body: string;
+  createdAt: string;
+}
+
+/** Public readers' comments the caller may approve or reject, across nests. */
+export async function listPendingReaderComments() {
+  return request<{ comments: PendingPublicComment[] }>("/me/reader-comments");
 }
 
 /** What became of one `@name` when the message was posted (PO-1190). Empty

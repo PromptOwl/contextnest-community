@@ -9,19 +9,26 @@ import {
   createThread,
   addComment,
   setThreadStatus,
-  listThreads,
+  moderateComment,
   syncAnnotationsNode,
   readArtifact,
   versionParam,
   AWAITING_REVIEW_HTML,
   resolveHostedNodeId,
 } from "./service.js";
+import {
+  canModerateCommentsOnNode,
+  checkCommentWriteGate,
+  getNestPublicComments,
+  isCommentGuest,
+  threadsForCaller,
+} from "./public-comments.js";
 import { deleteComment, editComment } from "./comment-edits.js";
 import { ARTIFACT_NODE_TYPE, type AnnotationAnchor } from "./types.js";
 import { isArchivedForCaller } from "../nodes/service.js";
 import { requestBaseUrl } from "../shared/base-url.js";
 import { attributeRequest } from "../shared/client-metadata.js";
-import { channelPostRefusal, isNestMember } from "../channels/channel-service.js";
+import { channelPostRefusal } from "../channels/channel-service.js";
 import { messageClient } from "../channels/message-meta.js";
 import { fanOutPostedMessage } from "../channels/post-message.js";
 import { inviteFields } from "../mentions/invite-offer.js";
@@ -53,6 +60,11 @@ function getNodeId(c: any): string {
   }
 }
 
+/** One thread as the caller may see it, for the answer to a write. */
+async function shownThread(nestId: string, nodeId: string, threadId: string, userId: string, userEmail: string) {
+  return (await threadsForCaller(nestId, nodeId, userId, userEmail)).find((t) => t.id === threadId) ?? null;
+}
+
 // GET /nests/:nestId/nodes/:nodeId/annotations — list threads
 annotationRoutes.get("/:nodeId{.+}/annotations", async (c) => {
   const nestId = c.req.param("nestId")!;
@@ -63,8 +75,11 @@ annotationRoutes.get("/:nodeId{.+}/annotations", async (c) => {
     return c.json({ error: "Access denied" }, 403);
   }
   if (await isArchivedForCaller(nestId, nodeId, userEmail)) throw new NotFoundError("Node not found");
-  // Which view an app comment came through: for people added to the nest.
-  return c.json({ threads: await listThreads(nestId, nodeId, { viaView: !!userId && (await isNestMember(nestId, userId)) }) });
+  const [threads, publicComments] = await Promise.all([
+    threadsForCaller(nestId, nodeId, userId, userEmail),
+    getNestPublicComments(nestId),
+  ]);
+  return c.json({ threads, public_comments: publicComments });
 });
 
 // POST /nests/:nestId/nodes/:nodeId/annotations — create a thread (anchored or whole-artifact)
@@ -92,6 +107,10 @@ annotationRoutes.post("/:nodeId{.+}/annotations", async (c) => {
   const refusal = await channelPostRefusal(nestId, nodeId, userId, userEmail, input.body);
   if (refusal) return c.json({ error: refusal.error }, refusal.status);
 
+  // Public-reader gate (CU-wdqcq01xc2): requires sign-in, enabled posture,
+  // human session, and rate limits.
+  const origin = await checkCommentWriteGate(c, nestId, nodeId, userId, userEmail, input.body);
+
   const thread = await createThread(
     nestId,
     nodeId,
@@ -105,6 +124,7 @@ annotationRoutes.post("/:nodeId{.+}/annotations", async (c) => {
     // channel timeline's "<agent>, on behalf of <human>". A bare key label is
     // kept beside it, not shown as an agent (message-meta.ts).
     messageClient(attributeRequest(c, input.client), input.client, c.get("apiKeyLabel")),
+    origin,
   );
   const posted = await fanOutPostedMessage({
     nestId,
@@ -115,8 +135,9 @@ annotationRoutes.post("/:nodeId{.+}/annotations", async (c) => {
     authorEmail: userEmail,
     authorUserId: userId,
     baseUrl: requestBaseUrl(c.req.url),
+    origin,
   });
-  return c.json({ thread, comment_id: posted.comment_id, mentions: posted.mentions, ...inviteFields(posted.invite) }, 201);
+  return c.json({ thread: await shownThread(nestId, nodeId, thread.id, userId, userEmail), comment_id: posted.comment_id, mentions: posted.mentions, ...inviteFields(posted.invite) }, 201);
 });
 
 // POST /nests/:nestId/nodes/:nodeId/annotations/:threadId/comments — reply.
@@ -145,7 +166,15 @@ export async function handleAnnotationReply(
   const refusal = await channelPostRefusal(nestId, nodeId, userId, userEmail, input.body);
   if (refusal) return c.json({ error: refusal.error }, refusal.status);
 
-  // addComment also reopens the thread when it was resolved.
+  const origin = await checkCommentWriteGate(c, nestId, nodeId, userId, userEmail, input.body);
+
+  // A reader replies only in a thread they can see: a hidden one answers as
+  // one that isn't there.
+  if (origin === "public_reader" && !(await shownThread(nestId, nodeId, threadId, userId, userEmail))) {
+    throw new NotFoundError(`Thread not found: ${threadId}`);
+  }
+
+  // addComment also reopens the thread when it was resolved (for approved replies).
   const thread = await addComment(
     nestId,
     nodeId,
@@ -153,9 +182,10 @@ export async function handleAnnotationReply(
     userEmail,
     input.body,
     messageClient(attributeRequest(c, input.client), input.client, c.get("apiKeyLabel")),
+    origin,
   );
   // @mentions in the reply; on a document also everyone already in the
-  // thread, its watchers and reviewer stewards.
+  // thread, its watchers and reviewer stewards (restricted for public readers).
   const posted = await fanOutPostedMessage({
     nestId,
     nodeId,
@@ -165,8 +195,9 @@ export async function handleAnnotationReply(
     authorEmail: userEmail,
     authorUserId: userId,
     baseUrl: requestBaseUrl(c.req.url),
+    origin,
   });
-  return c.json({ thread, comment_id: posted.comment_id, mentions: posted.mentions, ...inviteFields(posted.invite) });
+  return c.json({ thread: await shownThread(nestId, nodeId, thread.id, userId, userEmail), comment_id: posted.comment_id, mentions: posted.mentions, ...inviteFields(posted.invite) });
 }
 
 annotationRoutes.post("/:nodeId{.+}/annotations/:threadId/comments", async (c) =>
@@ -195,12 +226,53 @@ for (const action of ["edit", "delete"] as const) {
       client: messageClient(attributeRequest(c, input.client), input.client, c.get("apiKeyLabel")),
     };
     const at = { nodeId, threadId: c.req.param("threadId")!, commentId: c.req.param("commentId")! };
-    if (action === "edit") await editComment(caller, at, input.body, requestBaseUrl(c.req.url));
+    if (action === "edit") {
+      // A reader's edit passes the same gate as a new comment (and waits for review again).
+      if (typeof input.body === "string") {
+        await checkCommentWriteGate(c, nestId, nodeId, userId, userEmail, input.body, { editing: true });
+      }
+      await editComment(caller, at, input.body, requestBaseUrl(c.req.url));
+    }
     else await deleteComment(caller, at);
-    const thread = (await listThreads(nestId, nodeId)).find((t) => t.id === at.threadId) ?? null;
-    return c.json({ thread });
+    return c.json({ thread: await shownThread(nestId, nodeId, at.threadId, userId, userEmail) });
   });
 }
+
+// POST /nests/:nestId/nodes/:nodeId/annotations/:threadId/comments/:commentId/moderate
+// Approve or reject a pending public-reader comment. Restricted to nest
+// owner/admin, server admin, or a steward who can approve this node.
+annotationRoutes.post("/:nodeId{.+}/annotations/:threadId/comments/:commentId/moderate", async (c) => {
+  const nestId = c.req.param("nestId")!;
+  const nodeId = getNodeId(c);
+  const threadId = c.req.param("threadId")!;
+  const commentId = c.req.param("commentId")!;
+  const userId = c.get("userId");
+  const userEmail = await resolveCallerEmail(userId);
+  if (!(await canModerateCommentsOnNode(nestId, nodeId, userId, userEmail))) {
+    return c.json({ error: "Only a steward or nest admin can moderate reader comments." }, 403);
+  }
+  type Decision = { decision?: string; body?: unknown };
+  const input = await c.req.json<Decision>().catch((): Decision => ({}));
+  if (input.decision !== "approved" && input.decision !== "rejected") {
+    throw new ValidationError("decision must be 'approved' or 'rejected'");
+  }
+  // Approving names the text that was read, so an edit made meanwhile is not
+  // published unseen (as for a review, PO-2061).
+  if (input.decision === "approved" && typeof input.body !== "string") {
+    throw new ValidationError("body is required to approve: the comment text you reviewed");
+  }
+  const thread = await moderateComment({
+    nestId,
+    nodeId,
+    threadId,
+    commentId,
+    decision: input.decision,
+    seenBody: input.decision === "approved" ? (input.body as string) : undefined,
+    moderatedBy: userEmail,
+  });
+  await syncAnnotationsNode(nestId, nodeId, userEmail);
+  return c.json({ thread });
+});
 
 // POST /nests/:nestId/nodes/:nodeId/annotations/:threadId/resolve
 annotationRoutes.post("/:nodeId{.+}/annotations/:threadId/resolve", async (c) => {
@@ -211,6 +283,9 @@ annotationRoutes.post("/:nodeId{.+}/annotations/:threadId/resolve", async (c) =>
   const userEmail = await resolveCallerEmail(userId);
   if (!(await canReadNode(nestId, nodeId, userId, userEmail))) {
     return c.json({ error: "Access denied" }, 403);
+  }
+  if (await isCommentGuest(nestId, nodeId, userId)) {
+    return c.json({ error: "Public readers cannot resolve threads." }, 403);
   }
   const refusal = await channelPostRefusal(nestId, nodeId, userId, userEmail);
   if (refusal) return c.json({ error: refusal.error }, refusal.status);
@@ -229,6 +304,9 @@ annotationRoutes.post("/:nodeId{.+}/annotations/:threadId/reopen", async (c) => 
   const userEmail = await resolveCallerEmail(userId);
   if (!(await canReadNode(nestId, nodeId, userId, userEmail))) {
     return c.json({ error: "Access denied" }, 403);
+  }
+  if (await isCommentGuest(nestId, nodeId, userId)) {
+    return c.json({ error: "Public readers cannot reopen threads." }, 403);
   }
   const refusal = await channelPostRefusal(nestId, nodeId, userId, userEmail);
   if (refusal) return c.json({ error: refusal.error }, refusal.status);

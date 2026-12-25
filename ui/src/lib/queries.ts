@@ -213,6 +213,7 @@ export const keys = {
   homeRail: () => [...keys.myWorkAll(), "home-rail"] as const,
   myWork: (limit?: number, offset?: number, mentionsOffset?: number, doneTasks?: boolean) =>
     [...keys.myWorkAll(), limit ?? null, offset ?? null, mentionsOffset ?? null, doneTasks ?? null] as const,
+  readerComments: () => [...keys.myWorkAll(), "reader-comments"] as const,
   /** Every My Drafts read (Drafts and Sent back); re-read on a work event. */
   myDraftsAll: () => [...keys.me, "drafts"] as const,
   myDrafts: (limit?: number, offset?: number, q?: string, sort?: string) =>
@@ -1380,6 +1381,12 @@ export const reads = {
       // No timer of its own: lib/work-events.ts says when to re-read it
       // (a /me/events signal, a stream open, the one slow fallback; PO-1681).
       refetchOnWindowFocus: "always",
+    }),
+  readerComments: () =>
+    queryOptions({
+      queryKey: keys.readerComments(),
+      queryFn: () => api.listPendingReaderComments(),
+      staleTime: STALE.governance,
     }),
   myDrafts: (opts?: {
     limit?: number;

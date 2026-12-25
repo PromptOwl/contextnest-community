@@ -357,6 +357,7 @@ export function NestView({
   // designated landing/hub node (empty → resolve by convention).
   const [readerModeEnabled, setReaderModeEnabled] = useState(false);
   const [readerHomeNode, setReaderHomeNode] = useState<string | null>(null);
+  const [publicComments, setPublicComments] = useState<api.PublicCommentsMode>("off");
   const [readerModeSaving, setReaderModeSaving] = useState(false);
   const [readerDialogOpen, setReaderDialogOpen] = useState(false);
   // Per-nest reader branding (CU-wdqcq02ptm): nest.branding, edited from the
@@ -807,6 +808,8 @@ export function NestView({
       setNestDescription((nestMeta.nest as any).description ?? null);
       setReaderModeEnabled(!!(nestMeta.nest as any).reader_mode);
       setReaderHomeNode((nestMeta.nest as any).reader_home_node ?? null);
+      const pc = (nestMeta.nest as any).public_comments;
+      setPublicComments(pc === "moderated" ? "moderated" : "off");
       setBranding(nestMeta.nest.branding ?? null);
       setNestArchivedAt((nestMeta.nest as any).archived_at ?? null);
     }
@@ -1262,9 +1265,30 @@ export function NestView({
       const result = await api.setNestReaderMode(nestId, { enabled: next });
       setReaderModeEnabled(!!result.reader_mode);
       setReaderHomeNode(result.reader_home_node ?? null);
+      if (result.public_comments) setPublicComments(result.public_comments);
     } catch (err: any) {
       setReaderModeEnabled(!next); // revert
       toast.error(err?.message || "Failed to change reader mode");
+    } finally {
+      setReaderModeSaving(false);
+    }
+  };
+
+  const handlePublicCommentsChange = async (next: api.PublicCommentsMode) => {
+    const prev = publicComments;
+    setPublicComments(next);
+    setReaderModeSaving(true);
+    try {
+      const result = await api.setNestReaderMode(nestId, { public_comments: next });
+      setPublicComments(result.public_comments ?? next);
+      toast.success(
+        next === "off"
+          ? "Reader comments disabled"
+          : "Reader comments enabled (moderated by stewards)",
+      );
+    } catch (err: any) {
+      setPublicComments(prev);
+      toast.error(err?.message || "Failed to update reader comments");
     } finally {
       setReaderModeSaving(false);
     }
@@ -1462,6 +1486,7 @@ export function NestView({
           loadedFolders={loadedFolderPaths}
           approvedOnly={previewReader}
           branding={branding}
+          isSignedIn={!!currentEmail}
         />
       </div>
     );
@@ -2645,6 +2670,30 @@ export function NestView({
                   </Button>
                 )}
               </div>
+            </div>
+          )}
+
+          {readerModeEnabled && (
+            <div className="rounded-lg border p-4 flex items-start justify-between gap-4">
+              <div className="space-y-1">
+                <Label htmlFor="reader-comments-switch" className="text-sm font-medium">
+                  Public reader comments
+                </Label>
+                <p className="text-xs text-muted-foreground">
+                  {publicComments === "moderated"
+                    ? "Signed-in readers can submit comments for steward review before publishing."
+                    : "Only nest members can comment. Public readers are read-only."}
+                </p>
+              </div>
+              <Switch
+                id="reader-comments-switch"
+                checked={publicComments === "moderated"}
+                onCheckedChange={(checked) =>
+                  void handlePublicCommentsChange(checked ? "moderated" : "off")
+                }
+                disabled={readerModeSaving}
+                aria-label="Toggle public reader comments"
+              />
             </div>
           )}
 

@@ -32,6 +32,7 @@ import { localToday } from "../../../lib/board-tasks";
 import { MentionRows } from "../../../components/my-work/MentionRows";
 import { keyOfConversationId } from "../../../lib/chat-live";
 import { QueueRow } from "../../../components/my-work/QueueRow";
+import { ReaderCommentRows } from "../../../components/my-work/ReaderCommentRows";
 import {
   opensOnSentBack,
   outsideEditsByNest,
@@ -49,8 +50,8 @@ import { openTasks, type TaskStatusFilter } from "../../../lib/my-work-tasks";
 import { setTaskDone } from "../../../lib/task-done";
 import { DigestPane, MemoryNotices, PaneSkeleton, digestTitle, digestsKey } from "../../nest/memory/DigestPane";
 
-type WorkTab = "reviews" | "tasks" | "mentions" | "notifications" | "agents";
-const WORK_TABS: readonly WorkTab[] = ["reviews", "tasks", "mentions", "notifications", "agents"];
+type WorkTab = "reviews" | "tasks" | "mentions" | "reader_comments" | "notifications" | "agents";
+const WORK_TABS: readonly WorkTab[] = ["reviews", "tasks", "mentions", "reader_comments", "notifications", "agents"];
 function isWorkTab(v: string | null | undefined): v is WorkTab {
   return !!v && (WORK_TABS as readonly string[]).includes(v);
 }
@@ -159,6 +160,7 @@ export default function MyWorkPage() {
   // they are not rows here; one line says how many wait and where, so this
   // queue plus that line is what Home's Needs your decision counts.
   const { data: railData } = useQuery(reads.homeRail());
+  const { data: readerData } = useQuery(reads.readerComments());
   // Finished tasks load only when the Tasks filter asks for Done or All.
   const [withDone, setWithDone] = useState(false);
   const [loadingDone, setLoadingDone] = useState(false);
@@ -666,10 +668,15 @@ export default function MyWorkPage() {
     { key: "drafts", label: "Drafts", count: draftRows.length },
     { key: "mine", label: "Mine", count: work.waiting.length },
   ];
+  const readerComments = (readerData?.comments ?? []).filter((c) => nestFilter === "all" || c.nestId === nestFilter);
   const sections: Array<{ key: WorkTab; label: string; count: number }> = [
     { key: "reviews", label: "Reviews", count: reviewCount },
     { key: "tasks", label: "Tasks", count: openTaskCount },
     { key: "mentions", label: "Mentions", count: mentionCount },
+    // Only for someone with reader comments to decide: most nests take none.
+    ...(readerData?.comments.length || tab === "reader_comments"
+      ? [{ key: "reader_comments" as const, label: "Reader comments", count: readerComments.length }]
+      : []),
     { key: "notifications", label: "Notifications", count: work.notifications?.length ?? 0 },
     { key: "agents", label: "My agents", count: 0 },
   ];
@@ -1324,6 +1331,9 @@ export default function MyWorkPage() {
           ) : (
             <EmptyState compact title="No mentions waiting on you." hint="When someone @mentions you in a document or a channel, it shows up here." testId="my-work-tab-empty" />
           ))}
+          {tab === "reader_comments" && (
+            <ReaderCommentRows comments={readerComments} onOpen={(c) => onOpenReview(c.nestId, c.nestName, c.nodeId, { thread: c.threadId })} />
+          )}
           {tab === "agents" && (
             <MyAgentChanges
               nest={nestFilter === "all" ? undefined : nestFilter}
