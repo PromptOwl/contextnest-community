@@ -152,11 +152,16 @@ const MCP_DIR = join(REPO_ROOT, 'src', 'mcp');
 //   (no literal); context_ask_nest's literal moved out of NEST_AGENT_TOOL_DEFINITIONS into ASK_NEST_TOOL_DEFINITION
 //   (offered whenever HOOTIE_ENABLED, also on /mcp and /mcp/nests/<id>); context_init and context_nest_email join
 //   SERVER_NEST_TOOLS through withNestArg; context_share_nest / context_nest_teams gain welcome_email and note in place.
-//   137->138 context_board_rank (Tracker 0, PO-1894, src/mcp/tools.ts) — twin of POST /nests/:id/boards/:boardId/rank:
+//   137->139 context_distill_jobs, context_distill_schedules (PO-1955, src/mcp/distill-tools.ts) —
+//          PO-1955 EX-94 applies the Community-only exception in docs/prds/api-convergence.md:
+//          distill jobs and their schedules are Community-only tables; the
+//          engine's /api has no distill op. context_distill moved here from
+//          onboarding-tools.ts: same count.
+//   139->140 context_board_rank (Tracker 0, PO-1894, src/mcp/tools.ts) — twin of POST /nests/:id/boards/:boardId/rank:
 //   reorders one column of a saved board with the same merge a live view's drag uses. Saved boards are a Community-only
 //   table (boards) the engine does not model, so no engine op exists. Same maintainer decision 2026-10-24
 //   (Community-only MCP tools ship inline).
-const BASELINE = 138;
+const BASELINE = 140;
 
 const INLINE_SCHEMA = /inputSchema:\s*\{/g;
 

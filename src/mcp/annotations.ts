@@ -18,6 +18,8 @@
  * A new tool needs a row here: test/mcp-annotations.test.ts fails without one,
  * and on a stale row. `why` is for reviewers; it never reaches clients.
  */
+import { WEEKDAYS } from "../shared/weekdays.js";
+
 export interface ToolClassification {
   readOnlyHint: boolean;
   destructiveHint: boolean;
@@ -28,9 +30,31 @@ export interface ToolClassification {
   /** The actions of an action-dispatching tool that change nothing ("list").
    *  The tool as a whole still writes; only these actions are reads. */
   readActions?: readonly string[];
+  /** The handler checks its own arguments and answers a wrong or missing one in
+   *  its own words. tools/list still shows the schema; the SDK lets all through. */
+  checksArgs?: true;
+  /** Arguments that hold this tool's own ids, not a document's, though the name
+   *  is one that other tools use for a document (`id`), and how a card names them. */
+  ownIds?: Readonly<Record<string, OwnId>>;
+  /** Arguments that a card says in words of their own: the label, and the value when it is not the argument's. */
+  argWords?: Readonly<Record<string, { label: string; value?: (v: unknown) => string }>>;
+  /** A card's title for each writing action of an action-dispatching tool. */
+  actionTitles?: Readonly<Record<string, string>>;
+  /** The results are the caller's alone, beyond what the nest shows its people:
+   *  Hootie is not offered the tool where others read the answer. */
+  personal?: true;
   /** Does this call change who, or what outside system, can see or reach
    *  something? `true`: every call does. */
   access?: true | ((args: Record<string, unknown>) => boolean);
+}
+
+export interface OwnId {
+  /** What the thing is called: "Schedule". */
+  label: string;
+  /** The thing's name and nest, looked up as this person, and how this call's
+   *  removal of it can be undone, when it can. Null for an id that is not
+   *  theirs, the same as for one that nobody has. */
+  find: (id: string, userId: string, args: Record<string, unknown>) => Promise<{ name: string; nestId: string; undo?: string } | null>;
 }
 
 const read = (title: string, why: string): ToolClassification => ({ readOnlyHint: true, destructiveHint: false, openWorldHint: false, title, why });
@@ -68,7 +92,30 @@ export const TOOL_CLASSIFICATION: Record<string, ToolClassification> = {
   context_template_save: add("Save as template", "Writes a nest's snapshot into a template library as new drafts submitted for review; publishes nothing and overwrites no approved text (a re-save drafts a new version)."),
   context_recipes: read("List recipes", "Reads the catalog of recipes a new nest can start from; changes nothing."),
   context_onboarding_update: add("Update onboarding", "Flips the caller's own welcome-screen flag, or adds the caller's nest; never removes anything."),
-  context_distill: addOutside("Distill a source", "Fetches a public URL from the open internet and adds draft documents (and the ontology document) to a nest; never overwrites or publishes model output."),
+  // Distill (PO-1955).
+  context_distill: { ...addOutside("Distill a source", "Fetches a URL or returns a prompt for the agent (kind mcp); adds drafts (and, on a first server run, the ontology document); never overwrites."), checksArgs: true },
+  context_distill_jobs: { ...read("View distill jobs", "Reads the caller's own distill jobs; changes nothing."), checksArgs: true, personal: true },
+  context_distill_schedules: {
+    ...reads(overwriteOutside("Distill schedules", "Lists the schedules; the other actions make, change, delete or run one, and a run fetches its source from outside."), "list"),
+    checksArgs: true,
+    personal: true,
+    actionTitles: { create: "Create distill schedule", update: "Change distill schedule", delete: "Delete distill schedule", restore: "Restore distill schedule", run: "Run distill schedule now" },
+    argWords: {
+      weekday: { label: "Day", value: (v) => (v === null ? "Every day" : (WEEKDAYS[v as number] ?? String(v))) },
+      enabled: { label: "Paused", value: (v) => (v === false ? "Yes" : "No") },
+    },
+    ownIds: {
+      id: {
+        label: "Schedule",
+        find: async (id, userId, args) => {
+          // Loaded on use: this table is data that anything may import.
+          const s = await (await import("../distill/schedules.js")).findSchedule(id, userId);
+          const kept = s && !s.deleted_at && actionIs("delete")(args);
+          return s && { name: s.name, nestId: s.nest_id, ...(kept ? { undo: "The schedule moves to Deleted. You can restore it, paused." } : {}) };
+        },
+      },
+    },
+  },
   nest_create: add("Create nest", "Creates a new nest, empty or from a recipe; a taken name gets a suffix, never an overwrite."),
   context_app_pins: read("List pinned apps", "Lists the apps pinned to the caller's Home, or a nest's app tiles the caller can read; changes nothing."),
   context_app_pin: add("Pin app", "Pins or unpins a view that is an app as a tile on the caller's Home or, for curators, a nest's front; never changes the view."),
@@ -198,6 +245,12 @@ export const TOOL_CLASSIFICATION: Record<string, ToolClassification> = {
   context_metacognition_schedule: overwrite("Schedule agent", "Reads or replaces an agent's schedule; each scheduled run calls the model and spends the nest's budget."),
   context_metacognition_remove: overwrite("Remove metacognition agent", "Removes an agent's settings; the document and past runs stay."),
 
+  // ─── Memory (Forget and Learn rules) ────────────────────────────────────
+  context_memory_rules: reads(overwrite("Memory rules", "Dispatches list, get, preview, create, update, remove, pause, resume, run, set_budget, set_autopilot, list_retired, restore, ask_restore and decide_digest; deciding a digest archives the notes it approves (restore brings them back); nothing deletes a note."), "list", "get", "list_retired"),
+  context_propose_retire: add("Propose retiring a note", "Files one retire line into the rule run's digest; nothing is archived until the reviewer approves it."),
+  context_propose_merge: add("Propose merging notes", "Files one merge line into the rule run's digest; the duplicate is archived only when the reviewer approves it."),
+  context_propose_new: add("Propose a new note", "Creates a draft note (with its review_by date) and submits it for review; nothing is published until a reviewer approves it."),
+
   // ─── Workflow plane ─────────────────────────────────────────────────────
   workflow_run: add("Start workflow run", "Records a new run and returns the bundle; the caller does the executing."),
   workflow_run_step: add("Record run step", "Appends a step to an open run."),
@@ -270,14 +323,19 @@ const UNCLASSIFIED = { readOnlyHint: false, destructiveHint: true, openWorldHint
  * actions. A tool with no row is never a read.
  */
 export function isReadCall(name: string, args: Record<string, unknown> = {}): boolean {
-  const row = Object.hasOwn(TOOL_CLASSIFICATION, name) ? TOOL_CLASSIFICATION[name] : undefined;
-  if (!row) return false;
-  return row.readOnlyHint || (typeof args.action === "string" && (row.readActions ?? []).includes(args.action.toLowerCase()));
+  return (Object.hasOwn(TOOL_CLASSIFICATION, name) && TOOL_CLASSIFICATION[name].readOnlyHint) || isReadAction(name, args);
 }
 
-/** Does the tool reach outside the nest (another service, the network)? A
- *  tool with no row is taken to. */
-export function reachesOutside(name: string): boolean {
+/** Is this one of the read actions that a writing tool's row declares? */
+export function isReadAction(name: string, args: Record<string, unknown> = {}): boolean {
+  const actions = Object.hasOwn(TOOL_CLASSIFICATION, name) ? TOOL_CLASSIFICATION[name].readActions : undefined;
+  return typeof args.action === "string" && !!actions?.includes(args.action.toLowerCase());
+}
+
+/** Does the call reach outside the nest (another service, the network)? A
+ *  tool with no row is taken to; a declared read action stays inside. */
+export function reachesOutside(name: string, args?: Record<string, unknown>): boolean {
+  if (isReadAction(name, args)) return false;
   return !Object.hasOwn(TOOL_CLASSIFICATION, name) || TOOL_CLASSIFICATION[name].openWorldHint !== false;
 }
 
@@ -295,6 +353,13 @@ function fallbackTitle(name: string): string {
 /** A tool's human title. */
 export function toolTitle(name: string): string {
   return Object.hasOwn(TOOL_CLASSIFICATION, name) ? TOOL_CLASSIFICATION[name].title : fallbackTitle(name);
+}
+
+/** The title a tool's row gives this call's action, if it gives one. */
+export function actionTitle(name: string, args: Record<string, unknown>): string | undefined {
+  const titles = Object.hasOwn(TOOL_CLASSIFICATION, name) ? TOOL_CLASSIFICATION[name].actionTitles : undefined;
+  const action = String(args.action).toLowerCase();
+  return titles && Object.hasOwn(titles, action) ? titles[action] : undefined;
 }
 
 /** The annotations a tool carries in tools/list. */

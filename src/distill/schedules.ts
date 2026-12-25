@@ -24,15 +24,18 @@ import { randomUUID } from "crypto";
 import { getDb } from "../db/client.js";
 import { config } from "../config.js";
 import { writesAllowed } from "../auth/free-tier.js";
-import { resolveNestPermission } from "../shared/access.js";
+import { contentPermission, resolveNestAccess, type NestPermission } from "../shared/access.js";
 import { distillCredential } from "../shared/model-credential.js";
 import { storedEnvValues } from "../workflow/env-routes.js";
 import { isTimeOfDay, isTimeZone, nextDueMs } from "../workflow/schedule-time.js";
+import { WEEKDAYS } from "../shared/weekdays.js";
 import { AppError, CodedError, NotFoundError, ValidationError } from "../shared/errors.js";
 import { parseSource } from "./sources/index.js";
-import { folderSlug, listDistillJobs, startDistill, TooManyRequestsError, type DistillJob, type RunOutcome, type StartDistillResult } from "./service.js";
+import { assertMayDistillInto, folderSlug, listDistillJobs, startDistill, TooManyRequestsError, type DistillJob, type RunOutcome, type StartDistillResult } from "./service.js";
 
 export const MAX_SCHEDULES = 20;
+/** Every row of a person, the deleted ones too: a create and delete loop stops here. */
+export const MAX_SCHEDULE_ROWS = 40;
 /** One hour to seven days. A person can run 3 distills an hour. */
 export const MIN_EVERY = 60;
 export const MAX_EVERY = 7 * 24 * 60;
@@ -105,6 +108,10 @@ export function parseName(v: unknown): string {
   return name;
 }
 
+/** "every 60 minutes", "every day at 09:00 (UTC)", "every Monday at 09:00 (Europe/London)". */
+export const timingText = (t: Timing): string =>
+  t.at_time ? `every ${t.weekday === null ? "day" : WEEKDAYS[t.weekday]} at ${t.at_time} (${t.time_zone})` : `every ${t.every_minutes} minutes`;
+
 /** The parts of a wall-clock time in a zone (UTC when there is none). */
 function wallClock(ms: number, tz: string | null): Record<string, string> {
   const fmt = new Intl.DateTimeFormat("en-CA", { timeZone: tz ?? "UTC", hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
@@ -119,9 +126,7 @@ export function runFolder(name: string, ms: number, tz: string | null): string {
 
 /** The checks that a schedule needs before it is saved or switched on. */
 async function assertSchedulable(userId: string, nestId: string, source: unknown): Promise<void> {
-  const perm = await resolveNestPermission(nestId, userId).catch(() => null);
-  if (!perm || perm === "none") throw new AppError(404, "Nest not found.");
-  if (perm === "read") throw new AppError(403, "You need edit access to this nest to distill into it.");
+  await assertMayDistillInto(nestId, userId);
   const parsed = parseSource(source);
   if (parsed.source.agentOnly) {
     throw new CodedError(400, "Only your own agent can read this source, so a schedule cannot run it. Choose a source that the server reads.", "needs_server_read");
@@ -188,10 +193,42 @@ function view(r: Row, now = Date.now()): ScheduleView {
   };
 }
 
+async function ownRowOrNull(id: string, userId: string): Promise<Row | null> {
+  return ((await getDb().get("SELECT * FROM distill_schedules WHERE id = ? AND user_id = ?", [id, userId])) as Row | undefined) ?? null;
+}
+
+/**
+ * Someone in the schedule's nest who is not its creator: they may see it (and
+ * owners may pause it in Memory) but only the creator runs or edits it — 403,
+ * not 404, since the row is visible to them.
+ */
+async function refuseNonCreator(id: string, userId: string): Promise<void> {
+  const r = (await getDb().get("SELECT user_id, nest_id FROM distill_schedules WHERE id = ?", [id])) as { user_id: string; nest_id: string } | undefined;
+  if (!r || r.user_id === userId) return;
+  const perm = await resolveNestAccess(r.nest_id, userId).then(contentPermission).catch(() => null);
+  if (perm && perm !== "none") throw new AppError(403, "Only the person who created this distill runs or edits it.");
+}
+
+/** Pause or resume a schedule for someone other than its creator (Memory: an owner pauses a Learn distill). */
+export async function setScheduleEnabled(id: string, enabled: boolean): Promise<void> {
+  await getDb().run("UPDATE distill_schedules SET enabled = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL", [enabled ? 1 : 0, iso(), id]);
+}
+
 async function ownRow(id: string, userId: string): Promise<Row> {
-  const r = (await getDb().get("SELECT * FROM distill_schedules WHERE id = ? AND user_id = ?", [id, userId])) as Row | undefined;
+  const r = await ownRowOrNull(id, userId);
   if (!r) throw new NotFoundError("Schedule not found.");
   return r;
+}
+
+/** One of this person's schedules, or null when they have no such schedule. */
+export async function findSchedule(id: string, userId: string): Promise<ScheduleView | null> {
+  const r = await ownRowOrNull(id, userId);
+  return r && view(r);
+}
+
+/** For a caller who works in one nest: a schedule into another nest is not there. */
+export async function assertScheduleInNest(id: string, userId: string, nestId: string): Promise<void> {
+  if ((await ownRow(id, userId)).nest_id !== nestId) throw new NotFoundError("Schedule not found.");
 }
 
 /** A schedule that writes into a nest, as the people of that nest see it. */
@@ -213,10 +250,11 @@ export interface NestScheduleView extends Timing {
 
 /**
  * The schedules that are not deleted and write into this nest, for a person
- * who can edit it (they review the drafts). Others get an empty list.
+ * who can edit it as a member (they review the drafts; `permission` is their
+ * contentPermission). Others get an empty list.
  */
-export async function nestSchedules(nestId: string, userId: string, permission: string | undefined): Promise<NestScheduleView[]> {
-  if (!["write", "admin", "owner"].includes(permission ?? "")) return [];
+export async function nestSchedules(nestId: string, userId: string, permission: NestPermission): Promise<NestScheduleView[]> {
+  if (permission === "none" || permission === "read") return [];
   const rows = (await getDb().all(
     `SELECT s.*, u.name AS owner_name FROM distill_schedules s LEFT JOIN users u ON u.id = s.user_id
       WHERE s.nest_id = ? AND s.deleted_at IS NULL ORDER BY s.created_at, s.id`,
@@ -249,10 +287,13 @@ function assertNotDeleted(r: Row): void {
   if (r.deleted_at) throw new CodedError(409, "This schedule is deleted. Restore it first.", "schedule_deleted");
 }
 
-/** Active and inactive rows count against MAX_SCHEDULES; deleted rows do not. */
-async function assertRoom(userId: string): Promise<void> {
-  const { n } = (await getDb().get("SELECT COUNT(*) AS n FROM distill_schedules WHERE user_id = ? AND deleted_at IS NULL", [userId])) as { n: number };
-  if (Number(n) >= MAX_SCHEDULES) throw new AppError(409, `You can have ${MAX_SCHEDULES} schedules. Delete one first.`);
+/** Room for one more schedule that is not deleted and, for a new row, for one more row in all. */
+async function assertRoom(userId: string, newRow: boolean): Promise<void> {
+  const n = (await getDb().get("SELECT COUNT(*) AS n, COUNT(deleted_at) AS deleted FROM distill_schedules WHERE user_id = ?", [userId])) as { n: number; deleted: number };
+  if (Number(n.n) - Number(n.deleted) >= MAX_SCHEDULES) throw new CodedError(409, `You can have ${MAX_SCHEDULES} schedules. Delete one first.`, "schedule_limit");
+  if (newRow && Number(n.n) >= MAX_SCHEDULE_ROWS) {
+    throw new CodedError(409, `You have ${MAX_SCHEDULE_ROWS} schedules, counting deleted ones. Delete some of the deleted ones for good first.`, "schedule_rows_limit");
+  }
 }
 
 /** Every schedule of the person, deleted ones included (each has a `status`). */
@@ -265,15 +306,17 @@ export async function createSchedule(userId: string, b: Record<string, unknown>)
   const name = parseName(b.name);
   const timing = parseTiming(b);
   if (typeof b.nest_id !== "string" || !b.nest_id) throw new ValidationError("nest_id is required.");
+  // Room first: at the cap, no read of the source goes out.
+  await assertRoom(userId, true);
   await assertSchedulable(userId, b.nest_id, b.source);
-  await assertRoom(userId);
   const db = getDb();
   const id = `dsch_${randomUUID()}`;
   const now = iso();
   await db.run(
-    `INSERT INTO distill_schedules (id, user_id, nest_id, name, source_json, every_minutes, at_time, weekday, time_zone, enabled, failures, seen_json, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '[]', ?, ?)`,
-    [id, userId, b.nest_id, name, JSON.stringify(b.source), timing.every_minutes, timing.at_time, timing.weekday, timing.time_zone, b.enabled === false ? 0 : 1, now, now],
+    `INSERT INTO distill_schedules (id, user_id, nest_id, name, source_json, every_minutes, at_time, weekday, time_zone, enabled, failures, seen_json, created_at, updated_at, source_nest_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '[]', ?, ?, ?)`,
+    // source_nest_id: the nest the source belongs to, when there is one (Memory shows it, or that it is hidden).
+    [id, userId, b.nest_id, name, JSON.stringify(b.source), timing.every_minutes, timing.at_time, timing.weekday, timing.time_zone, b.enabled === false ? 0 : 1, now, now, typeof b.source_nest_id === "string" && b.source_nest_id ? b.source_nest_id : null],
   );
   return view(await ownRow(id, userId));
 }
@@ -313,7 +356,7 @@ export async function deleteSchedule(id: string, userId: string): Promise<{ perm
 export async function restoreSchedule(id: string, userId: string): Promise<ScheduleView> {
   const r = await ownRow(id, userId);
   if (r.deleted_at) {
-    await assertRoom(userId);
+    await assertRoom(userId, false);
     await getDb().run("UPDATE distill_schedules SET deleted_at = NULL, enabled = 0, updated_at = ? WHERE id = ?", [iso(), id]);
   }
   return view(await ownRow(id, userId));
@@ -358,8 +401,8 @@ async function fire(r: Row, now: number): Promise<StartDistillResult> {
   const user = (await db.get("SELECT email FROM users WHERE id = ?", [r.user_id])) as { email: string } | undefined;
   if (!user) throw new AccessLostError(404, "The owner of this schedule no longer exists.");
   // Checked on each run, not only on save: an owner who lost edit access must not keep writing drafts.
-  const perm = await resolveNestPermission(r.nest_id, r.user_id).catch(() => null);
-  if (!perm || perm === "none" || perm === "read") throw new AccessLostError(403, "The owner of this schedule can no longer edit its nest.");
+  const perm = contentPermission(await resolveNestAccess(r.nest_id, r.user_id));
+  if (perm === "none" || perm === "read") throw new AccessLostError(403, "The owner of this schedule can no longer edit its nest.");
   const { seen_json } = (await db.get("SELECT seen_json FROM distill_schedules WHERE id = ?", [r.id])) as { seen_json: string };
   const out = await startDistill({
     nestId: r.nest_id,
@@ -380,6 +423,7 @@ export async function listScheduleRuns(id: string, userId: string): Promise<Dist
 
 /** "Run now": the owner starts a run at once, also of a paused row. The timing does not change. */
 export async function runScheduleNow(id: string, userId: string): Promise<StartDistillResult> {
+  await refuseNonCreator(id, userId);
   const r = await ownRow(id, userId);
   assertNotDeleted(r);
   return fire(r, Date.now());
@@ -429,12 +473,31 @@ export async function distillScheduleTick(now: number = Date.now()): Promise<str
 }
 
 let timer: ReturnType<typeof setInterval> | null = null;
+/** A Memory check still running (a slow model call): the next 60-second tick skips Memory rather than overlap it. */
+let memoryTicking = false;
 
-/** The 60-second check. It stays in place when the distill is off, and checks that switch on each pass. */
+/** One Memory check, never two at once in this process (runner.ts re-reads under each rule's lock for other replicas). */
+export async function memoryUpkeepTick(): Promise<boolean> {
+  if (memoryTicking) return false;
+  memoryTicking = true;
+  try {
+    await (await import("../memory/scheduler.js")).tickMemoryScheduler();
+    return true;
+  } finally {
+    memoryTicking = false;
+  }
+}
+
+/**
+ * The 60-second upkeep check: scheduled distills, then Memory's Learn and
+ * Forget rules (memory/scheduler.ts), each with its own switches read on each
+ * pass. It stays in place when the distill is off.
+ */
 export function startDistillScheduler(): void {
   if (timer) return;
   timer = setInterval(() => {
     void distillScheduleTick().catch((err) => console.error("[distill-schedule] check failed", err));
+    void memoryUpkeepTick().catch((err) => console.error("[memory] scheduler check failed", err));
   }, 60_000);
   // Never hold the process open just for the schedules (tests, ctrl-c).
   timer.unref?.();

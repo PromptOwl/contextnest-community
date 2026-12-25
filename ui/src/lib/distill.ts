@@ -7,6 +7,7 @@
  * values too. The nest is `into`, not `nest`: the app reads `?nest=` on any
  * path as a link that opens the nest (lib/nest-url.ts).
  */
+import { WEEKDAYS } from "../../../src/shared/weekdays";
 
 export interface DistillReturn {
   into: string | null;
@@ -152,7 +153,7 @@ export function newNestName(source: { kind: string } & Record<string, unknown>, 
 
 // ─── schedules ───────────────────────────────────────────────────────────────
 
-export const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] as const;
+export { WEEKDAYS };
 
 /** The Repeat fields of the distill form. */
 export interface RepeatForm {

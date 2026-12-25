@@ -38,6 +38,9 @@ export async function settleLostAccess(nestId: string, userIds: Iterable<string>
     announceWork(userId, "chat");
   }
   await (await import("../email-nest/replies.js")).revokeLostReplyAddresses(nestId, people).catch(() => {});
+  // Memory rules they owned pass to the nest owner, who is told (Memory §11.12).
+  const { ownerLeft } = await import("../memory/service.js");
+  for (const userId of people) await ownerLeft(nestId, userId);
   await (await import("../chat/chat-nests.js")).syncChatNestsOfParent(nestId);
 }
 

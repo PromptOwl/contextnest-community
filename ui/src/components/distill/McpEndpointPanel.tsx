@@ -47,11 +47,11 @@ export function McpEndpointPanel({ nestName }: SourcePanelProps) {
           <Copyable label="Copy command" text={command} />
           <p className="text-xs text-muted-foreground">
             {mcpOauthEnabled ? "Then run /mcp in Claude Code and sign in as yourself. Or send the header Authorization: Bearer with your API key. " : ""}
-            Use a personal API key that can write and is not limited to one nest. Create one on the{" "}
+            Use a personal API key that can write. Create one on the{" "}
             <a className="underline underline-offset-2" href="/api-keys">
               API keys
             </a>{" "}
-            page. A key for one nest cannot distill.
+            page. A key for one nest distills into that nest only.
           </p>
         </li>
         <li className="space-y-1.5">
@@ -66,7 +66,7 @@ export function McpEndpointPanel({ nestName }: SourcePanelProps) {
         </li>
       </ol>
       <p className="text-xs text-muted-foreground">
-        A private GitHub repository or a Google Drive link needs a connection first: connect it once on the GitHub or Google Drive tab. Your agent can ask for the progress of a run with <code>context_onboarding</code> and the job id.
+        A private GitHub repository or a Google Drive link needs a connection first: connect it once on the GitHub or Google Drive tab. Your agent can ask for the progress of a run with <code>context_distill_jobs</code> and the job id.
       </p>
     </div>
   );

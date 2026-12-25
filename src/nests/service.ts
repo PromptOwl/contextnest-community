@@ -10,7 +10,7 @@ import { resolveNestPath } from "../shared/paths.js";
 import { trackEvent } from "../telemetry/tracker.js";
 import { isLicenseAdminUserId } from "../auth/license.js";
 import { revokeAllHeadlessKeys } from "../auth/headless.js";
-import { isServerAdminUserId, parseOrgDomains } from "../shared/access.js";
+import { contentPermission, isServerAdminUserId, parseOrgDomains, resolveNestAccess } from "../shared/access.js";
 import { ANON_USER_ID } from "../shared/constants.js";
 import { ValidationError, ForbiddenError } from "../shared/errors.js";
 import { assertNotSystemNest, SYSTEM_NEST_SETTING } from "./system-nest-guard.js";
@@ -1381,6 +1381,12 @@ export async function getNest(nestId: string): Promise<Nest | null> {
     ((await db.get("SELECT * FROM nests WHERE id = ?", [nestId])) as Nest) ||
     null
   );
+}
+
+/** The nest's name, archived or not, for a person who can open it; else null. */
+export async function openNestName(nestId: string, userId: string): Promise<string | null> {
+  const access = await resolveNestAccess(nestId, userId);
+  return contentPermission(access) !== "none" || access.hasGrant ? ((await getNest(nestId))?.name ?? null) : null;
 }
 
 export async function deleteNest(nestId: string): Promise<void> {

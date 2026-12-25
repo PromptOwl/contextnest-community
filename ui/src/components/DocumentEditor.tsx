@@ -477,6 +477,7 @@ export function DocumentEditor({
     isViewOnly,
     isReviewerOnly,
     canEditContent,
+    canComment,
   } = resolveEditorAccess({
     isNew,
     isOwner,
@@ -485,6 +486,7 @@ export function DocumentEditor({
     nestStewards: myStewards,
     nodeRoles: myNodeRoles,
     grant: myGrant,
+    isMember: nestMeta.data?.member,
     isArchived: isArchived || archivedDoc !== null,
   });
   // Creator's display name from the nest roster (same cached read the comments
@@ -4639,7 +4641,7 @@ export function DocumentEditor({
 
                 {/* Floating "Comment" button on text selection — pins a comment to
               the highlighted quote (Notion/Docs-style). */}
-                {selPopover && !isViewOnly && (
+                {selPopover && canComment && (
                   <button
                     type="button"
                     data-testid="selection-comment-button"
@@ -4946,7 +4948,7 @@ export function DocumentEditor({
             <AnnotationsPanel
               nestId={nestId}
               nodeId={nodeId}
-              readOnly={isViewOnly}
+              readOnly={!canComment}
               canPromote={canAuthorNew && !isViewOnly}
               pendingAnchor={pendingAnchor}
               onClearAnchor={() => setPendingAnchor(null)}

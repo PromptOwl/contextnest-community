@@ -1531,19 +1531,23 @@ describe("POST /nests/:id/chat — artifact anchor and citation links", () => {
 // Engineering Ops task: community-nest-hootie-searches-again-when-the-first-
 // retrieval-does-not-answer.
 /** A nest's Hootie runs on Home's tools, scoped to the nest (F2): the MCP
- *  registry's reads and the tool documents. */
+ *  registry's reads and the tool documents, and the writes a nest's panel
+ *  proposes on the card (a capture, an edit, a Memory rule). */
 const HOOTIE_TOOLS = [
   "list_nests",
   "find_tools",
   "call_tool",
+  "context_memory_rules",
   "app_files",
   "app_read",
   "context_board_items",
   "context_boards",
   "context_comments",
+  "context_create",
   "context_get",
   "context_list",
   "context_search",
+  "context_update",
   "my_briefing",
 ];
 

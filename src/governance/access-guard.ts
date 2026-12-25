@@ -5,6 +5,16 @@
  */
 
 import { hiddenSurfaceDrafts, seesSurfaceDrafts, isHidden, anyHidden, approvedOnlyForSurfaceEdit, surfaceEditsHiddenFor, HIDE_ALL, type HiddenSet } from "../surfaces/draft-visibility.js";
+
+/**
+ * A Forget rule's own agent document (Memory, src/memory/service.ts): its
+ * scope, prompt and config are the rule, which only the nest's editors and
+ * up may see (EX-1.16). A reader, a public reader or a non-member is not
+ * served it, listed it or found it, the same way a pending Surfaces draft is
+ * hidden (the same "write or above" check).
+ */
+const MEMORY_RULE_DOC = /^nodes\/agents\/memory\//;
+export const isMemoryRuleDoc = (nodeId: string) => MEMORY_RULE_DOC.test(nodeId);
 import { getDb } from "../db/client.js";
 import { isStewardshipEnabled } from "../nests/service.js";
 import {
@@ -78,6 +88,7 @@ export async function canReadNode(
   // A pending Surfaces draft (a new document proposed from chat) is unseen
   // until approved, except by the nest's editors and admins (AC-JDG-13).
   if (isHidden(await hiddenSurfaceDrafts(nestId), nodeId) && !(await seesSurfaceDrafts(nestId, userId))) return false;
+  if (isMemoryRuleDoc(nodeId) && !(await seesSurfaceDrafts(nestId, userId))) return false;
   // A conversation or a private channel (C2): the node's own shares decide
   // (its grants rows are its member list) — and the reader must still be a
   // person added to the nest, so a share outliving their access opens
@@ -483,10 +494,14 @@ export async function filterAccessible<T extends { id: string }>(
   approvedVersions?: Map<string, number>,
 ): Promise<T[]> {
   const hidden = await hiddenSurfaceDrafts(nestId);
-  const visible =
+  const surfaceVisible =
     anyHidden(hidden) && nodes.some((n) => isHidden(hidden, n.id)) && !(await seesSurfaceDrafts(nestId, userId))
       ? nodes.filter((n) => !isHidden(hidden, n.id))
       : nodes;
+  const visible =
+    surfaceVisible.some((n) => isMemoryRuleDoc(n.id)) && !(await seesSurfaceDrafts(nestId, userId))
+      ? surfaceVisible.filter((n) => !isMemoryRuleDoc(n.id))
+      : surfaceVisible;
   // Private channels and conversations this caller is not a member of are
   // not listed (C2): the node's shares are its member list.
   const hiddenChat = await hiddenContainersFor(nestId, userId, visible.map((n) => n.id));

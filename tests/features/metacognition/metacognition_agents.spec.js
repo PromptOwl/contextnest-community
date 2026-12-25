@@ -100,6 +100,8 @@ test.describe('Metacognition agents', { tag: ['@regression', '@area-agents-hire-
     const page = primary_user.page;
     // Workflows → Agents moved to the nest's Setup page, section Agents (PO-1635).
     await page.goto(`/nest/${seeded.nestId}?tab=setup&section=agents`);
+    // Setup › Memory (PO-1874) keeps the agents' own settings folded under "Agent and distill settings".
+    await page.getByText('Agent and distill settings', { exact: true }).click();
     await expect(page.getByTestId('metacognition-panel')).toBeVisible();
     await page.getByTestId('metacognition-add').click();
     // This suite runs against the deployed dev server, which gets a PR's UI
@@ -148,6 +150,8 @@ test.describe('Metacognition agents', { tag: ['@regression', '@area-agents-hire-
     const api = primary_user.dashboardApi;
     // Workflows → Agents moved to the nest's Setup page, section Agents (PO-1635).
     await page.goto(`/nest/${seeded.nestId}?tab=setup&section=agents`);
+    // Setup › Memory (PO-1874) keeps the agents' own settings folded under "Agent and distill settings".
+    await page.getByText('Agent and distill settings', { exact: true }).click();
     await expect(page.getByTestId('metacognition-panel')).toBeVisible();
     await page.getByTestId('metacognition-run-now').click();
 

@@ -710,7 +710,8 @@ describe("a private distill, for each caller", () => {
     for (const key of keys) {
       const r = await jsonRequest(app, "POST", "/distill/jobs", { nest_id: p.nestId, source: { kind: "github", repo: PRIVATE } }, key);
       expect(r.status).toBe(403);
-      expect(await mcp(key, "context_distill", { nest: p.nestId, url: `https://github.com/${PRIVATE}` })).not.toMatch(/Distill started/);
+      // PO-1955 (EX-34, EX-35): over MCP, the person's own write key for this nest does start one (test/distill-mcp/who.test.ts).
+      if (key !== keys[1]) expect(await mcp(key, "context_distill", { nest: p.nestId, url: `https://github.com/${PRIVATE}` })).not.toMatch(/Distill started/);
     }
     expect(github.calls).toEqual([]);
     expect(await jobsOf(p)).toEqual([]);

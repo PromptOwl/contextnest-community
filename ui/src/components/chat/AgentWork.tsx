@@ -105,7 +105,7 @@ export function ProposalLine({ nestId, proposal, onDecided }: { nestId: string; 
   const decide = async (approve: boolean) => {
     setBusy(true);
     try {
-      if (approve) await api.approveNode(nestId, proposal.node_id!);
+      if (approve) await api.approveNode(nestId, proposal.node_id!, undefined, proposal.version ?? undefined);
       else await api.rejectNode(nestId, proposal.node_id!, "Rejected in chat", "reject");
       setStatus(approve ? "approved" : "rejected");
       onDecided?.();

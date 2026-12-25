@@ -9,7 +9,7 @@ import type {
 import { getDb } from "../db/client.js";
 import { isHidden as isSurfaceHidden } from "../surfaces/draft-visibility.js";
 import { approvedReadableBody } from "../nodes/readable-body.js";
-import { parseDocument } from "@promptowl/contextnest-engine";
+import { parseDocument, isArchived } from "@promptowl/contextnest-engine";
 import * as stewardship from "../governance/stewardship-service.js";
 import * as reviews from "../governance/review-service.js";
 import * as teams from "../governance/teams-service.js";
@@ -100,6 +100,8 @@ import { config } from "../config.js";
 import {
   createNode,
   updateNode,
+  constructOfRaw,
+  storedConstruct,
   deleteNode,
   deleteFolder,
   moveNode,
@@ -159,6 +161,8 @@ import { AGENT_ADMIN_TOOL_NAMES, AGENT_READ_TOOL_NAMES, isAgentTool, runAgentToo
 import { isMetacognitionTool, runMetacognitionTool } from "./metacognition-tools.js";
 import { SURFACES_ADMIN_TOOL_NAMES, SURFACES_READ_TOOL_NAMES, isSurfacesTool, runSurfacesTool } from "./surfaces-tools.js";
 import { PUBLIC_LINK_TOOL_DEFINITIONS, PUBLIC_LINK_TOOL_NAMES, isPublicLinkTool, runPublicLinkTool } from "./public-link-tools.js";
+import { TOOL_CLASSIFICATION } from "./annotations.js";
+import { handleDistillTool, isDistillTool } from "./distill-tools.js";
 import { MODEL_ROUTE_TOOL_DEFINITIONS, MODEL_ROUTE_TOOL_NAMES, isModelRouteTool, runModelRouteTool } from "./model-route-tools.js";
 import { isChannelTool, runChannelTool } from "./channel-tools.js";
 import { CHAT_READ_TOOL_NAMES, isChatTool, runChatTool } from "./chat-tools.js";
@@ -170,6 +174,7 @@ import { OPENS_ON_TOOL, runOpensOnTool } from "./opens-on-tool.js";
 import { EMAIL_SETTINGS_TOOL, NEST_EMAIL_TOOL, runEmailSettingsTool, runNestEmailTool } from "./nest-email-tool.js";
 import { isNestStreamTool, runNestStreamTool } from "./nest-stream-tool.js";
 import { NEST_SETUP_TOOL, runNestSetupTool } from "./nest-setup-tool.js";
+import { MEMORY_RULE_TOOL_NAMES, runMemoryTool as runMemoryRulesTool } from "./memory-rules-tool.js";
 import { CONVERT_TOOL, CONVERT_TOOL_DEFINITION, runConvertTool } from "./convert-tool.js";
 import { linkedNodes, linkedNodesProse } from "../nodes/wiki-embeds.js";
 import { batchedBodyGate, linkedReader, resolveLlmBody, servedBodyFor } from "../nodes/served-body.js";
@@ -521,6 +526,11 @@ export interface McpToolContext {
    * any other caller of handleToolCall gets no contributor reach.
    */
   contributorCredential?: boolean;
+  /** The same, a person's own key for this one nest included: what the distill
+   *  tools ask, whose work stays in the nest. Unset is false. */
+  ownCredential?: boolean;
+  /** Where the call came in; it changes only the words of an answer. */
+  surface?: "nest_mcp" | "hootie";
   /**
    * The credential is not fenced to one nest (no API-key nest scope): the
    * cross-nest reads GET /me/* serve may be answered from this endpoint too
@@ -561,6 +571,8 @@ export const MCP_READ_TOOLS = new Set<string>([
   "context_table_query",
   "context_get",
   "context_list",
+  // Setup › Memory: list and get read; every other action refuses a read-only key itself.
+  "context_memory_rules",
   "context_resolve",
   "context_export",
   "context_comments",
@@ -615,6 +627,10 @@ export const MCP_READ_TOOLS = new Set<string>([
   "nest_index",
   // first-run onboarding reads (PO-1185)
   "context_onboarding",
+  // Distill (PO-1955): the jobs read, and the schedules' list; the handler
+  // refuses its other actions to a read-only key (DISTILL_READ_KEY_TOOL_VIEWS).
+  "context_distill_jobs",
+  "context_distill_schedules",
   // the recipe catalog (PO-1411)
   "context_recipes",
   // workflow-plane read tools (only advertised when the feature flag is on)
@@ -639,11 +655,21 @@ export function toolShape(toolName: string, inputSchema: unknown): Record<string
   const props = (inputSchema as any)?.properties || {};
   const required: string[] = (inputSchema as any)?.required || [];
   const shape: Record<string, z.ZodTypeAny> = {};
+  const checksArgs = Object.hasOwn(TOOL_CLASSIFICATION, toolName) && TOOL_CLASSIFICATION[toolName].checksArgs;
   for (const [key, def] of Object.entries(props) as Array<[string, any]>) {
+    if (checksArgs) {
+      // Advertised as declared, required fields too, and never refused here:
+      // the handler answers a wrong or missing value in its own words.
+      shape[key] = (required.includes(key) ? z.any().catch(undefined) : z.any().optional()).meta(def);
+      continue;
+    }
     let field: z.ZodTypeAny;
     // A string enum validates and advertises its values; a list of
     // non-strings (or an empty one) falls back to a plain string.
-    if (def.type === "string" && Array.isArray(def.enum) && def.enum.length > 0 && def.enum.every((v: unknown) => typeof v === "string"))
+    // An open enum ("x-open-enum") advertises its values but leaves an unknown
+    // one to the tool, which answers it in its own words (context_memory_rules: invalid_action).
+    if (def.type === "string" && Array.isArray(def.enum) && def["x-open-enum"] === true) field = z.string().meta({ enum: def.enum });
+    else if (def.type === "string" && Array.isArray(def.enum) && def.enum.length > 0 && def.enum.every((v: unknown) => typeof v === "string"))
       field = z.enum(def.enum as [string, ...string[]]);
     else if (def.type === "string") field = z.string();
     else if (def.type === "number") field = z.number();
@@ -721,6 +747,12 @@ const TASK_FIELD_PROPERTIES = {
       'Id of the parent node in this nest (e.g. "nodes/launch") — makes this a sub-item. Cycles are refused. null or "" clears it.',
   },
 };
+
+const CONSTRUCT_PROPERTY = {
+  type: "object",
+  description:
+    "Agent and skill nodes only: their Claude Code frontmatter keys, stored as metadata.construct. Keys: name, tools, allowed-tools, reads, writes, mode, drive, source, runs; each a string or a list of strings. drive is one of communication, organization, delegation, observation, setup; runs is local or cloud. At most 4 KB as JSON.",
+} as const;
 
 /** A tool's input schema from the engine catalog, for tools that mirror an op. */
 function engineToolSchema(op: string) {
@@ -889,6 +921,7 @@ export const TOOL_DEFINITIONS = [
       properties: {
         title: { type: "string", description: "Title of the node" },
         id: { type: "string", description: "ID of the node" },
+        node_id: { type: "string", description: "Same as id" },
         include_links: {
           type: "boolean",
           description:
@@ -1135,6 +1168,12 @@ export const TOOL_DEFINITIONS = [
           description:
             "Custom field values, field key → value (see context_fields for this nest's fields and their types). Validated against the definitions: select takes one option, multi_select a list of options, user an email on the nest, date YYYY-MM-DD, url an http(s) URL, checkbox true/false, number a number. null clears a field. Computed fields (time in status) can't be set.",
         },
+        description: {
+          type: "string",
+          maxLength: 500,
+          description: "One-line summary stored in frontmatter (at most 500 characters).",
+        },
+        construct: CONSTRUCT_PROPERTY,
         ...engineViewProperty("context_create"),
       },
       required: ["title", "content"],
@@ -1210,6 +1249,7 @@ export const TOOL_DEFINITIONS = [
           description:
             'Node id / path (e.g. "nodes/gtm/deals/win-loss-log"). Use instead of title when two nodes share a title or the title is unknown.',
         },
+        node_id: { type: "string", description: "Same as id" },
         content: {
           type: "string",
           description:
@@ -1258,6 +1298,7 @@ export const TOOL_DEFINITIONS = [
           description:
             "The version you last read. The update is refused (conflict: true, current_version) if the document has changed since; read it again and retry.",
         },
+        construct: { ...CONSTRUCT_PROPERTY, type: ["object", "null"], description: `${CONSTRUCT_PROPERTY.description} Replaces the block whole; null removes it.` },
         ...engineViewProperty("context_update"),
       },
       // Neither is required alone — one of them is (the engine catalog's
@@ -3408,26 +3449,38 @@ async function runTool(
       // find one node — an id lookup is a direct read, and only a title needs
       // to search.
       let node: ContextNode;
+      // node_id is accepted as id's alias (the name the Memory tools use).
+      const getId = args.id ?? args.node_id;
       try {
         node = await getNodeForCaller(
           nestId,
-          args.title ? { title: args.title } : { id: args.id },
+          args.title ? { title: args.title } : { id: getId },
           ctx.userId,
           userEmail,
         );
       } catch {
+        // A retired (archived) note the caller may read says so, without its
+        // body (Memory §11.13: retrieval excludes archived notes).
+        if (!args.title && getId) {
+          const archived = await getNodeForCaller(nestId, { id: getId }, ctx.userId, userEmail, { includeArchived: true }).catch(() => null);
+          if (archived && isArchived(archived)) {
+            return toolError(`Node ${getId} not found: it is archived (retired). Restore it to read it.`, "DOCUMENT_NOT_FOUND", { archived: true });
+          }
+        }
         // getNodeForCaller THROWS on a miss and on a denied id alike — both
         // answer "Node not found" so probing ids can't map a governed nest.
         // Flagging here is the only place it can be flagged: the call never
         // returns a falsy node, so a post-call guard would be dead code.
         return toolError(
-          `Node not found: ${args.title || args.id}`,
+          `Node not found: ${args.title || getId}`,
           "DOCUMENT_NOT_FOUND",
         );
       }
       const served = await servedBodyFor(ctx, node);
       let body = served?.raw ?? null;
       const draftBody = served?.draft ? body : null;
+      // `whole`: the approved version's raw file is served, so its block is too.
+      const construct = served?.whole ? constructOfRaw(node.id, served.raw) : storedConstruct(node.frontmatter.metadata);
       // Board fields describe the task as it stands now, not a body version —
       // tasks skip review, so the live frontmatter is the answer.
       const fields = settableTaskFields(node.frontmatter.metadata);
@@ -3518,6 +3571,8 @@ async function runTool(
         // an app and how it opens; the author sets it with the view:app tag.
         node.frontmatter.type === "view" ? viewAppLine(viewAppInfo(node.frontmatter.view, node.frontmatter.tags)) : null,
         appFilesLine,
+        // Prose only, for the same reason (PO-2043).
+        construct ? `**Construct (metadata.construct):** ${JSON.stringify(construct)}` : null,
         taskFieldLines(fields),
         ...describeFields(fieldValues, fieldDefs).map((l) => `**${l.replace(": ", ":** ")}`),
         hasRelations ? `**Relations:**\n${relationsProse(relations!)}` : null,
@@ -4157,6 +4212,8 @@ async function runTool(
                 folder: args.folder,
                 ...(args.fields !== undefined ? { fields: args.fields } : {}),
                 ...(args.view !== undefined ? { view: args.view } : {}),
+                ...(args.construct !== undefined ? { construct: args.construct } : {}),
+                ...(args.description !== undefined ? { description: args.description } : {}),
               },
             ],
           },
@@ -4186,6 +4243,8 @@ async function runTool(
             ...taskFields,
             ...(args.fields !== undefined ? { fields: args.fields } : {}),
             ...(args.view !== undefined ? { view: args.view } : {}),
+            ...(args.construct !== undefined ? { construct: args.construct } : {}),
+            ...(args.description !== undefined ? { description: args.description } : {}),
           },
           userEmail,
           // publish: false only makes the write stricter (a draft), never looser.
@@ -4222,6 +4281,8 @@ async function runTool(
       return runUploadTool(args, ctx);
 
     case "context_update": {
+      // node_id is accepted as id's alias (the name the Memory tools use).
+      if (args.id === undefined && typeof args.node_id === "string") args.id = args.node_id;
       const node = await resolveTargetNode(ctx, args);
       if (typeof node === "string") return toolError(node, "DOCUMENT_NOT_FOUND");
       // What the caller called it. Mirrors resolveTargetNode's precedence: an
@@ -4286,6 +4347,7 @@ async function runTool(
             ...taskFields,
             ...(args.fields !== undefined ? { fields: args.fields } : {}),
             ...(args.view !== undefined ? { view: args.view } : {}),
+            ...(args.construct !== undefined ? { construct: args.construct } : {}),
           },
           userEmail,
           args.base_version !== undefined ? { expectHead: args.base_version } : {},
@@ -5759,6 +5821,10 @@ async function runTool(
         return runNestStreamTool(toolName, args, ctx);
       }
       // The nest's Setup page, read (PO-1635): always registered.
+      // Setup › Memory (Memory story 5): rules, and the retire / merge / new proposals.
+      if (MEMORY_RULE_TOOL_NAMES.has(toolName)) {
+        return runMemoryRulesTool(toolName, args, ctx);
+      }
       if (toolName === NEST_SETUP_TOOL) {
         return runNestSetupTool(args, ctx);
       }
@@ -5767,6 +5833,10 @@ async function runTool(
         const doc = await resolveTargetNode(ctx, args);
         if (typeof doc === "string") return toolError(doc, "DOCUMENT_NOT_FOUND");
         return runConvertTool(doc, args, ctx);
+      }
+      // Distill (PO-1955): always registered (mcp/routes.ts).
+      if (isDistillTool(toolName)) {
+        return handleDistillTool(toolName, args, ctx);
       }
       if (isModelRouteTool(toolName)) {
         return runModelRouteTool(toolName, args, ctx);

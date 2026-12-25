@@ -19,7 +19,6 @@ import { getDb } from "../../db/client.js";
 import { config } from "../../config.js";
 import { parseOrgDomains, emailDomain, resolveNestPermission } from "../../shared/access.js";
 import { addCollaborator } from "../../nests/sharing-service.js";
-import { surfacesPersonalOwner } from "../draft-visibility.js";
 
 import { AppError, ConflictError, NotFoundError, ValidationError } from "../../shared/errors.js";
 import { SurfaceRateLimited, type SurfaceUserProfile } from "../contract.js";
@@ -647,22 +646,6 @@ export const LINK_ACCESS_MESSAGE: Record<LinkAccessOutcome, string> = {
 };
 
 /**
- * A private channel's own nest (PO-1555 container nest). Its people come from
- * the channel only, so a link never adds anyone. Fails CLOSED: only a database
- * without the table means "not a channel nest".
- */
-async function isContainerNest(nestId: string): Promise<boolean> {
-  try {
-    return !!(await getDb().get("SELECT 1 AS x FROM container_nests WHERE nest_id = ? LIMIT 1", [nestId]));
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (/no such table:\s*container_nests\b|relation "container_nests" does not exist/i.test(msg)) return false;
-    logCaught("identity", err, { nest: nestId, call: "container_nest" }, "warn");
-    return true;
-  }
-}
-
-/**
  * What a Slack account link does to access on the nest the click came from,
  * as the nest's owner chose (`slack_link_access`, PO-1624, decided by Misha
  * 2026-12-04): ask_owner files an access request for view access that the
@@ -673,10 +656,8 @@ async function isContainerNest(nestId: string): Promise<boolean> {
 async function applyLinkAccess(nestId: string, userId: string, email: string): Promise<LinkAccessOutcome> {
   try {
     if ((await resolveNestPermission(nestId, userId)) !== "none") return "member";
-    if (await surfacesPersonalOwner(nestId)) return "neutral";
-    const { sealedNest } = await import("../sealed.js");
-    if (await sealedNest(nestId)) return "neutral";
-    if (await isContainerNest(nestId)) return "neutral";
+    const { nestTakesNoAsks } = await import("../../governance/access-request-service.js");
+    if (await nestTakesNoAsks(nestId)) return "neutral";
     const { nestSlackLinkAccess } = await import("../../nests/service.js");
     const mode = await nestSlackLinkAccess(nestId);
     if (mode === "off") return "none";
@@ -692,7 +673,7 @@ async function applyLinkAccess(nestId: string, userId: string, email: string): P
       targetType: "nest",
       level: "read",
       note: "Linked their Slack account from a card in this nest.",
-      viaSurfaceLink: true,
+      knowsNest: true,
       baseUrl: config.PUBLIC_BASE_URL || undefined,
     });
     return "requested";

@@ -121,20 +121,20 @@ export async function liveDraftForCaller(ctx: BodyReadContext, node: ContextNode
 export async function servedBodyFor(
   ctx: BodyReadContext,
   node: ContextNode,
-): Promise<{ body: string; raw: string; version: number | null; draft: boolean } | null> {
+): Promise<{ body: string; raw: string; version: number | null; draft: boolean; whole: boolean } | null> {
   ctx.servedVersions ??= new Map();
   const got = await resolveLlmBodyGated(ctx, node);
   if (got !== null) {
     ctx.servedBytes?.set(node.id, Buffer.byteLength(got.text, "utf8"));
     const body = got.whole ? (parseDocument(`${node.id}.md`, got.text, node.id).body ?? "") : got.text;
-    return { body, raw: got.text, version: ctx.servedVersions.get(node.id) ?? null, draft: false };
+    return { body, raw: got.text, version: ctx.servedVersions.get(node.id) ?? null, draft: false, whole: got.whole };
   }
   // Never approved: the caller's draft, by id only — search, query and
   // resolve still skip it.
   const draft = await liveDraftForCaller(ctx, node);
   if (draft === null) return null;
   ctx.servedBytes?.set(node.id, Buffer.byteLength(draft, "utf8"));
-  return { body: draft, raw: draft, version: ctx.servedVersions.get(node.id) ?? null, draft: true };
+  return { body: draft, raw: draft, version: ctx.servedVersions.get(node.id) ?? null, draft: true, whole: false };
 }
 
 /** How a linked node reads for this caller: context_get's read — the same

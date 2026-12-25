@@ -343,7 +343,7 @@ export function NestSetupPage(props: Props) {
           {...common}
           lead={
             <span className="leading-relaxed">
-              They read the nest and propose changes. Nothing publishes without the review you set. ·{" "}
+              What keeps this nest current, and what retires old notes. Nothing publishes or retires without the review you set. ·{" "}
               <Toggle open={part === "instructions"} onClick={() => toggle("instructions")} testId="nest-setup-instructions">
                 Instructions for agents
               </Toggle>
