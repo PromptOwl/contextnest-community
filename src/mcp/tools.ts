@@ -3541,10 +3541,11 @@ async function runTool(
       // Open the links in place (PO-1855): the same answer as the page's embeds.
       const linked = args.include_links === true ? await linkedNodes(nestId, body, ctx, linkedReader(ctx)) : null;
       // A link to what the caller can't open says so, never its label.
-      if (linked?.hidden.size) body = maskUnopenableLinks(body, (t) => !linked.hidden.has(t));
+      const mask = (s: string) => (linked?.hidden.size ? maskUnopenableLinks(s, (t) => !linked.hidden.has(t)) : s);
+      body = mask(body);
       return {
         text: `${meta}\n\n---\n\n${body || "(no content)"}${summaries && `\n\n---\n\n${summaries}`}${linked ? `\n\n---\n\n${linkedNodesProse(linked)}` : ""}`,
-        // `body` is the gated one, not node.body — under stewardship that is
+        // `body` is the served one, not node.body — under stewardship that is
         // the APPROVED snapshot, which can be older than the live draft this
         // frontmatter came from. So the payload carries only the fields the
         // prose above already reports, none of which claim to describe a
@@ -3565,7 +3566,9 @@ async function runTool(
             // served. The catalog's frontmatter carries metadata.
             ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
           },
-          body,
+          // The body alone: the text above carries an approved version's whole
+          // stored file, and `ctx pull` writes this one into a document.
+          body: mask(served!.body),
           ...fields,
           ...(hasRelations
             ? {

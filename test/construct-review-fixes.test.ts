@@ -153,6 +153,11 @@ describe("PO-2095: context_get returns construct, schedule and model as data", (
     }
   });
 
+  it("the data body of an approved version is the document's body, without its frontmatter", async () => {
+    await ok(req("PATCH", `/nests/${nest}/nodes/nodes/plain`, { content: "v2" }));
+    expect((await got("nodes/plain")).body.trim()).toBe("v1");
+  });
+
   it("a never-approved draft carries its own keys", async () => {
     await ok(req("POST", `/nests/${nest}/nodes`, { title: "New", type: "skill", content: "x", ...draft }));
     expect((await got("nodes/new")).frontmatter.metadata).toEqual(draft);
