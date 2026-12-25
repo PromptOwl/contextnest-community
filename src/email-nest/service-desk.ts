@@ -221,6 +221,24 @@ export async function deskIsOn(nestId: string): Promise<boolean> {
   return Number(r?.enabled ?? 0) === 1;
 }
 
+/** Is this asset an image kept from a request's email? */
+export async function isRequestAsset(nestId: string, name: string): Promise<boolean> {
+  return !!(await getDb().get("SELECT 1 AS x FROM service_request_assets WHERE nest_id = ? AND asset_name = ?", [nestId, name]));
+}
+
+/** Mark a request's kept images, so only the nest's members are served them. */
+async function recordAssets(nestId: string, number: number, atts: AttachmentNote[]): Promise<void> {
+  for (const a of atts) {
+    const name = a.outcome === "kept" && a.url ? a.url.split("/").pop() : undefined;
+    if (!name) continue;
+    await getDb().run("INSERT INTO service_request_assets (nest_id, asset_name, number) VALUES (?, ?, ?) ON CONFLICT (nest_id, asset_name) DO NOTHING", [
+      nestId,
+      name,
+      number,
+    ]);
+  }
+}
+
 /** Is this node a service request's document? */
 export async function isRequestNode(nestId: string, nodeId: string): Promise<boolean> {
   return !!(await getDb().get("SELECT 1 AS x FROM service_requests WHERE nest_id = ? AND node_id = ?", [nestId, nodeId]));
@@ -666,6 +684,7 @@ async function createRequest(nestId: string, row: DeskRow, address: string, mail
       if (err instanceof ConflictError && attempt < 3) continue;
       throw err;
     }
+    await recordAssets(nestId, number, atts);
     // The node and its row go together: a row that can't be saved takes the node back out.
     try {
       await getDb().run(
@@ -694,6 +713,7 @@ async function createRequest(nestId: string, row: DeskRow, address: string, mail
 async function threadCustomerMail(nestId: string, row: DeskRow, req: RequestRow, mail: DeskMail): Promise<void> {
   const at = now();
   const atts = await keepAttachments(nestId, row, mail);
+  await recordAssets(nestId, req.number, atts);
   await appendToNode(nestId, req.node_id, customerSection(row, mail, at, atts), await nestOwnerEmail(nestId), false);
   await addMessage(nestId, req.number, {
     kind: "in",

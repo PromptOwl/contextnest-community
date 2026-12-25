@@ -123,10 +123,35 @@ async function approvedBody(
   return bodyOnly(id, (await reconstructApproved(versions, nestId, id, approved)).raw);
 }
 
-/** Extract the raw [[target]] strings (ignoring |display aliases) from a body. */
+/**
+ * The body with fenced code taken out (CommonMark: a fence of 3+ backticks or
+ * tildes closes only on the same character at least as long; an unclosed
+ * fence runs to the end). Code is shown, not linked — a service request's
+ * customer text is one fenced block, so its `[[…]]` makes no edge.
+ */
+export function stripFencedCode(body: string): string {
+  const out: string[] = [];
+  let open: string | null = null;
+  for (const line of body.split("\n")) {
+    const m = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    if (open) {
+      if (m && m[1][0] === open[0] && m[1].length >= open.length && line.trim() === m[1]) open = null;
+      continue;
+    }
+    if (m && !(m[1][0] === "`" && line.slice(line.indexOf(m[1]) + m[1].length).includes("`"))) {
+      open = m[1];
+      continue;
+    }
+    out.push(line);
+  }
+  return out.join("\n");
+}
+
+/** Extract the raw [[target]] strings (ignoring |display aliases) from a body, outside fenced code. */
 export function extractWikiTargets(body: string): string[] {
   const out: string[] = [];
   if (!body) return out;
+  body = stripFencedCode(body);
   WIKILINK_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = WIKILINK_RE.exec(body)) !== null) {

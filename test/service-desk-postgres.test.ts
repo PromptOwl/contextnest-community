@@ -30,4 +30,25 @@ d("migration 131 (service desk) on Postgres", () => {
     for (const i of ["idx_service_desks_slug", "idx_service_requests_node", "idx_sr_messages_mid", "idx_service_desk_held_mid"]) expect(idx.map((r) => r.indexname)).toContain(i);
     expect(await db.get("SELECT id FROM schema_migrations WHERE id = '131_service_desk'")).toBeTruthy();
   });
+
+  it("the boot step that opens anonymous nests leaves a nest with a service desk private", async () => {
+    const { getDb } = await import("../src/db/client.js");
+    const { runPostgresMigrations } = await import("../src/db/migrations.postgres.js");
+    const { ANON_USER_ID } = await import("../src/shared/constants.js");
+    const { randomUUID } = await import("crypto");
+    const db = getDb();
+    await db.run("INSERT INTO users (id, email, password_hash) VALUES (?, 'anon@local.invalid', 'x') ON CONFLICT DO NOTHING", [ANON_USER_ID]);
+    const [on, ever, plain] = [randomUUID(), randomUUID(), randomUUID()];
+    for (const id of [on, ever, plain]) {
+      await db.run("INSERT INTO nests (id, user_id, name, slug, visibility) VALUES (?, ?, ?, ?, 'private')", [id, ANON_USER_ID, id, `n-${id.slice(0, 8)}`]);
+    }
+    const t = new Date().toISOString();
+    await db.run("INSERT INTO service_desks (nest_id, enabled, intake_slug, updated_at) VALUES (?, 1, ?, ?)", [on, `s-${on.slice(0, 8)}`, t]);
+    await db.run("INSERT INTO service_requests (nest_id, number, node_id, requester_email, subject, created_at, updated_at) VALUES (?, 1, 'nodes/requests/sr-1', 'a@b.co', 's', ?, ?)", [ever, t, t]);
+    await runPostgresMigrations(db);
+    const vis = async (id: string) => ((await db.get("SELECT visibility FROM nests WHERE id = ?", [id])) as { visibility: string }).visibility;
+    expect(await vis(on)).toBe("private");
+    expect(await vis(ever)).toBe("private");
+    expect(await vis(plain)).toBe("public");
+  }, 120_000);
 });

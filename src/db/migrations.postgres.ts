@@ -1927,9 +1927,13 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
   // Migration 131 parity: Service desk (src/email-nest/schema-ddl.ts). Idempotent.
   await db.exec(serviceDeskDdl());
 
-  // Migration 005 parity: anon-owned nests default to public visibility.
+  // Migration 005 parity: anon-owned nests default to public visibility —
+  // never one whose service desk is on or ever took a request: those hold
+  // customers' email and stay private (src/email-nest/service-desk.ts).
   await db.run(
-    "UPDATE nests SET visibility = 'public' WHERE user_id = ? AND visibility = 'private'",
+    `UPDATE nests SET visibility = 'public' WHERE user_id = ? AND visibility = 'private'
+       AND id NOT IN (SELECT nest_id FROM service_desks WHERE enabled = 1)
+       AND id NOT IN (SELECT nest_id FROM service_requests)`,
     [ANON_USER_ID],
   );
 

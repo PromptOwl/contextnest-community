@@ -135,6 +135,15 @@ assetRoutes.get("/:file", async (c) => {
   if (!SAFE_NAME.test(name)) {
     throw new ValidationError("invalid asset name");
   }
+  // An image kept from a service request's email: only people added to the
+  // nest, even when the nest is public (src/email-nest/service-desk.ts).
+  {
+    const desk = await import("../email-nest/service-desk.js");
+    const { isNestMember } = await import("../governance/access-guard.js");
+    if ((await desk.isRequestAsset(nestId, name)) && !(await isNestMember(nestId, c.get("userId")))) {
+      throw new NotFoundError("Asset not found");
+    }
+  }
   const file = join(resolveNestPath(nestId), "assets", name);
   let size: number;
   try {

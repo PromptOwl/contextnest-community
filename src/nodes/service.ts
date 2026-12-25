@@ -4081,6 +4081,8 @@ async function purgeNodeKeyedRows(
   );
   // A service request's thread (customer email, replies, notes) is keyed by
   // its number, so it is found through the request before that row goes below.
+  // (service_request_assets stays: the image file outlives the node, and the
+  // row is what keeps it to the nest's members.)
   await tx.run(
     "DELETE FROM service_request_messages WHERE nest_id = ? AND number IN (SELECT number FROM service_requests WHERE nest_id = ? AND node_id = ?)",
     [nestId, nestId, nodeId],

@@ -755,3 +755,61 @@ describe("review R1 low findings", () => {
     expect(att.note).toMatch(/25 MB/);
   });
 });
+
+// ─── Review round 3 (lows) ──────────────────────────────────────────────
+
+const PNG_1PX = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+describe("review R3: lows", () => {
+  it("R3-1 a [[wikilink]] inside fenced code makes no graph link, fences of any length", async () => {
+    const { extractWikiTargets } = await import("../src/nodes/graph-service.js");
+    expect(extractWikiTargets("```text\n[[A]]\n```\n[[B]]")).toEqual(["B"]);
+    expect(extractWikiTargets("````text\n```\n[[C]]\n```\n[[D]]\n````\nafter [[E]]")).toEqual(["E"]);
+    expect(extractWikiTargets("~~~\n[[F]]\n~~~\n[[G]]")).toEqual(["G"]);
+    expect(extractWikiTargets("```\n[[H]] never closed")).toEqual([]);
+  });
+
+  it("R3-1 a request's customer [[wikilink]] is not an edge in the nest graph", async () => {
+    const { nestId, address } = await deskNest();
+    await jsonRequest(app, "POST", `/nests/${nestId}/nodes`, { title: "Secret Doc", content: "secret" }, owner.apiKey);
+    await email(address, { text: "see [[Secret Doc]]" });
+    const g = await jsonRequest(app, "GET", `/nests/${nestId}/graph`, undefined, owner.apiKey);
+    expect(g.status, JSON.stringify(g.data)).toBe(200);
+    const edges = (g.data.edges ?? g.data.links ?? []) as Array<{ source: string; target: string }>;
+    expect(edges.some((e) => String(e.source).includes("nodes/requests/sr-1") || String(e.target).includes("nodes/requests/sr-1"))).toBe(false);
+  });
+
+  it("R3-2 a request's image is served only to people added to the nest, even after the nest is opened", async () => {
+    const { nestId, address } = await deskNest();
+    await email(address, { text: "Screenshot", attachment: { filename: "shot.png", contentType: "image/png", content: PNG_1PX } });
+    const att = (await get(nestId, "SR-1")).data.thread.find((m: any) => m.kind === "in").meta.attachments[0];
+    expect(att.outcome).toBe("kept");
+    const url = String(att.url);
+    const fetchAsset = async (key: string) => (await app.request(url, { headers: { Authorization: `Bearer ${key}` } })).status;
+    expect(await fetchAsset(reader.apiKey)).toBe(200);
+    await jsonRequest(app, "PATCH", `/nests/${nestId}/service-desk/settings`, { enabled: false }, owner.apiKey);
+    expect((await jsonRequest(app, "PATCH", `/nests/${nestId}/visibility`, { visibility: "public", acknowledge_public: true }, owner.apiKey)).status).toBe(200);
+    const outsider = (await registerUser(app, `out-${tag()}@else.example`, "Out Sider")) as any;
+    expect([403, 404]).toContain(await fetchAsset(outsider.apiKey));
+    expect(await fetchAsset(reader.apiKey)).toBe(200);
+  });
+
+  it("R3-4 set goes through the node's own checks: an unknown priority or an assignee off the roster is refused and nothing changes", async () => {
+    const { nestId, address } = await deskNest();
+    await email(address, { text: "x" });
+    const before = (await get(nestId, "SR-1")).data;
+    const p = await callTool(app, `/nests/${nestId}/mcp`, "context_service_desk_set", { request: "SR-1", priority: "bogus" }, agent.apiKey);
+    expect(p.isError).toBe(true);
+    const a = await callTool(app, `/nests/${nestId}/mcp`, "context_service_desk_set", { request: "SR-1", assignee: "nobody@else.com" }, agent.apiKey);
+    expect(a.isError).toBe(true);
+    const after = (await get(nestId, "SR-1")).data;
+    expect(after.priority ?? null).toBe(before.priority ?? null);
+    expect(after.assignee ?? null).toBe(before.assignee ?? null);
+    expect(after.thread.filter((m: any) => m.kind === "event").length).toBe(before.thread.filter((m: any) => m.kind === "event").length);
+    // A real level and a member are taken.
+    expect((await jsonRequest(app, "PATCH", `/nests/${nestId}/service-desk/requests/SR-1`, { priority: "high", assignee: reader.email }, agent.apiKey)).status).toBe(200);
+  });
+});

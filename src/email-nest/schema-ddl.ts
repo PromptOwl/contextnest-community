@@ -184,7 +184,7 @@ export function emailNestR2Data(nowIso: string): Array<{ sql: string; params: un
 }
 
 /** The service desk's tables (migration 131): purged with their nest. */
-export const SERVICE_DESK_TABLES = ["service_request_messages", "service_requests", "service_desk_held", "service_desks"];
+export const SERVICE_DESK_TABLES = ["service_request_assets", "service_request_messages", "service_requests", "service_desk_held", "service_desks"];
 
 /**
  * The email rows that go with a deleted nest or person (SF-4): inbound
@@ -287,6 +287,13 @@ export function serviceDeskDdl(): string {
       received_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_service_desk_held_nest ON service_desk_held(nest_id, status, received_at);
+    -- Images kept from a request's email: served only to people added to the nest.
+    CREATE TABLE IF NOT EXISTS service_request_assets (
+      nest_id TEXT NOT NULL REFERENCES nests(id) ON DELETE CASCADE,
+      asset_name TEXT NOT NULL,
+      number INTEGER NOT NULL,
+      PRIMARY KEY (nest_id, asset_name)
+    );
     -- One held row per message: a redelivered mail is not held twice.
     CREATE UNIQUE INDEX IF NOT EXISTS idx_service_desk_held_mid ON service_desk_held(nest_id, message_id);
     CREATE INDEX IF NOT EXISTS idx_service_desk_held_sender ON service_desk_held(nest_id, from_email, received_at);
