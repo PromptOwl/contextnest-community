@@ -31,9 +31,13 @@ export interface AnnotationAnchor {
   after: string;
 }
 
+export type CommentModerationStatus = "approved" | "pending" | "rejected";
+export type CommentOrigin = "member" | "public_reader";
+export type PublicCommentsMode = "off" | "moderated";
+
 export interface AnnotationComment {
   id: string;
-  author: string; // email
+  author: string; // email (masked for public readers when returned from routes)
   body: string;
   createdAt: string;
   /** Only `via_view`, and only for nest members: the live view whose app
@@ -45,6 +49,9 @@ export interface AnnotationComment {
   editedAt?: string;
   /** A channel message that was deleted (migration 097): the body is "". */
   deleted?: true;
+  /** Moderation state for public-reader comments (migration 130). */
+  moderationStatus?: CommentModerationStatus;
+  origin?: CommentOrigin;
 }
 
 export type ThreadStatus = "open" | "resolved";
@@ -60,6 +67,8 @@ export interface AnnotationThread {
   createdAt: string;
   resolvedBy: string | null;
   resolvedAt: string | null;
+  moderationStatus?: CommentModerationStatus;
+  origin?: CommentOrigin;
   comments: AnnotationComment[];
 }
 

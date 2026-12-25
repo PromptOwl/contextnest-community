@@ -14,6 +14,7 @@ import { Hono } from "hono";
 import { recordNodeAccess } from "./access-log.js";
 import type { AuthEnv } from "../auth/middleware.js";
 import { isPublicReader, resolveNestAccess } from "../shared/access.js";
+import { isCommentGuest } from "../annotations/public-comments.js";
 import { config } from "../config.js";
 import { ANON_USER_ID } from "../shared/constants.js";
 import {
@@ -1107,6 +1108,10 @@ governanceNodeRoutes.post("/:nodeId{.+}/comments", async (c) => {
   if (!(await canReadNode(nestId, nodeId, userId, await resolveCallerEmail(userId)))) {
     return c.json({ error: "Not found" }, 404);
   }
+  // Reader comments go through the moderated annotation threads instead.
+  if (await isCommentGuest(nestId, nodeId, userId)) {
+    return c.json({ error: "Reader comments must use the discussion thread endpoint." }, 403);
+  }
   try {
     comment = await comments.createComment({
       nestId,
@@ -1146,9 +1151,13 @@ governanceNodeRoutes.post(
     const nestId = c.req.param("nestId")!;
     const nodeId = c.req.param("nodeId")!;
     const commentId = c.req.param("commentId")!;
-    // A node the caller can't read answers like a comment that isn't there.
+    // A node the caller can't read answers like a comment that isn't there, and
+    // so does every node for a public reader, who resolves nothing here.
     const userId = c.get("userId");
-    if (!(await canReadNode(nestId, nodeId, userId, await resolveCallerEmail(userId)))) {
+    if (
+      !(await canReadNode(nestId, nodeId, userId, await resolveCallerEmail(userId))) ||
+      (await isCommentGuest(nestId, nodeId, userId))
+    ) {
       return c.json({ error: "Comment not found" }, 404);
     }
     const resolvedBy = await getUserEmail(c);

@@ -18,7 +18,8 @@ import { wakeMentionedAgents } from "../stream/agent-wake.js";
 import { serializeClient } from "../shared/client-metadata.js";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
 import { newMentions } from "../shared/mentions.js";
-import { syncAnnotationsNode } from "./service.js";
+import { isOpeningComment, syncAnnotationsNode } from "./service.js";
+import { isCommentGuest } from "./public-comments.js";
 
 export interface CommentAddress {
   nodeId: string;
@@ -56,18 +57,38 @@ export async function editComment(
   const { nestId, userEmail } = caller;
   const { nodeId, threadId, commentId } = at;
   const db = getDb();
+  // What a steward approved is the old text: a reader's edit waits for review
+  // again, and like their new comments it mentions and wakes nobody.
+  const { origin } = (await db.get("SELECT origin FROM annotation_comments WHERE id = ?", [commentId])) as { origin: string };
+  const reader = origin === "public_reader";
+  if (!reader && (await isCommentGuest(nestId, nodeId, caller.userId))) {
+    throw new ForbiddenError("You are no longer a member of this nest, so you can't edit this comment.");
+  }
+  const holdThread = reader && (await isOpeningComment(threadId, commentId));
   await db.transaction(async (tx) => {
     const updated = await tx.run(
       `UPDATE annotation_comments SET body = ?, edited_at = ${nowMsExpr(db)} WHERE id = ? AND deleted_at IS NULL`,
       [body, commentId],
     );
     if (updated.changes === 0) throw new ConflictError("This comment was deleted.");
+    if (reader) {
+      await tx.run(
+        "UPDATE annotation_comments SET moderation_status = 'pending', moderated_by = NULL, moderated_at = NULL WHERE id = ?",
+        [commentId],
+      );
+      if (holdThread) await tx.run("UPDATE annotation_threads SET moderation_status = 'pending' WHERE id = ?", [threadId]);
+    }
     await tx.run(
       `INSERT INTO message_edits (id, nest_id, comment_id, body, edited_by, client_json, replaced_at)
        VALUES (?, ?, ?, ?, ?, ?, ${nowMsExpr(db)})`,
       [uuid(), nestId, commentId, row.body, userEmail, serializeClient(caller.client)],
     );
   });
+
+  if (reader) {
+    await syncAnnotationsNode(nestId, nodeId, userEmail);
+    return;
+  }
 
   // As for a message: a name the edit added is open from now, a name it kept
   // stays as it was, and only the added ones are notified.

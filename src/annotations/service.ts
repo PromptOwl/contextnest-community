@@ -13,7 +13,7 @@ import * as versions from "../governance/version-service.js";
 import { isChannelNode } from "../channels/channel-node.js";
 import { engineCache } from "../nodes/engine.js";
 import { createNode, updateNode, bodyOnly } from "../nodes/service.js";
-import { NotFoundError } from "../shared/errors.js";
+import { ConflictError, NotFoundError } from "../shared/errors.js";
 import { deserializeClient, serializeClient, type ClientMetadata } from "../shared/client-metadata.js";
 import { clampAnchor, projectThreadsToMarkdown } from "./projection.js";
 import { unwrapHtmlFence } from "../nodes/html-artifact.js";
@@ -23,6 +23,8 @@ import type {
   AnnotationAnchor,
   AnnotationComment,
   AnnotationThread,
+  CommentModerationStatus,
+  CommentOrigin,
   CreateThreadInput,
   ThreadStatus,
 } from "./types.js";
@@ -38,6 +40,8 @@ interface ThreadRow {
   created_at: string;
   resolved_by: string | null;
   resolved_at: string | null;
+  moderation_status?: CommentModerationStatus;
+  origin?: CommentOrigin;
 }
 
 interface CommentRow {
@@ -50,6 +54,8 @@ interface CommentRow {
   edited_at?: string | null;
   deleted_at?: string | null;
   client_json?: string | null;
+  moderation_status?: CommentModerationStatus;
+  origin?: CommentOrigin;
 }
 
 /** What a comment's stored `client` shows a nest member (`listThreads` with
@@ -64,7 +70,7 @@ async function loadComments(threadId: string, viaView = false): Promise<Annotati
   const db = getDb();
   const rows = await db
     .all(
-      "SELECT id, author, body, created_at, run_id, edited_at, deleted_at, client_json FROM annotation_comments WHERE thread_id = ? ORDER BY created_at ASC, id ASC",
+      "SELECT id, author, body, created_at, run_id, edited_at, deleted_at, client_json, moderation_status, origin FROM annotation_comments WHERE thread_id = ? ORDER BY created_at ASC, id ASC",
       [threadId],
     ) as Array<Omit<CommentRow, "thread_id">>;
   return rows.map((r) => {
@@ -78,6 +84,8 @@ async function loadComments(threadId: string, viaView = false): Promise<Annotati
       ...(r.run_id ? { runId: r.run_id } : {}),
       ...(r.edited_at ? { editedAt: r.edited_at } : {}),
       ...(r.deleted_at ? { deleted: true as const } : {}),
+      moderationStatus: (r.moderation_status ?? "approved") as CommentModerationStatus,
+      origin: (r.origin ?? "member") as CommentOrigin,
     };
   });
 }
@@ -102,6 +110,8 @@ async function rowToThread(row: ThreadRow, viaView = false): Promise<AnnotationT
     createdAt: row.created_at,
     resolvedBy: row.resolved_by,
     resolvedAt: row.resolved_at,
+    moderationStatus: (row.moderation_status ?? "approved") as CommentModerationStatus,
+    origin: (row.origin ?? "member") as CommentOrigin,
     comments: await loadComments(row.id, viaView),
   };
 }
@@ -140,7 +150,7 @@ export async function countThreadsByNode(
               MAX(t.created_at) AS last_at
          FROM annotation_threads t
          JOIN annotation_comments c ON c.thread_id = t.id AND c.deleted_at IS NULL
-        WHERE t.nest_id = ?
+        WHERE t.nest_id = ? AND c.moderation_status = 'approved' AND t.moderation_status = 'approved'
         GROUP BY t.node_id`,
     [nestId],
   )) as Array<{ node_id: string; count: number; open_count: number; comments: number; last_at: string | null }>;
@@ -170,6 +180,10 @@ export async function listThreads(
     .filter((t) => t.comments.length > 0);
 }
 
+/** A public reader's comment waits for a steward; a member's does not. */
+const initialStatus = (origin: CommentOrigin): CommentModerationStatus =>
+  origin === "public_reader" ? "pending" : "approved";
+
 export async function createThread(
   nestId: string,
   nodeId: string,
@@ -178,6 +192,7 @@ export async function createThread(
   /** Caller attribution for the opening message (§9.4) — the agent label a
    *  channel timeline shows. A label, never an identity. */
   client?: ClientMetadata,
+  origin: CommentOrigin = "member",
 ): Promise<AnnotationThread> {
   const body = (input.body ?? "").trim();
   if (!body) {
@@ -188,6 +203,7 @@ export async function createThread(
   const anchor = clampAnchor(input.anchor);
   const snapshot =
     input.snapshotVersion ?? (await versions.getApprovedVersion(nestId, nodeId)) ?? null;
+  const moderationStatus = initialStatus(origin);
 
   await db.transaction(async (tx) => {
     // created_at written explicitly, to the millisecond, rather than left to
@@ -195,8 +211,8 @@ export async function createThread(
     // their comments are both ordered by it.
     await tx.run(
       `INSERT INTO annotation_threads
-         (id, nest_id, node_id, snapshot_version, anchor_json, status, created_by, created_at)
-       VALUES (?, ?, ?, ?, ?, 'open', ?, ${nowMsExpr(db)})`,
+         (id, nest_id, node_id, snapshot_version, anchor_json, status, created_by, created_at, origin, moderation_status)
+       VALUES (?, ?, ?, ?, ?, 'open', ?, ${nowMsExpr(db)}, ?, ?)`,
       [
         id,
         nestId,
@@ -204,12 +220,14 @@ export async function createThread(
         snapshot,
         anchor ? JSON.stringify(anchor) : null,
         authorEmail,
+        origin,
+        moderationStatus,
       ],
     );
     await tx.run(
-      `INSERT INTO annotation_comments (id, thread_id, author, body, created_at, client_json)
-       VALUES (?, ?, ?, ?, ${nowMsExpr(db)}, ?)`,
-      [uuid(), id, authorEmail, body, serializeClient(client)],
+      `INSERT INTO annotation_comments (id, thread_id, author, body, created_at, client_json, origin, moderation_status)
+       VALUES (?, ?, ?, ?, ${nowMsExpr(db)}, ?, ?, ?)`,
+      [uuid(), id, authorEmail, body, serializeClient(client), origin, moderationStatus],
     );
   });
 
@@ -243,6 +261,7 @@ export async function addComment(
   body: string,
   /** See createThread. */
   client?: ClientMetadata,
+  origin: CommentOrigin = "member",
 ): Promise<AnnotationThread> {
   const trimmed = (body ?? "").trim();
   if (!trimmed) {
@@ -250,24 +269,123 @@ export async function addComment(
   }
   await getScopedThreadRow(threadId, nestId, nodeId);
 
+  const moderationStatus = initialStatus(origin);
   const db = getDb();
   await db.transaction(async (tx) => {
     await tx.run(
-      `INSERT INTO annotation_comments (id, thread_id, author, body, created_at, client_json)
-       VALUES (?, ?, ?, ?, ${nowMsExpr(db)}, ?)`,
-      [uuid(), threadId, authorEmail, trimmed, serializeClient(client)],
+      `INSERT INTO annotation_comments (id, thread_id, author, body, created_at, client_json, origin, moderation_status)
+       VALUES (?, ?, ?, ?, ${nowMsExpr(db)}, ?, ?, ?)`,
+      [uuid(), threadId, authorEmail, trimmed, serializeClient(client), origin, moderationStatus],
     );
-    // A reply on a resolved thread reopens it (the Google Docs / GitHub rule):
-    // someone still has something to say, so it belongs back in the open list
-    // and the rail, not folded under "Resolved". Done here rather than in a
-    // route so the REST reply and the MCP context_comment reply agree.
-    await tx.run(
-      "UPDATE annotation_threads SET status = 'open', resolved_by = NULL, resolved_at = NULL WHERE id = ? AND status = 'resolved'",
-      [threadId],
-    );
+    // Only an approved reply reopens a resolved thread — a pending public
+    // comment waiting for moderation must not alter thread state yet.
+    if (moderationStatus === "approved") {
+      await tx.run(
+        "UPDATE annotation_threads SET status = 'open', resolved_by = NULL, resolved_at = NULL WHERE id = ? AND status = 'resolved'",
+        [threadId],
+      );
+    }
   });
 
   return rowToThread((await getThreadRow(threadId))!);
+}
+
+/** Is this the comment that opened its thread? */
+export async function isOpeningComment(threadId: string, commentId: string): Promise<boolean> {
+  const first = (await getDb().get(
+    "SELECT id FROM annotation_comments WHERE thread_id = ? ORDER BY created_at ASC, id ASC LIMIT 1",
+    [threadId],
+  )) as { id: string } | undefined;
+  return first?.id === commentId;
+}
+
+/**
+ * Approve or reject a public reader's comment. A thread takes the status of
+ * the comment that opened it. Members' comments are not moderated.
+ */
+export async function moderateComment(params: {
+  nestId: string;
+  nodeId: string;
+  threadId: string;
+  commentId: string;
+  decision: "approved" | "rejected";
+  /** The text the moderator read; a different one now refuses the approval. */
+  seenBody?: string;
+  moderatedBy: string;
+}): Promise<AnnotationThread> {
+  await getScopedThreadRow(params.threadId, params.nestId, params.nodeId);
+  const db = getDb();
+  const row = (await db.get(
+    "SELECT body, origin FROM annotation_comments WHERE id = ? AND thread_id = ? AND deleted_at IS NULL",
+    [params.commentId, params.threadId],
+  )) as { body: string; origin: CommentOrigin } | undefined;
+  if (!row) throw new NotFoundError(`Comment not found: ${params.commentId}`);
+  if (row.origin !== "public_reader") {
+    throw new ConflictError("Only a public reader's comment can be approved or rejected.");
+  }
+  const isOpening = await isOpeningComment(params.threadId, params.commentId);
+
+  await db.transaction(async (tx) => {
+    const updated = await tx.run(
+      `UPDATE annotation_comments
+          SET moderation_status = ?, moderated_by = ?, moderated_at = ${nowExpr(db)}
+        WHERE id = ? AND body = ? AND deleted_at IS NULL`,
+      [params.decision, params.moderatedBy, params.commentId, params.seenBody ?? row.body],
+    );
+    if (updated.changes === 0) {
+      throw new ConflictError("This comment changed since you read it. Reload and decide again.");
+    }
+    if (isOpening) {
+      await tx.run(
+        "UPDATE annotation_threads SET moderation_status = ? WHERE id = ?",
+        [params.decision, params.threadId],
+      );
+    } else if (params.decision === "approved") {
+      await tx.run(
+        "UPDATE annotation_threads SET status = 'open', resolved_by = NULL, resolved_at = NULL WHERE id = ? AND status = 'resolved'",
+        [params.threadId],
+      );
+    }
+  });
+
+  return rowToThread((await getThreadRow(params.threadId))!);
+}
+
+export interface PendingPublicComment {
+  id: string;
+  threadId: string;
+  nestId: string;
+  nestName: string;
+  nodeId: string;
+  title: string;
+  author: string;
+  body: string;
+  createdAt: string;
+}
+
+/** Pending public-reader comments, oldest first (callers scope them to what
+ *  the person may decide: public-comments.ts pendingCommentsFor). */
+export async function listPendingPublicComments(): Promise<PendingPublicComment[]> {
+  const rows = (await getDb().all(
+    `SELECT c.id, c.thread_id, t.nest_id, n.name AS nest_name, t.node_id, i.title, c.author, c.body, c.created_at
+       FROM annotation_comments c
+       JOIN annotation_threads t ON t.id = c.thread_id
+       JOIN nests n ON n.id = t.nest_id
+       LEFT JOIN node_index i ON i.nest_id = t.nest_id AND i.node_id = t.node_id
+      WHERE c.moderation_status = 'pending' AND c.deleted_at IS NULL
+      ORDER BY c.created_at ASC, c.id ASC`,
+  )) as Array<Record<"id" | "thread_id" | "nest_id" | "nest_name" | "node_id" | "author" | "body" | "created_at", string> & { title: string | null }>;
+  return rows.map((r) => ({
+    id: r.id,
+    threadId: r.thread_id,
+    nestId: r.nest_id,
+    nestName: r.nest_name,
+    nodeId: r.node_id,
+    title: r.title || r.node_id,
+    author: r.author,
+    body: r.body,
+    createdAt: r.created_at,
+  }));
 }
 
 export async function setThreadStatus(

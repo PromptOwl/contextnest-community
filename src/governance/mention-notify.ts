@@ -490,7 +490,8 @@ export async function notifyComment(params: {
   return { mentioned: mentioned.length, participants: participants.length, followers };
 }
 
-async function notifyCommentFollowers(params: {
+/** The followers' half of notifyComment: watchers and reviewer stewards. */
+export async function notifyCommentFollowers(params: {
   nestId: string;
   nodeId: string;
   body: string;

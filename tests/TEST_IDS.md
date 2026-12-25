@@ -59,6 +59,10 @@ Add a row here whenever you add a `data-testid` to the UI.
 | `reason-dialog-prior-decline` | ReasonDialog: the earlier "no" (who, when, note) above the input |
 | `my-work-access-approve` | Access-request row: Give access (grants the access) |
 | `my-work-access-deny` | Access-request row: Decline (opens the note dialog) |
+| `my-work-reader-comments` | Reader comments tab: public readers' comments waiting for a decision |
+| `my-work-reader-comment` | One waiting reader comment |
+| `my-work-reader-comment-approve` | Reader comment: Approve (publishes it) |
+| `my-work-reader-comment-reject` | Reader comment: Reject |
 
 ## Server settings: Slack links (`ui/src/pages/app/settings/SlackLinksPanel.tsx`)
 

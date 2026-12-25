@@ -3289,6 +3289,26 @@ export function runMigrations(db: Database.Database): void {
     db.exec("CREATE INDEX IF NOT EXISTS idx_node_index_assignee ON node_index(assignee, nest_id)");
     recordMigration("129_node_index_assignee");
   }
+
+  // 130: Public reader comment model (CU-wdqcq01xc2). Adds per-nest
+  //   public_comments posture ('off' | 'moderated', default 'off')
+  //   and moderation/origin columns on annotation_threads & annotation_comments.
+  if (!hasMigration("130_public_reader_comments")) {
+    addColumnsIfMissing(db, [
+      ["nests", "public_comments", "TEXT NOT NULL DEFAULT 'off'"],
+      ["annotation_threads", "moderation_status", "TEXT NOT NULL DEFAULT 'approved'"],
+      ["annotation_threads", "origin", "TEXT NOT NULL DEFAULT 'member'"],
+      ["annotation_comments", "moderation_status", "TEXT NOT NULL DEFAULT 'approved'"],
+      ["annotation_comments", "moderated_by", "TEXT"],
+      ["annotation_comments", "moderated_at", "TEXT"],
+      ["annotation_comments", "origin", "TEXT NOT NULL DEFAULT 'member'"],
+    ]);
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_annot_comments_moderation
+        ON annotation_comments(moderation_status);
+    `);
+    recordMigration("130_public_reader_comments");
+  }
 }
 
 /**

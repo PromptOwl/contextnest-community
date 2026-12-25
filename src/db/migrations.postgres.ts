@@ -1898,6 +1898,18 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
   // Migration 126 parity: the first run's recipe pick (PO-1977).
   await db.exec("ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS recipe_pick TEXT");
 
+  // Migration 130 parity: public reader comment model (CU-wdqcq01xc2).
+  await db.exec(`
+    ALTER TABLE nests ADD COLUMN IF NOT EXISTS public_comments TEXT NOT NULL DEFAULT 'off';
+    ALTER TABLE annotation_threads ADD COLUMN IF NOT EXISTS moderation_status TEXT NOT NULL DEFAULT 'approved';
+    ALTER TABLE annotation_threads ADD COLUMN IF NOT EXISTS origin TEXT NOT NULL DEFAULT 'member';
+    ALTER TABLE annotation_comments ADD COLUMN IF NOT EXISTS moderation_status TEXT NOT NULL DEFAULT 'approved';
+    ALTER TABLE annotation_comments ADD COLUMN IF NOT EXISTS moderated_by TEXT;
+    ALTER TABLE annotation_comments ADD COLUMN IF NOT EXISTS moderated_at TEXT;
+    ALTER TABLE annotation_comments ADD COLUMN IF NOT EXISTS origin TEXT NOT NULL DEFAULT 'member';
+    CREATE INDEX IF NOT EXISTS idx_annot_comments_moderation ON annotation_comments(moderation_status);
+  `);
+
   // Migration 123 parity: Approvals in Slack (PO-1762). The DM rows and the
   // admin switch "Send approvals to people in Slack". Idempotent.
   await db.exec(approvalDmsPostgres(NOW));

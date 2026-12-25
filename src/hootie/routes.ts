@@ -36,6 +36,7 @@ import { Hono, type Context } from "hono";
 import { streamSSE } from "hono/streaming";
 import type { AuthEnv } from "../auth/middleware.js";
 import { isChannelNode } from "../channels/channel-service.js";
+import { isCommentGuest } from "../annotations/public-comments.js";
 import { config } from "../config.js";
 import type { ModelRouteTrace } from "../shared/model-route.js";
 import { citedNodes } from "./citations.js";
@@ -462,6 +463,9 @@ registerExecutor("mention", async (args, at) => {
   // waited while a share was taken away or the page became a channel.
   if (!(await canOpenNode(nestId, nodeId, at.who.userId, at.who.email).catch(() => false)) || (await isChannelNode(nestId, nodeId))) {
     return { text: NODE_GONE, isError: true };
+  }
+  if (await isCommentGuest(nestId, nodeId, at.who.userId)) {
+    return { text: "Not done: you read this nest as a public reader, so I can't comment for you.", isError: true };
   }
   await createThread(nestId, nodeId, { body, anchor: null, snapshotVersion: null }, at.who.email);
   // The words are the model's: logged as a persona message.

@@ -896,7 +896,8 @@ Configure **Public Docs Reader Mode** — a clean, read-only public docs view of
 ```
 - `enabled` (optional boolean) — toggle reader mode. When on, read-only callers (public/anonymous readers) get a stripped three-pane docs reader instead of the tabbed authoring UI; owners/editors/reviewers/admins keep the full UI.
 - `home_node` (optional string | null) — the designated landing/hub node id. `null` (or a blank string) clears it, so the landing node resolves by convention (first node whose id/title is `welcome | index | readme | home | overview`, case-insensitive; else the synthesized Contents table). A non-string, non-null value is rejected `400`.
-- At least one of `enabled` / `home_node` must be present (`400` otherwise).
+- `public_comments` (optional, `"off"` | `"moderated"`, default `"off"`) — whether signed-in people who reach the nest only through its visibility may comment. See **Public reader comments** below.
+- At least one of `enabled` / `home_node` / `public_comments` must be present (`400` otherwise).
 - **`home_node` is a soft pointer, not validated at write time.** An id matching no node in the nest is stored as sent, and the reader falls back to the convention as if it were unset — so an API caller gets no signal that the designation missed. The reader and the public docs site (`/d/:key/`) match it the same way: on the full node id (`nodes/welcome`) or its bare slug — the last id segment, so `welcome` also finds `nodes/docs/welcome` — case-insensitively. A full-id match wins; a full id that matches no node (say the page was deleted) still falls back to any node with the same last segment; when several nodes share the slug, the lowest node id wins; the UI picks the id from the nest's document list rather than accepting typed input, so it never sends one that resolves to nothing.
 
 Rejections are the standard error shape:
@@ -908,9 +909,19 @@ Rejections are the standard error shape:
 
 Response (200) echoes the persisted row:
 ```json
-{ "reader_mode": 1, "reader_home_node": "welcome" }
+{ "reader_mode": 1, "reader_home_node": "welcome", "public_comments": "off" }
 ```
 The two additive columns (`nests.reader_mode`, `nests.reader_home_node`) also surface on `GET /nests/:nestId` via the `SELECT *` nest payload.
+
+### Public reader comments
+A **public reader** here is someone whose only access is the nest's visibility (`public` or `org`). A member, a steward or a person the document is shared with is not one, and comments as before.
+
+- With `public_comments: "off"` a public reader's comment is `403`. With `"moderated"` it is stored as `moderationStatus: "pending"`, `origin: "public_reader"`: only its author and the people who may decide it see it. It mentions nobody and wakes no agent.
+- It takes a browser session: API keys, OAuth apps and MCP `context_comment` / `context_resolve_comment` are refused. Limits: 4,000 characters, 10 pending and 20 posts or edits a day per nest (`429`).
+- Editing a reader comment sends it back to `pending`. A public reader cannot resolve or reopen a thread (`403`).
+- `GET …/annotations` and MCP `context_comments` give a public reader only the approved threads that readers opened, with their replies, plus their own. Names are display names or `Reader`, never an email. The REST list also returns `public_comments`.
+- `GET /me/reader-comments` → `{ comments: [{ id, threadId, nestId, nestName, nodeId, title, author, body, createdAt }] }`: the pending comments the caller may decide, across nests.
+- `POST /nests/:nestId/nodes/:nodeId/annotations/:threadId/comments/:commentId/moderate` `{ "decision": "approved" | "rejected", "body" }` → `{ thread }`. For the nest's owner, an admin, or a steward who can approve the document. Approving needs `body`, the text that was read; when the comment has changed since, or is a member's, the answer is `409`.
 
 ### Public docs site — `GET /d/:key/*` (no auth)
 A nest that is **public with Reader Mode on** is also served as a static, crawlable docs site: every **approved** document pre-rendered to complete HTML (no JavaScript needed to read it), at a clean path URL. Drafts and unapproved edits never render — the same rule as the public reader. HTML artifacts are not docs pages; a [view node](#view-nodes) renders as its intro plus a members-only note, never its blocks or data. Any other nest answers `404` (indistinguishable from "no such site").
