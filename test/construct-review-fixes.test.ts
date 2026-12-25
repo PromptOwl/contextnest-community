@@ -162,6 +162,28 @@ describe("null and re-type edges", () => {
     expect((await read(nest, "nodes/empty")).construct).toBeUndefined();
   });
 
+  it("EX-20: a bad description fails only that document in a push", async () => {
+    const pub = await ok(req("POST", `/nests/${nest}/publish`, {
+      documents: [
+        { title: "Two lines", content: "x", description: "one\ntwo" },
+        { title: "Too long", content: "x", description: "a".repeat(501) },
+        { title: "Good one", content: "x", description: "One line" },
+      ],
+    }));
+    expect(pub.failed.map((f: any) => f.title)).toEqual(["Two lines", "Too long"]);
+    expect((await read(nest, "nodes/good-one")).description).toBe("One line");
+  });
+
+  it("EX-21: a read-only member can't set construct", async () => {
+    await create({ title: "Guarded", type: "agent", construct: A });
+    await ok(req("POST", `/nests/${nest}/collaborators`, { email: "viewer@construct.test", permission: "read" }));
+    const made = await req("POST", `/nests/${nest}/nodes`, { title: "Sneaky", type: "agent", content: "x", construct: B }, viewer.apiKey);
+    expect(made.status).toBe(403);
+    const set = await req("PATCH", `/nests/${nest}/nodes/nodes/guarded`, { construct: B }, viewer.apiKey);
+    expect(set.status).toBe(403);
+    expect((await read(nest, "nodes/guarded")).construct).toEqual(A);
+  });
+
   it("EX-16: context_create stores description", async () => {
     const made = await callTool(nest, "context_create", { title: "Described", content: "x", description: "One line" });
     expect(made.isError, made.text).toBe(false);
