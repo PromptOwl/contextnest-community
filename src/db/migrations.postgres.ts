@@ -7,7 +7,7 @@ import { surfacesS2bDdl, surfacesS2bAlterPostgres } from "../surfaces/schema-ddl
 import { surfacesS3Ddl, surfacesS3AlterPostgres, seedItemKindsPostgres } from "../surfaces/schema-ddl-s3.js";
 import { connectSlackPostgres } from "../surfaces/schema-ddl-connect.js";
 import { approvalDmsPostgres } from "../surfaces/schema-ddl-approvals.js";
-import { emailNestDdl, emailNestR2Ddl, emailNestR2Data, EMAIL_NEST_R2_COLUMNS } from "../email-nest/schema-ddl.js";
+import { emailNestDdl, emailNestR2Ddl, emailNestR2Data, EMAIL_NEST_R2_COLUMNS, serviceDeskDdl } from "../email-nest/schema-ddl.js";
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
 import { DISTILL_JOB_COLUMNS, DISTILL_JOB_SCHEDULE_COLUMNS, DISTILL_JOB_SCHEDULE_INDEX, DISTILL_SCHEDULE_COLUMNS, DISTILL_SCHEDULES_DDL } from "../distill/schema-ddl.js";
 import { CONNECTIONS_DDL } from "../connections/schema-ddl.js";
@@ -167,6 +167,7 @@ export const HISTORICAL_MIGRATIONS = [
   "127_memory_rules",
   "128_node_versions_read_index",
   "129_node_index_assignee",
+  "131_service_desk",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -1923,9 +1924,16 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
     await db.exec(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${name} ${type}`);
   }
 
-  // Migration 005 parity: anon-owned nests default to public visibility.
+  // Migration 131 parity: Service desk (src/email-nest/schema-ddl.ts). Idempotent.
+  await db.exec(serviceDeskDdl());
+
+  // Migration 005 parity: anon-owned nests default to public visibility —
+  // never one whose service desk is on or ever took a request: those hold
+  // customers' email and stay private (src/email-nest/service-desk.ts).
   await db.run(
-    "UPDATE nests SET visibility = 'public' WHERE user_id = ? AND visibility = 'private'",
+    `UPDATE nests SET visibility = 'public' WHERE user_id = ? AND visibility = 'private'
+       AND id NOT IN (SELECT nest_id FROM service_desks WHERE enabled = 1)
+       AND id NOT IN (SELECT nest_id FROM service_requests)`,
     [ANON_USER_ID],
   );
 

@@ -189,6 +189,13 @@ describe("PO-1732: access is decided by the classification table, for every tool
       "context_propose_retire",
       "context_propose_merge",
       "context_propose_new",
+      // Service desk: requests, replies, notes, held mail and settings never change who can read anything.
+      "context_service_desk_set",
+      "context_service_desk_reply",
+      "context_service_desk_note",
+      "context_service_desk_held_accept",
+      "context_service_desk_held_drop",
+      "context_service_desk_settings",
     ]);
     const undecided = Object.entries(TOOL_CLASSIFICATION)
       .filter(([name, c]) => !c.readOnlyHint && c.access === undefined && !NOT_ACCESS.has(name))

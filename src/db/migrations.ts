@@ -6,7 +6,7 @@ import { surfacesS2bDdl, surfacesS2bAlterSqlite } from "../surfaces/schema-ddl-s
 import { surfacesS3Ddl, surfacesS3AlterSqlite, seedItemKindsRebuildSqlite, SEED_ITEM_NEWEST_KIND } from "../surfaces/schema-ddl-s3.js";
 import { identityLinksRebuildSqlite, IDENTITY_LINK_NEWEST_METHOD, CONNECT_SLACK_SQLITE_COLUMNS, ensureActiveLinkPerUserIndexSqlite } from "../surfaces/schema-ddl-connect.js";
 import { approvalDmsDdl, APPROVAL_DM_SETTINGS_COLUMN } from "../surfaces/schema-ddl-approvals.js";
-import { emailNestDdl, emailNestR2Ddl, emailNestR2Data, EMAIL_NEST_R2_COLUMNS } from "../email-nest/schema-ddl.js";
+import { emailNestDdl, emailNestR2Ddl, emailNestR2Data, EMAIL_NEST_R2_COLUMNS, serviceDeskDdl } from "../email-nest/schema-ddl.js";
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
 import { DISTILL_JOB_COLUMNS, DISTILL_JOB_SCHEDULE_COLUMNS, DISTILL_JOB_SCHEDULE_INDEX, DISTILL_SCHEDULE_COLUMNS, DISTILL_SCHEDULES_DDL } from "../distill/schema-ddl.js";
 import { CONNECTIONS_DDL } from "../connections/schema-ddl.js";
@@ -3288,6 +3288,14 @@ export function runMigrations(db: Database.Database): void {
     if (!cols.includes("assignee")) db.exec("ALTER TABLE node_index ADD COLUMN assignee TEXT");
     db.exec("CREATE INDEX IF NOT EXISTS idx_node_index_assignee ON node_index(assignee, nest_id)");
     recordMigration("129_node_index_assignee");
+  }
+
+  // 131: Service desk (email to a nest's help address becomes a request).
+  //   Shared DDL with Postgres (src/email-nest/schema-ddl.ts). 130 is taken
+  //   by the open My Work and public-reader PRs.
+  if (!hasMigration("131_service_desk")) {
+    db.exec(serviceDeskDdl());
+    recordMigration("131_service_desk");
   }
 }
 

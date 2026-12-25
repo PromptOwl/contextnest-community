@@ -16,6 +16,10 @@ type Tool = { name: string; annotations?: Record<string, unknown> };
 
 /** Only reads: nothing in the nest or the server changes. */
 const READ_ONLY = [
+  // Service desk: the request list, one request, the held list.
+  "context_service_desk_list",
+  "context_service_desk_get",
+  "context_service_desk_held_list",
   // PO-1955: the caller's own distill jobs.
   "context_distill_jobs",
   // Agent principal (PO-1425): a hired agent's own handle, nest and owner.
@@ -104,6 +108,10 @@ const READ_ONLY = [
 
 /** Can overwrite or remove something that already exists. */
 const DESTRUCTIVE = [
+  // Service desk: a request's status/assignee/priority, dropping held mail, the settings.
+  "context_service_desk_set",
+  "context_service_desk_held_drop",
+  "context_service_desk_settings",
   // PO-1955: update and delete change a schedule that exists; a run fetches its source.
   "context_distill_schedules",
   "context_appearance_update",
@@ -185,6 +193,9 @@ const DESTRUCTIVE = [
 
 /** Reaches outside the nest: arbitrary URLs and addresses, the public, or a third-party workspace. */
 const OPEN_WORLD = [
+  // Service desk: a reply and an accepted held email send email to the customer.
+  "context_service_desk_reply",
+  "context_service_desk_held_accept",
   // Public links (PO-1365): a page on the open web, and its removal.
   "context_public_link_create",
   "context_public_link_update",
@@ -301,6 +312,7 @@ async function allDefinedNames(): Promise<string[]> {
   const { NEST_STREAM_TOOL_DEFINITIONS } = await import("../src/mcp/nest-stream-tool.js");
   const { NEST_SETUP_TOOL_DEFINITION } = await import("../src/mcp/nest-setup-tool.js");
   const { MEMORY_RULE_TOOL_DEFINITIONS } = await import("../src/mcp/memory-rules-tool.js");
+  const { SERVICE_DESK_TOOL_DEFINITIONS } = await import("../src/mcp/service-desk-tools.js");
   const all = [
     ...NEST_AGENT_TOOL_DEFINITIONS,
     ...CHANNEL_TOOL_DEFINITIONS,
@@ -313,6 +325,7 @@ async function allDefinedNames(): Promise<string[]> {
     ...NEST_STREAM_TOOL_DEFINITIONS,
     NEST_SETUP_TOOL_DEFINITION,
     ...MEMORY_RULE_TOOL_DEFINITIONS,
+    ...SERVICE_DESK_TOOL_DEFINITIONS,
     ...MEMORY_TOOL_DEFINITIONS,
     ...TOOL_DEFINITIONS,
     ...SERVER_TOOL_DEFINITIONS,
@@ -332,6 +345,7 @@ beforeAll(async () => {
   process.env.EXPERIMENTAL_DOC_STREAM = "true";
   // context_ask_nest is offered whenever Hootie is on (Email a nest §5.8).
   process.env.HOOTIE_ENABLED = "true";
+  process.env.SERVICE_DESK_ENABLED = "true";
   env = setupTestEnv();
   app = await createTestApp("key");
   const owner = await registerUser(app, "owner@annotations.test", "Owner");
@@ -362,6 +376,7 @@ afterAll(async () => {
   delete process.env.EXPERIMENTAL_AGENT_STREAM;
   delete process.env.EXPERIMENTAL_DOC_STREAM;
   delete process.env.HOOTIE_ENABLED;
+  delete process.env.SERVICE_DESK_ENABLED;
   await env.cleanup();
 });
 

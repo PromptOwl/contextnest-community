@@ -50,6 +50,7 @@ import {
 import { siteSettingsRoutes } from "./site/settings-routes.js";
 import { nestTeamRoutes } from "./nests/nest-team-routes.js";
 import { emailPublicRoutes, emailMeRoutes, emailAccountRoutes } from "./email-nest/routes.js";
+import { serviceDeskRoutes } from "./email-nest/service-desk-routes.js";
 import { peopleRoutes } from "./nests/people-routes.js";
 import { teamRoutes } from "./governance/team-routes.js";
 import { listVisibleNests } from "./nests/service.js";
@@ -4582,6 +4583,8 @@ export function createApp(): Hono<AuthEnv> {
   nestsApp.route("/:nestId", hootieRoutes);
   nestsApp.route("/:nestId", sharingRoutes);
   nestsApp.route("/:nestId", emailMeRoutes);
+  // Service desk (SERVICE_DESK_ENABLED): requests, replies, notes, held mail, settings.
+  nestsApp.route("/:nestId/service-desk", serviceDeskRoutes);
   nestsApp.route("/:nestId", headlessRoutes);
   nestsApp.route("/:nestId", brandingRoutes);
   nestsApp.route("/:nestId", instructionsRoutes);
