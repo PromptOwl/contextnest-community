@@ -56,9 +56,12 @@ export function parseAppsBar(body: unknown): string[] | null {
   if (raw.length > APPS_BAR_MAX) throw new ValidationError(`A bar holds at most ${APPS_BAR_MAX} apps.`);
   const seen = new Set<string>();
   for (const id of raw) {
-    if (typeof id !== "string" || !AppIdSchema.safeParse(id).success)
+    // Checked before the id is ever turned into text: an object can carry a
+    // toString that throws ({"toString": 1}), which would be a 500.
+    if (typeof id !== "string") throw new ValidationError("Each app id must be a string, e.g. \"tracker\".");
+    if (!AppIdSchema.safeParse(id).success)
       throw new ValidationError(
-        `"${String(id).slice(0, 80)}" is not an app id: use lowercase letters, digits, - and _, at most ${APP_ID_MAX} characters.`,
+        `"${id.slice(0, 80)}" is not an app id: use lowercase letters, digits, - and _, at most ${APP_ID_MAX} characters.`,
       );
     if (seen.has(id)) throw new ValidationError(`"${id}" is in the list twice.`);
     seen.add(id);
@@ -81,13 +84,15 @@ export async function getAppsBar(userId: string): Promise<AppsBar> {
 
 /** Replace the person's bar (null: back to the defaults). Validate with parseAppsBar first. */
 export async function setAppsBar(userId: string, apps: string[] | null): Promise<AppsBar> {
-  const db = getDb();
   const now = new Date().toISOString();
-  // The same insert-if-absent as onboarding and Home: the row may not exist yet.
-  await db.run(
-    "INSERT INTO user_onboarding (user_id, nest_id, dismissed_at, reopened, created_at, updated_at) VALUES (?, NULL, NULL, 0, ?, ?) ON CONFLICT (user_id) DO NOTHING",
-    [userId, now, now],
-  );
-  await db.run("UPDATE user_onboarding SET apps_bar = ? WHERE user_id = ?", [apps === null ? null : JSON.stringify(apps), userId]);
+  // One transaction: the same insert-if-absent as onboarding and Home (the row
+  // may not exist yet), then the bar and the row's updated_at.
+  await getDb().transaction(async (tx) => {
+    await tx.run(
+      "INSERT INTO user_onboarding (user_id, nest_id, dismissed_at, reopened, created_at, updated_at) VALUES (?, NULL, NULL, 0, ?, ?) ON CONFLICT (user_id) DO NOTHING",
+      [userId, now, now],
+    );
+    await tx.run("UPDATE user_onboarding SET apps_bar = ?, updated_at = ? WHERE user_id = ?", [apps === null ? null : JSON.stringify(apps), now, userId]);
+  });
   return { apps };
 }

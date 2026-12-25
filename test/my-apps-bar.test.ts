@@ -159,6 +159,9 @@ describe("GET/PUT /me/apps-bar", () => {
     ["an id with a slash", { apps: ["../admin"] }],
     ["an empty id", { apps: [""] }],
     ["a non-string id", { apps: ["tracker", 7] }],
+    ["an object whose toString isn't a function", { apps: [{ toString: 1 }] }],
+    ["an object id", { apps: [{}] }],
+    ["a null id", { apps: [null] }],
     ["apps that is not a list", { apps: "tracker" }],
     ["no apps field", {}],
   ])("refuses %s with 400 and changes nothing", async (_label, body) => {
@@ -186,6 +189,48 @@ describe("GET/PUT /me/apps-bar", () => {
     expect((await getBar(anaNestKey)).status).toBe(403);
     expect((await putBar(anaNestKey, { apps: ["tracker"] })).status).toBe(403);
     expect((await putBar(anaReadKey, { apps: ["tracker"] })).status).toBe(403);
+  });
+});
+
+describe("the stored bar", () => {
+  it("an onboarding or Home write leaves the bar as it was", async () => {
+    expect((await putBar(ana.apiKey, { apps: ["tracker", "proto"] })).status).toBe(200);
+    const onboarding = await import("../src/onboarding/service.js");
+    const briefing = await import("../src/hootie/briefing.js");
+    await onboarding.dismissOnboarding(ana.userId);
+    await onboarding.reopenOnboarding(ana.userId);
+    await briefing.setProactive(ana.userId, false);
+    await briefing.markVisit(ana.userId);
+    expect((await getBar(ana.apiKey)).data.apps).toEqual(["tracker", "proto"]);
+  });
+
+  it("a corrupt stored value (not JSON, or not a list) reads as never set", async () => {
+    const { getDb } = await import("../src/db/client.js");
+    for (const bad of ["{not json", '{"apps":["tracker"]}', '"tracker"', "42"]) {
+      await getDb().run("UPDATE user_onboarding SET apps_bar = ? WHERE user_id = ?", [bad, ana.userId]);
+      expect((await getBar(ana.apiKey)).data, bad).toEqual({ apps: null });
+    }
+  });
+
+  it("a write moves the row's updated_at", async () => {
+    const { getDb } = await import("../src/db/client.js");
+    await getDb().run("UPDATE user_onboarding SET updated_at = ? WHERE user_id = ?", ["2000-01-01T00:00:00.000Z", ana.userId]);
+    expect((await putBar(ana.apiKey, { apps: ["canvas"] })).status).toBe(200);
+    const row = (await getDb().get("SELECT updated_at FROM user_onboarding WHERE user_id = ?", [ana.userId])) as { updated_at: string };
+    expect(row.updated_at > "2000-01-01T00:00:00.000Z").toBe(true);
+  });
+
+  it("a read-only key that isn't limited to a nest (an older key) reads but can't write", async () => {
+    const { getDb } = await import("../src/db/client.js");
+    const { insertApiKey } = await import("../src/auth/keys.js");
+    const { randomUUID } = await import("node:crypto");
+    const { apiKey } = await insertApiKey(getDb(), { id: randomUUID(), userId: ana.userId, nestId: null, label: "legacy-ro", capability: "read", origin: "manual" });
+    expect((await putBar(ana.apiKey, { apps: ["canvas"] })).status).toBe(200);
+    expect((await getBar(apiKey)).data.apps).toEqual(["canvas"]);
+    const r = await putBar(apiKey, { apps: ["tracker"] });
+    expect(r.status).toBe(403);
+    expect(r.data.error).toMatch(/read-only/);
+    expect((await getBar(ana.apiKey)).data.apps).toEqual(["canvas"]);
   });
 });
 
@@ -253,7 +298,7 @@ describe("MCP: context_my_apps and context_my_apps_set (EX-6)", () => {
 
   it("refuses a bad list as a tool error and changes nothing", async () => {
     expect((await putBar(ana.apiKey, { apps: ["canvas"] })).status).toBe(200);
-    for (const apps of [["a", "a"], ["Bad Id"], Array.from({ length: 51 }, (_, i) => `a${i}`), "tracker"]) {
+    for (const apps of [["a", "a"], ["Bad Id"], [{ toString: 1 }], Array.from({ length: 51 }, (_, i) => `a${i}`), "tracker"]) {
       const r = await call(ana.apiKey, "context_my_apps_set", { apps });
       expect(r.isError).toBe(true);
     }
