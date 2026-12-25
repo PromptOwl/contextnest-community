@@ -102,4 +102,57 @@ describe("resolveEditorAccess", () => {
       }).canEditContent,
     ).toBe(false);
   });
+
+  describe("canComment", () => {
+    it("allows a read collaborator (member) to comment even though they are view-only", () => {
+      const a = access({ permission: "read", isMember: true });
+      expect(a.isViewOnly).toBe(true);
+      expect(a.canComment).toBe(true);
+    });
+
+    it("allows reviewer and viewer stewards to comment at read tier", () => {
+      for (const role of ["reviewer", "viewer"]) {
+        const nodeScoped = access({ permission: "read", nodeRoles: [role], isMember: false });
+        expect(nodeScoped.isViewOnly).toBe(true);
+        expect(nodeScoped.canComment).toBe(true);
+
+        const nestScoped = access({
+          permission: "read",
+          nestStewards: [{ role, scope: "nest" }],
+          isMember: true,
+        });
+        expect(nestScoped.isViewOnly).toBe(true);
+        expect(nestScoped.canComment).toBe(true);
+      }
+    });
+
+    it("allows share grantees (read or write) to comment even without nest membership", () => {
+      expect(access({ permission: "read", isMember: false, grant: "read" }).canComment).toBe(true);
+      expect(access({ permission: "read", isMember: false, grant: "write" }).canComment).toBe(true);
+    });
+
+    it("allows owners, admins (including override-only), and writers to comment", () => {
+      expect(access({ isOwner: true, permission: "owner", isMember: true }).canComment).toBe(true);
+      expect(access({ isAdmin: true, permission: "admin", isMember: false }).canComment).toBe(true);
+      expect(access({ permission: "admin", isMember: false }).canComment).toBe(true);
+      expect(access({ permission: "write", isMember: true }).canComment).toBe(true);
+    });
+
+    it("blocks visibility-only readers on public or org nests from commenting", () => {
+      const a = access({ permission: "read", isMember: false });
+      expect(a.isViewOnly).toBe(true);
+      expect(a.canComment).toBe(false);
+    });
+
+    it("stays closed until permission/membership loads and for no access", () => {
+      expect(access({ permission: null }).canComment).toBe(false);
+      expect(access({ permission: "none", isMember: false }).canComment).toBe(false);
+    });
+
+    it("blocks commenting on an archived nest regardless of role", () => {
+      expect(access({ isOwner: true, permission: "owner", isMember: true, isArchived: true }).canComment).toBe(false);
+      expect(access({ permission: "read", isMember: true, isArchived: true }).canComment).toBe(false);
+      expect(access({ permission: "read", grant: "read", isArchived: true }).canComment).toBe(false);
+    });
+  });
 });
