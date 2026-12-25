@@ -32,7 +32,8 @@ import { NoModelKeyError } from "../hootie/runner.js";
 import { AppError } from "../shared/errors.js";
 import { isOptedOut } from "../notify/email-prefs.js";
 import { parseReplyToken, verifyReplyMac, unsubscribeToken } from "./address.js";
-import { REPLY_ADDRESS_TTL_MS, nestTakesEmail } from "./replies.js";
+import { REPLY_ADDRESS_TTL_MS, REPLY_SECRET_MIN_BYTES, nestTakesEmail } from "./replies.js";
+import { cleanSubject, deskForRecipients, deskText, displayName, intakeDeskMail, isDeskDomain } from "./service-desk.js";
 import { extractQuestion, htmlToText, renderAnswer, renderRefusal, type RefusalKind } from "./answer.js";
 
 /** The largest request body the inbound route reads. */
@@ -177,10 +178,38 @@ async function decide(ses: SesReceipt, log: InboundLog): Promise<void> {
     !returnPath ||
     returnPath.startsWith("mailer-daemon") ||
     (!!ours && from === ours) ||
-    (!!replyDomain && from.endsWith(`@${replyDomain}`))
+    (!!replyDomain && from.endsWith(`@${replyDomain}`)) ||
+    isDeskDomain(from)
   ) {
     return log.finish("loop");
   }
+
+  // Service desk: mail to a nest's help address becomes a request (or is held).
+  const desk = await deskForRecipients(receipt.recipients ?? []);
+  if (desk) {
+    await log.set({ nest_id: desk.nestId });
+    const inboundId = mail.messageId ? (mail.messageId.startsWith("<") ? mail.messageId : `<${mail.messageId}>`) : `<${randomUUID()}@inbound>`;
+    const { text, cut } = deskText(mail.text, mail.html);
+    const r = await intakeDeskMail(
+      desk.nestId,
+      desk.address,
+      {
+        from,
+        fromName: displayName(mail.from),
+        subject: cleanSubject(mail.subject),
+        text,
+        cut,
+        messageId: inboundId,
+        refs: [...messageIds(mail.references), ...messageIds(mail.inReplyTo)],
+        attachments: mail.attachments.map((a) => ({ filename: a.filename ?? "", mimeType: a.mimeType, content: a.content })),
+      },
+      authentic(ses, mail, fromList, from),
+    );
+    await log.set({ message_id: inboundId, thread_root: r.number ? `sr-${r.number}` : null });
+    return log.finish(r.verdict === "duplicate" ? "duplicate" : `desk_${r.verdict}`, r.reason ?? null);
+  }
+  // Reply addresses exist only while email replies are configured.
+  if (!config.EMAIL_NEST_REPLIES || Buffer.byteLength(config.EMAIL_REPLY_SECRET, "utf8") < REPLY_SECRET_MIN_BYTES) return log.finish("no_address");
 
   // g. Exactly one verifying reply address among the envelope recipients.
   const found: Array<{ row: AddressRow; address: string }> = [];
@@ -200,24 +229,7 @@ async function decide(ses: SesReceipt, log: InboundLog): Promise<void> {
   await log.set({ nest_id: addr.nest_id, address_id: addr.id, thread_root: root.id, message_id: inboundId });
 
   // h. Authenticated: DMARC pass, one From, no differing Sender.
-  const senders = [...addressesIn(ses.mail?.commonHeaders?.sender), ...(ses.mail?.commonHeaders?.sender ? [] : addressesIn(header("sender")))];
-  // SF-6: and the raw message agrees: exactly one From header, whose address
-  // is the one SES reports, and at most one Sender, so DMARC and we can't
-  // have judged different senders.
-  const rawFroms = mail.headers.filter((h) => h.key === "from").length;
-  const rawSenders = mail.headers.filter((h) => h.key === "sender").length;
-  const parsedFrom = lower(mail.from && "address" in mail.from ? mail.from.address : "");
-  if (
-    lower(receipt.dmarcVerdict?.status) !== "pass" ||
-    fromList.length !== 1 ||
-    senders.some((s) => s !== from) ||
-    rawFroms !== 1 ||
-    rawSenders > 1 ||
-    parsedFrom !== from ||
-    !PLAIN_ADDRESS.test(from)
-  ) {
-    return log.finish("unauthenticated");
-  }
+  if (!authentic(ses, mail, fromList, from)) return log.finish("unauthenticated");
 
   const owner = (await getDb().get("SELECT id, email FROM users WHERE id = ?", [addr.user_id])) as { id: string; email: string } | undefined;
   const nestRow = (await getDb().get("SELECT name FROM nests WHERE id = ?", [addr.nest_id])) as { name: string } | undefined;
@@ -311,6 +323,29 @@ async function decide(ses: SesReceipt, log: InboundLog): Promise<void> {
   });
   await log.set({ answer_text: result.answer, cited_json: JSON.stringify(result.cited.map((c) => c.id)) });
   return log.finish(sent === "sent" ? "answered" : "failed", sent === "sent" ? null : `send_${sent}`);
+}
+
+/**
+ * Step h: DMARC passed, one From, no differing Sender. SF-6: and the raw
+ * message agrees: exactly one From header, whose address is the one SES
+ * reports, and at most one Sender, so DMARC and we can't have judged
+ * different senders. Shared with the service desk, which holds what fails.
+ */
+function authentic(ses: SesReceipt, mail: Awaited<ReturnType<typeof PostalMime.parse>>, fromList: string[], from: string): boolean {
+  const header = (name: string) => mail.headers.find((h) => h.key === name)?.value;
+  const senders = [...addressesIn(ses.mail?.commonHeaders?.sender), ...(ses.mail?.commonHeaders?.sender ? [] : addressesIn(header("sender")))];
+  const rawFroms = mail.headers.filter((h) => h.key === "from").length;
+  const rawSenders = mail.headers.filter((h) => h.key === "sender").length;
+  const parsedFrom = lower(mail.from && "address" in mail.from ? mail.from.address : "");
+  return !(
+    lower(ses.receipt?.dmarcVerdict?.status) !== "pass" ||
+    fromList.length !== 1 ||
+    senders.some((s) => s !== from) ||
+    rawFroms !== 1 ||
+    rawSenders > 1 ||
+    parsedFrom !== from ||
+    !PLAIN_ADDRESS.test(from)
+  );
 }
 
 // ─── Threads ────────────────────────────────────────────────────────────

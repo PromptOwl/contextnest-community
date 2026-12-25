@@ -16,7 +16,7 @@ import { REPLY_MARKER } from "./welcome.js";
 export const QUESTION_MAX = 4000;
 
 /** A line that starts the quoted part of a reply (or a signature). */
-function startsQuote(lines: string[], i: number): boolean {
+export function startsQuote(lines: string[], i: number): boolean {
   const l = lines[i];
   const t = l.trim();
   if (t.includes(REPLY_MARKER)) return true;

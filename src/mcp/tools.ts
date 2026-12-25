@@ -173,6 +173,7 @@ import { isMyWorkTool, runMyWorkTool } from "./my-work-tools.js";
 import { isStreamTool, runStreamTool } from "./stream-tools.js";
 import { OPENS_ON_TOOL, runOpensOnTool } from "./opens-on-tool.js";
 import { EMAIL_SETTINGS_TOOL, NEST_EMAIL_TOOL, runEmailSettingsTool, runNestEmailTool } from "./nest-email-tool.js";
+import { isServiceDeskTool, runServiceDeskTool } from "./service-desk-tools.js";
 import { isNestStreamTool, runNestStreamTool } from "./nest-stream-tool.js";
 import { NEST_SETUP_TOOL, runNestSetupTool } from "./nest-setup-tool.js";
 import { MEMORY_RULE_TOOL_NAMES, runMemoryTool as runMemoryRulesTool } from "./memory-rules-tool.js";
@@ -563,6 +564,11 @@ export const MCP_READ_TOOLS = new Set<string>([
   // Email a nest: reading your own email settings (setting them refuses a read key).
   "context_nest_email",
   "context_email_settings",
+  // Service desk: the reads (settings refuses a change to a read key itself).
+  "context_service_desk_list",
+  "context_service_desk_get",
+  "context_service_desk_held_list",
+  "context_service_desk_settings",
   // per-nest read tools
   "context_init",
   "context_instructions_history",
@@ -5818,6 +5824,10 @@ async function runTool(
       // A person's own nest-email switch (Email a nest): always registered.
       if (toolName === NEST_EMAIL_TOOL) {
         return runNestEmailTool(args, ctx);
+      }
+      // Service desk: registered while SERVICE_DESK_ENABLED is on (mcp/routes.ts).
+      if (isServiceDeskTool(toolName) && config.SERVICE_DESK_ENABLED) {
+        return runServiceDeskTool(toolName, args, ctx);
       }
       if (toolName === EMAIL_SETTINGS_TOOL) {
         return runEmailSettingsTool(args, { userId: ctx.userId, capability: ctx.capability, onlyNestId: ctx.nestId, perNest: true, keyScoped: ctx.crossNest === false });

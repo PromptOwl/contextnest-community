@@ -4056,6 +4056,9 @@ export const NODE_KEYED_TABLES = [
   // channel node; a channel can't be moved or deleted through the document
   // routes today (archive is the way), but the rule is the same as the pins'.
   ["message_reactions", "node_id"],
+  // A service request's mail side (migration 131): a move carries SR-n along,
+  // a delete ends it (its number is never handed out again).
+  ["service_requests", "node_id"],
 ] as const;
 
 /** Drop every row keyed to a node id. Caller supplies the transaction. */

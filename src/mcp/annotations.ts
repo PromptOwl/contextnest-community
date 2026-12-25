@@ -226,6 +226,16 @@ export const TOOL_CLASSIFICATION: Record<string, ToolClassification> = {
   context_nest_setup: read("Read nest setup", "Reads the nest's Setup: template, sources, agents, who can read it, where it opens."),
   context_nest_email: overwrite("Nest email settings", "Reads, or replaces, how often you get emails about this nest and whether it can be asked by email."),
   context_email_settings: overwrite("Email settings", "Reads, or replaces for yourself, how often you get email, your time zone and per-nest overrides."),
+  // Service desk (email to a nest's help address becomes a request).
+  context_service_desk_list: read("List service requests", "Lists the nest's service requests with status, assignee and response-target state; changes nothing."),
+  context_service_desk_get: read("Read service request", "Returns one service request and its thread; changes nothing."),
+  context_service_desk_held_list: read("List held email", "Lists email to the help address that was held instead of becoming a request; changes nothing."),
+  context_service_desk_set: overwrite("Change service request", "Replaces a request's status, assignee or priority."),
+  context_service_desk_reply: addOutside("Reply to service request", "Emails the requester (outside the nest) and adds the reply to the request; nothing is overwritten."),
+  context_service_desk_note: add("Add internal note", "Adds a note to the request; it is never emailed and nothing is overwritten."),
+  context_service_desk_held_accept: addOutside("Accept held email", "Makes a request from a held email and, when acknowledgements are on, emails the sender (outside the nest)."),
+  context_service_desk_held_drop: overwrite("Drop held email", "Marks a held email dropped and deletes its text; it never becomes a request."),
+  context_service_desk_settings: overwrite("Service desk settings", "Reads, or (owner or admin) replaces, the nest's service desk settings: on or off, who can email it, stored text, acknowledgement, targets."),
   context_opens_on: overwrite("Set the opening view", "Reads, or (owner/admin) replaces, which view the nest opens on: Chat, Documents or Stream."),
   context_set_visibility: access(overwriteOutside("Set nest visibility", "Replaces who can read the nest, up to anyone on the internet.")),
   // Public links (PO-1365): /p/<slug> pages on the open web.

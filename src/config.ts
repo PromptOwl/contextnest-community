@@ -884,6 +884,18 @@ export const config = {
   get EMAIL_REPLY_SECRET(): string {
     return process.env.EMAIL_REPLY_SECRET || "";
   },
+  /**
+   * Service desk: a nest's help address (`help@<slug>.<SERVICE_DESK_DOMAIN>`)
+   * turns email into service requests. Rides the same SES → SNS path as email
+   * replies (EMAIL_INBOUND_TOPIC_ARN). Off unless "true".
+   */
+  get SERVICE_DESK_ENABLED(): boolean {
+    return process.env.SERVICE_DESK_ENABLED === "true";
+  },
+  /** The parent domain of help addresses; each nest gets a subdomain. Unset: EMAIL_REPLY_DOMAIN. */
+  get SERVICE_DESK_DOMAIN(): string {
+    return (process.env.SERVICE_DESK_DOMAIN || process.env.EMAIL_REPLY_DOMAIN || "").trim().toLowerCase();
+  },
   /** "2": accept only SNS SignatureVersion 2 (SHA256). Unset: 1 or 2. Set the topic's SignatureVersion to 2 first. */
   get EMAIL_SNS_SIGNATURE_VERSION(): string {
     return (process.env.EMAIL_SNS_SIGNATURE_VERSION || "").trim();
