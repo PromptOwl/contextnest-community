@@ -127,6 +127,9 @@ Many more test IDs already exist across `ui/src/` (governance dialogs, document 
 |---|---|
 | `artifact-preview-frame` | Hosted artifact preview iframe (mounted once, hidden outside Preview) |
 | `raw-markdown-highlights` | Mirror layer under the raw markdown textarea; commented spans are `mark[data-thread-id]` |
+| `document-editor-comments-toggle` | Document top bar: show or hide the comments rail (`aria-pressed`) — `DocumentEditor.tsx` |
+| `annotations-panel` | The comments panel — `AnnotationsPanel.tsx` |
+| `annotations-new` | The comment box; absent for someone the panel is read-only for — `AnnotationsPanel.tsx` |
 
 ## Graph — context pull replay (`ui/src/components/OntologyGraphView.tsx`, `PullLog.tsx`)
 
