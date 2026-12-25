@@ -556,6 +556,8 @@ export const MCP_READ_TOOLS = new Set<string>([
   "context_appearance",
   // App pins (PO-1613): listing the app tiles on Home or a nest's front.
   "context_app_pins",
+  // Your app bar in the hosted apps (per-person app bar); setting it refuses a read key.
+  "context_my_apps",
   // Surfaces read models (S2b): My pending, proposals, the commit audit, budget.
   ...SURFACES_READ_TOOL_NAMES,
   // Agent control room reads (po-1186): ledger, trace, export, rollups.

@@ -167,6 +167,7 @@ export const HISTORICAL_MIGRATIONS = [
   "127_memory_rules",
   "128_node_versions_read_index",
   "129_node_index_assignee",
+  "132_apps_bar",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -1897,6 +1898,8 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
 
   // Migration 126 parity: the first run's recipe pick (PO-1977).
   await db.exec("ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS recipe_pick TEXT");
+  // Migration 132 parity: the person's app bar (src/me/apps-bar.ts).
+  await db.exec("ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS apps_bar TEXT");
 
   // Migration 123 parity: Approvals in Slack (PO-1762). The DM rows and the
   // admin switch "Send approvals to people in Slack". Idempotent.

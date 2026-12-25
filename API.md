@@ -2344,6 +2344,21 @@ Included: nodes whose **latest** version row is authored by the caller with stat
 
 Submitting one is the ordinary `POST /nests/:nestId/nodes/:nodeId/submit-review` — it then leaves this list and appears in `/me/work`.
 
+### `GET`/`PUT /me/apps-bar` — your app bar
+
+The apps you pinned to the bar at the top of the hosted apps (Tracker, Proto, Canvas…), as app ids in order, left to right. It is yours alone and the same on every device.
+
+`GET /me/apps-bar` → `{ "apps": ["tracker", "proto", "service-desk"] }`. `apps` is `null` when you never set a bar: show the apps' default set. `[]` is an empty bar.
+
+`PUT /me/apps-bar` with `{ "apps": [...] }` replaces the whole list and answers the same shape. To pin an app, send the list with its id added; to unpin, without it; to reorder, in the new order. `{ "apps": null }` resets to the defaults.
+
+- At most 50 ids. Each id is lowercase letters, digits, `-` and `_`, starting with a letter or digit, at most 64 characters. No id twice. Anything else is `400` with `error`, and nothing changes.
+- The server doesn't know the apps, so an id it has never heard of is kept as given. The apps skip ids they don't run.
+
+Access: a signed-in person, an API key, or an app's REST token (OAuth). Reading needs `nests:read` (or `nests:write`); writing needs `nests:write` (`403 insufficient_scope` otherwise). A read-only key reads only. A key or token limited to one nest gets `403`: the bar spans every nest.
+
+MCP (server-level `/mcp`): `context_my_apps` (read; offered to read-only keys) and `context_my_apps_set` `{ apps }` (write), with the same rules. Both act on the caller's own bar only.
+
 ### GET `/me/agent-changes`
 
 The documents that agents changed in your name, across every nest you can still read, newest first (PO-1699). My Work → My agents shows this list. Two kinds of change are in it:
