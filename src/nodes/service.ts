@@ -752,14 +752,30 @@ export function storedConstruct(metadata: unknown): ConstructBlock | undefined {
   return c && typeof c === "object" && !Array.isArray(c) ? (c as ConstructBlock) : undefined;
 }
 
-/** The construct block of a version's raw bytes, for reads that serve the
- *  approved version (see fieldsOfRaw). Unparseable → none (fail closed). */
-export function constructOfRaw(nodeId: string, raw: string): ConstructBlock | undefined {
+/** The metadata of a version's raw bytes, for reads that serve the approved
+ *  version (see fieldsOfRaw). Unparseable → none (fail closed). */
+export function metadataOfRaw(nodeId: string, raw: string): unknown {
   try {
-    return storedConstruct(parseDocument(`${nodeId}.md`, raw, nodeId).frontmatter.metadata);
+    return parseDocument(`${nodeId}.md`, raw, nodeId).frontmatter.metadata;
   } catch {
     return undefined;
   }
+}
+
+export function constructOfRaw(nodeId: string, raw: string): ConstructBlock | undefined {
+  return storedConstruct(metadataOfRaw(nodeId, raw));
+}
+
+/** An agent or skill's stored keys, as `ctx pull` reads them back (PO-2095). */
+export function runnableKeys(type: string | undefined, metadata: unknown) {
+  if (!isRunnableType(type)) return {};
+  const { schedule, model } = (metadata ?? {}) as Record<string, unknown>;
+  const construct = storedConstruct(metadata);
+  return {
+    ...(construct ? { construct } : {}),
+    ...(schedule != null ? { schedule: String(schedule) } : {}),
+    ...(model != null ? { model: String(model) } : {}),
+  };
 }
 
 /**

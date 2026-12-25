@@ -41,7 +41,7 @@ async function callTool(nest: string, name: string, args: Record<string, unknown
   const text = await res.text();
   const line = text.split("\n").find((l: string) => l.startsWith("data: "));
   const { result } = JSON.parse(line ? line.slice(6) : text);
-  return { isError: !!result.isError, text: result.content.map((c: any) => c.text).join("") as string };
+  return { isError: !!result.isError, text: result.content.map((c: any) => c.text).join("") as string, data: result.structuredContent };
 }
 
 beforeAll(async () => {
@@ -109,6 +109,53 @@ describe("a pending draft's construct block stays out of approved reads", () => 
   it("EX-13: context_get on a never-approved draft shows the draft's block", async () => {
     await ok(req("POST", `/nests/${nest}/nodes`, { title: "Fresh", type: "agent", content: "x", construct: A }));
     expect((await callTool(nest, "context_get", { id: "nodes/fresh" })).text).toContain("read_files");
+  });
+});
+
+describe("PO-2095: context_get returns construct, schedule and model as data", () => {
+  let nest: string;
+  const approved = { construct: A, schedule: "0 8 * * 1-5", model: "model-a" };
+  const draft = { construct: B, schedule: "0 9 * * 1", model: "model-b" };
+  const got = async (id: string, key = owner.apiKey) => {
+    const res = await callTool(nest, "context_get", { id }, key);
+    expect(res.isError, res.text).toBe(false);
+    return res.data;
+  };
+  beforeAll(async () => {
+    nest = await makeNest("Data");
+    const make = (title: string, body: object) => ok(req("POST", `/nests/${nest}/nodes`, { title, content: "v1", ...body }));
+    await ok(req("POST", `/nests/${nest}/fields`, { key: "team", label: "Team", type: "text", applies_to: ["agent"] }));
+    await make("Runner", { type: "agent", ...approved, fields: { team: "ops" } });
+    await make("Bare", { type: "agent" });
+    await make("Plain", { type: "document" });
+  });
+
+  it("EX-1/EX-3: an agent's three keys, beside its custom fields", async () => {
+    expect((await got("nodes/runner")).frontmatter.metadata).toEqual({ fields: { team: "ops" }, ...approved });
+  });
+
+  it("EX-4: a document, and an agent with none of them, carry no such key", async () => {
+    for (const id of ["nodes/plain", "nodes/bare"]) {
+      const metadata = (await got(id)).frontmatter.metadata ?? {};
+      for (const key of Object.keys(approved)) expect(metadata).not.toHaveProperty(key);
+    }
+  });
+
+  it("EX-2: a pending draft's keys never reach a read of the approved version", async () => {
+    await govern(nest);
+    await ok(req("POST", `/nests/${nest}/collaborators`, { email: "viewer@construct.test", permission: "read" }));
+    await ok(req("PATCH", `/nests/${nest}/nodes/nodes/runner`, { content: "v2", ...draft }));
+    await ok(req("PATCH", `/nests/${nest}/nodes/nodes/bare`, { content: "v2", ...draft }));
+    for (const key of [owner.apiKey, viewer.apiKey]) {
+      const runner = await got("nodes/runner", key);
+      expect(runner.frontmatter.metadata).toEqual({ fields: { team: "ops" }, ...approved });
+      expect(JSON.stringify([runner, await got("nodes/bare", key)])).not.toMatch(/delete_files|0 9 \* \* 1|model-b/);
+    }
+  });
+
+  it("a never-approved draft carries its own keys", async () => {
+    await ok(req("POST", `/nests/${nest}/nodes`, { title: "New", type: "skill", content: "x", ...draft }));
+    expect((await got("nodes/new")).frontmatter.metadata).toEqual(draft);
   });
 });
 

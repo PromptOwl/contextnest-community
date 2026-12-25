@@ -100,7 +100,8 @@ import { config } from "../config.js";
 import {
   createNode,
   updateNode,
-  constructOfRaw,
+  metadataOfRaw,
+  runnableKeys,
   storedConstruct,
   deleteNode,
   deleteFolder,
@@ -3431,8 +3432,9 @@ async function runTool(
       const served = await servedBodyFor(ctx, node);
       let body = served?.raw ?? null;
       const draftBody = served?.draft ? body : null;
-      // `whole`: the approved version's raw file is served, so its block is too.
-      const construct = served?.whole ? constructOfRaw(node.id, served.raw) : storedConstruct(node.frontmatter.metadata);
+      // `whole`: the approved version's raw file is served, so its keys are too.
+      const servedMetadata = served?.whole ? metadataOfRaw(node.id, served.raw) : node.frontmatter.metadata;
+      const construct = storedConstruct(servedMetadata);
       // Board fields describe the task as it stands now, not a body version —
       // tasks skip review, so the live frontmatter is the answer.
       const fields = settableTaskFields(node.frontmatter.metadata);
@@ -3494,6 +3496,7 @@ async function runTool(
         },
         fieldDefs,
       );
+      const metadata = { ...(fieldValues ? { fields: fieldValues } : {}), ...runnableKeys(node.frontmatter.type, servedMetadata) };
       const webUrl = documentWebUrl(ctx.baseUrl, nestId, node.id);
       // A view's app files (PO-1653): the table and page its blocks bind, so
       // an agent can read and edit an app file by file. Prose only, like the
@@ -3523,7 +3526,6 @@ async function runTool(
         // an app and how it opens; the author sets it with the view:app tag.
         node.frontmatter.type === "view" ? viewAppLine(viewAppInfo(node.frontmatter.view, node.frontmatter.tags)) : null,
         appFilesLine,
-        // Prose only, for the same reason (PO-2043).
         construct ? `**Construct (metadata.construct):** ${JSON.stringify(construct)}` : null,
         taskFieldLines(fields),
         ...describeFields(fieldValues, fieldDefs).map((l) => `**${l.replace(": ", ":** ")}`),
@@ -3559,8 +3561,9 @@ async function runTool(
             type: node.frontmatter.type || "document",
             tags: node.frontmatter.tags,
             // Custom field values, where they are stored (metadata.fields),
-            // plus computed ones. The catalog's frontmatter carries metadata.
-            ...(fieldValues ? { metadata: { fields: fieldValues } } : {}),
+            // plus computed ones, and an agent or skill's keys from the version
+            // served. The catalog's frontmatter carries metadata.
+            ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
           },
           body,
           ...fields,
