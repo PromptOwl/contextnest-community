@@ -650,6 +650,11 @@ export async function nestDoneTags(nestId: string): Promise<string[]> {
  * stage group). Private boards don't get a say in what done means for everyone.
  */
 export async function nestDoneTagSet(nestId: string): Promise<Set<string>> {
+  return (await nestDoneTagSetAndRules(nestId)).done;
+}
+
+/** nestDoneTagSet and the task rules it reads, for a caller that needs both. */
+export async function nestDoneTagSetAndRules(nestId: string): Promise<{ done: Set<string>; rules: TaskRules }> {
   const [doneTags, rules, boards] = await Promise.all([
     nestDoneTags(nestId),
     nestTaskRules(nestId),
@@ -669,7 +674,7 @@ export async function nestDoneTagSet(nestId: string): Promise<Set<string>> {
       /* unparseable config: the board adds no namespace */
     }
   }
-  return doneTagSet(doneTags, [...namespaces]);
+  return { done: doneTagSet(doneTags, [...namespaces]), rules };
 }
 
 export async function setDoneTags(nestId: string, tags: string[]): Promise<void> {

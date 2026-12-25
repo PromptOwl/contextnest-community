@@ -167,6 +167,7 @@ export const HISTORICAL_MIGRATIONS = [
   "127_memory_rules",
   "128_node_versions_read_index",
   "129_node_index_assignee",
+  "130_node_versions_author_index",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -218,6 +219,8 @@ const ONLINE_INDEXES: OnlineIndex[] = [
   },
   // Migration 129 parity (PO-2058): My Work's assigned-task lookup.
   { name: "idx_node_index_assignee", on: "node_index(assignee, nest_id)" },
+  // Migration 130 parity (PO-2102): My Work issues, the tasks a person wrote.
+  { name: "idx_versions_author_lower", on: "node_versions(LOWER(author), nest_id, node_id)" },
 ];
 
 type IndexState = "absent" | "invalid" | "valid";

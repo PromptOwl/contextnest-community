@@ -2267,6 +2267,20 @@ Open board tasks and cards whose `assignee` is the caller, across every nest the
 
 `assigned` is not paged with the reviews: `limit` / `offset` and `pagination` cover the review queue only, and the full `assigned` list comes back on every call. The My Work badge counts `pagination.total` plus `assigned.length`, so tasks assigned to you count as waiting on you.
 
+### Issue rows (`GET /me/work?sections=issues` → `issues`)
+
+Every task you are assigned to or wrote, across every nest you can read. An app's "My issues" list reads it in one call. It comes back only when `sections` names `issues`; without it the response is unchanged.
+
+- Only nodes of type `task` are listed. **Assigned** means its `assignee` is you. **Wrote** means its author is you: the frontmatter `author`, else the author of its first version. Case is ignored. Archived tasks are left out.
+- Not covered: a task whose frontmatter names you as author when no version is yours (an import). It is listed only if it is assigned to you.
+- Each row carries `nest_id`, `nest_name`, `node_id`, `title`, `type`, `stage` (the value of the nest's stage tag, or `null`), `status` (`open` or `done`), `assignee`, `author`, `parent`, `priority`, `due`, `created_at`, `updated_at` and `tags`. Tags are as stored: the `#` and the case are kept.
+- Finished tasks are left out. Add `include_done=1` to list them too (`status: "done"`).
+- Rows are newest first (`updated_at`, then nest and node id). A task edited while you page moves to the top. It shows on your next first page, not twice in one walk. A page holds `limit` rows (default 50, at most 100). `issues_pagination` carries `limit`, `has_more` and `next_cursor`. Pass `next_cursor` back as `cursor` for the next page. No row comes twice and none is missed. A cursor this server did not give is refused (400).
+- Access is the same as for `assigned`: a task you can no longer read is left out.
+- The list is read from the database index (assignee and version author), one page at a time. A page costs about the same however many tasks you have.
+
+MCP: `context_my_work { sections: ["issues"], include_done, cursor, limit }` returns the same rows and `issues_pagination`. Name `issues` (or `decisions`) beside every counted section and you get the totals as well.
+
 ### Mention rows (`GET /me/work` → `mentions`)
 
 Open comment threads — channel posts and document comments, the annotation threads `context_comment` writes — that @mention the caller and wait on their answer, across every nest they can see. A thread leaves the list once the caller replies in it **after** the mention, it is resolved, or the caller marks it done (below); a later mention brings it back. One row per thread (the newest unanswered mention in it), newest first:

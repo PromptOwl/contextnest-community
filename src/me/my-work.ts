@@ -27,7 +27,7 @@ import { scopedReviewQueue } from "../governance/scoped-review-queue.js";
 import { resolveNestAccess } from "../shared/access.js";
 import { NOTIFICATIONS_PAGE, listNotifications } from "../governance/notify-service.js";
 import { canDecideAccessRequests, listAccessRequests } from "../governance/access-request-service.js";
-import { listAssignedTo } from "../nodes/assigned-service.js";
+import { decodeIssuesCursor, listAssignedTo, listMyIssues } from "../nodes/assigned-service.js";
 import { waitingOnAcross } from "../governance/decision-service.js";
 import { listOpenMentions } from "../mentions/mention-index.js";
 import { isCommentMentionNotice } from "../governance/mention-notify.js";
@@ -44,8 +44,10 @@ import { chatUnreadSummary } from "../chat/unread.js";
  *  C2 PO-1197) only while TEAM_CHAT_ENABLED is on. `decisions` (what waits
  *  on the caller's decision in each nest: exactly what that nest's Stream
  *  counts, decision-service waitingOn) is returned only when asked for by
- *  name: the Home rail's Needs your decision is this list (PO-1628, PO-1629). */
-export const MY_WORK_SECTIONS = ["mentions", "items", "assigned", "waiting", "notifications", "saved", "chat", "decisions"] as const;
+ *  name: the Home rail's Needs your decision is this list (PO-1628, PO-1629).
+ *  `issues` (every task the caller is assigned to or wrote, paged by cursor:
+ *  an app's "My issues", PO-2102) is also returned only when named. */
+export const MY_WORK_SECTIONS = ["mentions", "items", "assigned", "waiting", "notifications", "saved", "chat", "decisions", "issues"] as const;
 export type MyWorkSection = (typeof MY_WORK_SECTIONS)[number];
 
 /** The sections that exist right now (the switches decide `saved` and `chat`). */
@@ -129,6 +131,16 @@ export function parseMyWorkPaging(q: {
   return { limit, offset, mentionsLimit, mentionsOffset, sectionLimit };
 }
 
+/** The `issues` section's options (`include_done`, `cursor`), from query
+ *  params or MCP arguments alike. Read only when `issues` is asked for. */
+export function parseMyWorkIssues(q: { include_done?: unknown; cursor?: unknown }) {
+  const d = q.include_done;
+  return {
+    includeDone: d === true || d === 1 || d === "1" || d === "true",
+    cursor: decodeIssuesCursor(q.cursor),
+  };
+}
+
 export async function buildMyWork(params: {
   userId: string;
   limit: number;
@@ -146,12 +158,19 @@ export async function buildMyWork(params: {
   /** Also list the caller's finished tasks in `assigned` (marked `done`).
    *  Off by default: the badge, the MCP twin and every count want open work. */
   includeDoneTasks?: boolean;
+  /** The `issues` section's options (parseMyWorkIssues); used only when
+   *  `issues` is named in `sections`. */
+  issues?: ReturnType<typeof parseMyWorkIssues>;
+  /** Opt-in sections (`decisions`, `issues`) to add to the full object when
+   *  `sections` is null: a call that names every counted section plus one
+   *  of these gets the totals and the opt-in section both. */
+  alsoNamed?: MyWorkSection[] | null;
 }) {
   const { userId, limit, offset, mentionsLimit, mentionsOffset, onlyNestId } = params;
   const sections = params.sections?.length ? params.sections : null;
   const want = (s: MyWorkSection) => !sections || sections.includes(s);
   // Opt-in sections: computed only when named (the default inbox is unchanged).
-  const wantNamed = (s: MyWorkSection) => !!sections && sections.includes(s);
+  const wantNamed = (s: MyWorkSection) => (!!sections && sections.includes(s)) || !!params.alsoNamed?.includes(s);
   // Reviews, deletion flags and access requests fill `items` and `waiting`.
   const wantQueue = want("items") || want("waiting");
   const me = await resolveCallerEmail(userId);
@@ -525,8 +544,20 @@ export async function buildMyWork(params: {
         return { items: [], total: 0, byNest: {} };
       })
     : null;
+  // Every task the caller is assigned to or wrote, only when asked for.
+  const issues = wantNamed("issues")
+    ? await listMyIssues(me, userId, nestName, {
+        includeDone: params.issues?.includeDone,
+        cursor: params.issues?.cursor,
+        limit: params.sectionLimit,
+      })
+    : null;
   const full = {
     ...(chat ? { chat } : {}),
+    // A page, newest first; pass issues_pagination.next_cursor back as `cursor`.
+    ...(issues
+      ? { issues: issues.items, issues_pagination: { limit: issues.limit, next_cursor: issues.next_cursor, has_more: issues.has_more } }
+      : {}),
     // The rows are a page; `decisions_total` and `decisions_by_nest` are the
     // counts (each nest's Stream count), which every count of them shows.
     ...(decisions
@@ -564,6 +595,7 @@ export async function buildMyWork(params: {
   if (want("mentions")) out.mentions_pagination = full.mentions_pagination;
   if (saved) out.saved_pagination = saved.pagination;
   if (decisions) Object.assign(out, { decisions_total: decisions.total, decisions_by_nest: decisions.byNest });
+  if (issues) out.issues_pagination = full.issues_pagination;
   return out;
 }
 
