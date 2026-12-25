@@ -93,6 +93,7 @@ import { ONBOARDING_READ_TOOL_NAMES, ONBOARDING_TOOL_DEFINITIONS, ONBOARDING_TOO
 import { logTraceEvent } from "../telemetry/trace-log.js";
 import { HOOTIE_INSTRUCTIONS_TOOL, HOOTIE_INSTRUCTIONS_TOOL_DEFINITIONS, handleHootieInstructionsTool } from "./hootie-instructions-tool.js";
 import { APPEARANCE_READ_TOOL_NAMES, APPEARANCE_TOOL_DEFINITIONS, APPEARANCE_TOOL_NAMES, handleAppearanceTool } from "./appearance-tools.js";
+import { MY_APPS_READ_TOOL_NAMES, MY_APPS_TOOL_DEFINITIONS, MY_APPS_TOOL_NAMES, handleMyAppsTool } from "./my-apps-tools.js";
 import { TEMPLATE_READ_TOOL_NAMES, TEMPLATE_TOOL_DEFINITIONS, TEMPLATE_TOOL_NAMES, handleTemplateTool } from "./template-tools.js";
 import { isInitializeRequest, nestConnectInstructions, peekJsonRpc, serverConnectInstructions } from "./connect-instructions.js";
 import { ASK_NEST_TOOL, ASK_NEST_TOOL_DEFINITION, askReadOnlyRefusal } from "./nest-agent-tools.js";
@@ -460,6 +461,8 @@ export const SERVER_TOOL_DEFINITIONS = [
   NEST_PIN_TOOL_DEFINITION,
   // App tiles on Home and a nest's front (PO-1613).
   ...APP_PIN_TOOL_DEFINITIONS,
+  // Your app bar in the hosted apps (per-person app bar): the ordered app ids.
+  ...MY_APPS_TOOL_DEFINITIONS,
   ...SERVER_NEST_TOOLS.map((name) => {
     const tool = PER_NEST_DEFINITIONS.find((t) => t.name === name);
     if (!tool) throw new Error(`server-level tool ${name} has no per-nest definition`);
@@ -501,6 +504,7 @@ const READ_ONLY_SERVER_TOOLS = new Set([
   ...ONBOARDING_READ_TOOL_NAMES,
   "context_distill_jobs",
   ...APPEARANCE_READ_TOOL_NAMES,
+  ...MY_APPS_READ_TOOL_NAMES,
   ...TEMPLATE_READ_TOOL_NAMES,
   "context_agent_ledger_org",
   "context_agent_rollups_org",
@@ -644,6 +648,15 @@ export async function handleServerToolCall(
       durationMs: Date.now() - started,
       client,
     });
+    return out;
+  }
+
+  // Your app bar: the same rules as GET/PUT /me/apps-bar, always your own.
+  // Traced like the appearance tools (they don't go through handleToolCall).
+  if (MY_APPS_TOOL_NAMES.has(toolName)) {
+    const started = Date.now();
+    const { result: out, status } = await handleMyAppsTool(toolName, args ?? {}, { userId, nestScope });
+    void logTraceEvent({ kind: "mcp", tool: toolName, nestId: null, userId, userEmail, status, durationMs: Date.now() - started, client });
     return out;
   }
 
@@ -1260,7 +1273,7 @@ Streamable HTTP, stateless. Three endpoints:
     \`context_request_access\` (ask for write access when a write is refused),
     \`context_task_log\` (log what you did on a task: working / done / blocked),
     \`context_bulk_update\` (one change over up to 100 nodes), \`context_board_rank\` (reorder one board column)
-  - Yours: \`nest_pin\` (pin or unpin a nest for yourself; \`nest_index\` shows \`pinned\`)
+  - Yours: \`nest_pin\` (pin or unpin a nest for yourself; \`nest_index\` shows \`pinned\`), \`context_my_apps\` / \`context_my_apps_set\` (your app bar in the hosted apps: the app ids in order)
   - Apps (pins switch on): \`context_app_pins\` (your Home apps, or a nest's app tiles), \`context_app_pin\` (pin a view that is an app to your Home or a nest's front)
   - Feed: \`context_stream\` (every document version across your nests, people and agents)
   - First run: \`context_onboarding\`, \`context_onboarding_update\`, \`context_recipes\` (what a new nest can start from; pass an id to \`nest_create\`)

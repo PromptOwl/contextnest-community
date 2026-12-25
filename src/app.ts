@@ -29,6 +29,7 @@ import { approveAlwaysRoutes, decisionRoutes, memoryChannelRoutes, memoryThreadR
 import { mountMemoryRuleRoutes } from "./memory/rule-routes.js";
 import { agentRoutes } from "./agents/routes.js";
 import { buildMyWork, parseMyWorkPaging, parseMyWorkSections } from "./me/my-work.js";
+import { getAppsBar, parseAppsBar, setAppsBar } from "./me/apps-bar.js";
 import { actingAgentHandle, markMentionDone } from "./mentions/mention-index.js";
 import { readClient } from "./shared/client-metadata.js";
 import { DOC_PINS_OFF, listHomePins } from "./nodes/doc-pins.js";
@@ -528,9 +529,9 @@ function insufficientScope(c: Context<AuthEnv>, scope: string, error: string) {
 }
 
 /** The metadata a refused token is pointed at: the REST API's own document on
- *  /nests and /me/stream (not a nest's MCP transport), else the MCP one. */
+ *  /nests, /me/stream and /me/apps-bar (not a nest's MCP transport), else the MCP one. */
 function challengePathOf(path: string): string {
-  const rest = /^\/(nests(\/|$)|me\/stream$)/.test(path) && !/^\/nests\/[^/]+\/mcp\/?$/.test(path);
+  const rest = /^\/(nests(\/|$)|me\/(stream|apps-bar)$)/.test(path) && !/^\/nests\/[^/]+\/mcp\/?$/.test(path);
   return rest ? "" : mcpPathOf(path);
 }
 
@@ -2827,10 +2828,25 @@ export function createApp(): Hono<AuthEnv> {
     if (c.req.method === "POST" && c.req.header("authorization")) return c.json({ error: "Only the app, signed in in a browser, can say you're here." }, 403);
     await next();
   });
-  // GET /me/stream is the one /me route an app with a REST token reaches
-  // (PO-1969): a nest-bound one streams its nest only.
-  const meStreamAuth = oauthBearer(["rest"], flexAuthMiddleware);
-  app.use("/me/*", (c, next) => (c.req.path === "/me/stream" ? meStreamAuth(c, next) : flexAuthMiddleware(c, next)));
+  // GET /me/stream and /me/apps-bar are the /me routes an app with a REST
+  // token reaches (PO-1969): a nest-bound one streams its nest only, and is
+  // refused the person-wide app bar by the nest-key allowlist.
+  const meRestAuth = oauthBearer(["rest"], flexAuthMiddleware);
+  const meRestPaths = new Set(["/me/stream", "/me/apps-bar"]);
+  app.use("/me/*", (c, next) => (meRestPaths.has(c.req.path) ? meRestAuth(c, next) : flexAuthMiddleware(c, next)));
+  // GET/PUT /me/apps-bar: the person's app bar in the hosted apps, the app
+  // ids in order (src/me/apps-bar.ts; MCP context_my_apps / _set). Always the
+  // caller's own. A credential limited to one nest never reaches it (the
+  // nest-key fence); a read-only one reads only.
+  app.get("/me/apps-bar", async (c) => c.json(await getAppsBar(c.get("userId"))));
+  app.put("/me/apps-bar", async (c) => {
+    if (c.get("keyCapability") === "read") {
+      if (isOAuthApp(c)) return insufficientScope(c, SCOPE_WRITE, "This app was connected to read only. Reconnect it with nests:write to change your app bar.");
+      return c.json({ error: "This API key is read-only and cannot change your app bar." }, 403);
+    }
+    const body = await c.req.json().catch(() => null);
+    return c.json(await setAppsBar(c.get("userId"), parseAppsBar(body)));
+  });
   // Saved messages and cross-nest message search (PO-1196); each 404s while
   // the channels switch is off.
   app.route("/me", emailAccountRoutes);

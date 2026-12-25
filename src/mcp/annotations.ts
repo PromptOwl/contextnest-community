@@ -119,6 +119,8 @@ export const TOOL_CLASSIFICATION: Record<string, ToolClassification> = {
   nest_create: add("Create nest", "Creates a new nest, empty or from a recipe; a taken name gets a suffix, never an overwrite."),
   context_app_pins: read("List pinned apps", "Lists the apps pinned to the caller's Home, or a nest's app tiles the caller can read; changes nothing."),
   context_app_pin: add("Pin app", "Pins or unpins a view that is an app as a tile on the caller's Home or, for curators, a nest's front; never changes the view."),
+  context_my_apps: read("View my app bar", "Returns the caller's own app bar (ordered app ids, or null when never set); changes nothing."),
+  context_my_apps_set: { ...overwrite("Set my app bar", "Replaces the caller's own app bar with a new ordered list (unpinning drops ids); nobody else's bar or any nest changes."), checksArgs: true },
   nest_pin: add("Pin nest", "Pins or unpins a nest for the caller alone (a personal bookmark that orders their list); changes nothing about the nest."),
 
   // ─── Reading a nest ─────────────────────────────────────────────────────

@@ -65,6 +65,8 @@ const READ_ONLY = [
   "context_access_requests",
   "context_review_queue",
   "context_my_drafts",
+  // Per-person app bar: the caller's own ordered app ids.
+  "context_my_apps",
   "context_stream",
   // The nest's Stream (PO-1629).
   "context_nest_stream",
@@ -107,6 +109,8 @@ const DESTRUCTIVE = [
   // PO-1955: update and delete change a schedule that exists; a run fetches its source.
   "context_distill_schedules",
   "context_appearance_update",
+  // Per-person app bar: replaces the caller's whole list (unpinning drops ids).
+  "context_my_apps_set",
   // Memory: deciding a digest archives the approved notes (restore brings them back).
   "context_memory_rules",
   // PO-1656: saves a new version of the caller's (or the organization's) instructions.

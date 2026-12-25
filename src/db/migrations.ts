@@ -3289,6 +3289,16 @@ export function runMigrations(db: Database.Database): void {
     db.exec("CREATE INDEX IF NOT EXISTS idx_node_index_assignee ON node_index(assignee, nest_id)");
     recordMigration("129_node_index_assignee");
   }
+
+  // 132: the person's app bar in the hosted apps (per-person app bar, build 1).
+  //   One JSON column on user_onboarding, the per-person settings row (Home's
+  //   Hootie state, 119; the recipe pick, 126): the app ids in order. NULL =
+  //   never set (the apps show their defaults). 130 and 131 are taken by open
+  //   PRs (#845, #846, #847), so this is 132.
+  if (!hasMigration("132_apps_bar")) {
+    addColumnsIfMissing(db, [["user_onboarding", "apps_bar", "TEXT"]]);
+    recordMigration("132_apps_bar");
+  }
 }
 
 /**

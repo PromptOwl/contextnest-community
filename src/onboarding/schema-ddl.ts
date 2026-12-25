@@ -2,7 +2,10 @@
  * First-run onboarding tables (PO-1185), shared by the SQLite migration 084
  * and its Postgres parity block.
  *
- * user_onboarding — one row per person who has seen the welcome screen:
+ * user_onboarding — the per-person settings row (one per person, made on
+ *   their first welcome screen, Home visit or app-bar write). Besides the
+ *   welcome state below it holds Home's Hootie state (migration 119), the
+ *   recipe pick (126) and the app bar `apps_bar` (132, src/me/apps-bar.ts):
  *   dismissed_at  set by Skip / Done; the screen stays closed while it is set.
  *   reopened      1 after "Getting started" on Home; shows the screen even
  *                 when the person already owns nests.

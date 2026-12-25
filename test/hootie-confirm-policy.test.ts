@@ -189,6 +189,8 @@ describe("PO-1732: access is decided by the classification table, for every tool
       "context_propose_retire",
       "context_propose_merge",
       "context_propose_new",
+      // The caller's own app bar: an ordered list of app ids, no access.
+      "context_my_apps_set",
     ]);
     const undecided = Object.entries(TOOL_CLASSIFICATION)
       .filter(([name, c]) => !c.readOnlyHint && c.access === undefined && !NOT_ACCESS.has(name))
