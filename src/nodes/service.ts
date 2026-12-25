@@ -4079,6 +4079,12 @@ async function purgeNodeKeyedRows(
              OR subject_id IN (SELECT id FROM deletion_requests WHERE nest_id = ? AND node_id = ?))`,
     [nestId, nodeId, nestId, nodeId, nestId, nodeId],
   );
+  // A service request's thread (customer email, replies, notes) is keyed by
+  // its number, so it is found through the request before that row goes below.
+  await tx.run(
+    "DELETE FROM service_request_messages WHERE nest_id = ? AND number IN (SELECT number FROM service_requests WHERE nest_id = ? AND node_id = ?)",
+    [nestId, nestId, nodeId],
+  );
   for (const [table, column] of NODE_KEYED_TABLES) {
     await tx.run(`DELETE FROM ${table} WHERE nest_id = ? AND ${column} = ?`, [
       nestId,

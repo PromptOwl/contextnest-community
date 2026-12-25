@@ -78,6 +78,13 @@ export async function setNestVisibility(
     }
   }
 
+  // A service desk's requests hold customers' emails: the nest stays private
+  // while the desk is on (src/email-nest/service-desk.ts).
+  if (visibility !== "private") {
+    const desk = await import("../email-nest/service-desk.js");
+    if (await desk.deskIsOn(nestId)) return { ok: false, status: 409, error: desk.SD_KEEPS_PRIVATE };
+  }
+
   // The server's own cap comes before the acknowledgement: asking someone to
   // confirm a change they aren't allowed to make would only mislead them.
   const restricted = await visibilityRestriction(userId, nest.visibility, visibility);

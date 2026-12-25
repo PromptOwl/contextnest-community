@@ -505,3 +505,253 @@ describe("server switch", () => {
     expect(r.isError).toBe(true);
   });
 });
+
+// ─── Review round 1 ─────────────────────────────────────────────────────
+
+const nodeBody = async (nestId: string, n = 1) => {
+  const r = await jsonRequest(app, "GET", `/nests/${nestId}/nodes/${encodeURIComponent(`nodes/requests/sr-${n}`)}`, undefined, owner.apiKey);
+  expect(r.status, JSON.stringify(r.data)).toBe(200);
+  const node = r.data.node ?? r.data;
+  return String(node.content ?? node.body ?? "");
+};
+/** The body with every fenced block taken out: what renders as markdown. */
+function outsideFences(md: string): string {
+  const out: string[] = [];
+  let fence: string | null = null;
+  for (const line of md.split("\n")) {
+    const m = /^(`{3,}|~{3,})/.exec(line);
+    if (fence) {
+      if (m && m[1][0] === fence[0] && m[1].length >= fence.length && line.trim() === m[1]) fence = null;
+      continue;
+    }
+    if (m) {
+      fence = m[1];
+      continue;
+    }
+    out.push(line);
+  }
+  return out.join("\n");
+}
+
+describe("review R1-H1: requests never reach readers outside the nest", () => {
+  it("refuses to turn the desk on in a public or org nest", async () => {
+    for (const visibility of ["public", "org"]) {
+      const made = await jsonRequest(app, "POST", "/nests", { name: `Open ${tag()}` }, owner.apiKey);
+      const nestId = made.data.nest.id;
+      const v = await jsonRequest(app, "PATCH", `/nests/${nestId}/visibility`, { visibility, acknowledge_public: true }, owner.apiKey);
+      expect(v.status, JSON.stringify(v.data)).toBe(200);
+      const s = await jsonRequest(app, "PATCH", `/nests/${nestId}/service-desk/settings`, { enabled: true }, owner.apiKey);
+      expect(s.status, `${visibility}: ${JSON.stringify(s.data)}`).toBe(409);
+      expect(s.data.error).toMatch(/private/);
+      const m = await callTool(app, `/nests/${nestId}/mcp`, "context_service_desk_settings", { enabled: true }, owner.apiKey);
+      expect(m.isError).toBe(true);
+    }
+  });
+
+  it("refuses to make a desk nest public, org-wide or headless while the desk is on", async () => {
+    const { nestId } = await deskNest();
+    for (const visibility of ["public", "org"]) {
+      const v = await jsonRequest(app, "PATCH", `/nests/${nestId}/visibility`, { visibility, acknowledge_public: true }, owner.apiKey);
+      expect(v.status, JSON.stringify(v.data)).toBe(409);
+      expect(v.data.error).toMatch(/service desk/i);
+    }
+    expect((await dbGet("SELECT visibility FROM nests WHERE id = ?", [nestId])).visibility).toBe("private");
+    const { setNestHeadless } = await import("../src/auth/headless.js");
+    const h = await setNestHeadless(nestId, true);
+    expect(h.ok).toBe(false);
+    // Turned off, the nest can be opened again.
+    await jsonRequest(app, "PATCH", `/nests/${nestId}/service-desk/settings`, { enabled: false }, owner.apiKey);
+    expect((await jsonRequest(app, "PATCH", `/nests/${nestId}/visibility`, { visibility: "org", acknowledge_public: true }, owner.apiKey)).status).toBe(200);
+  });
+
+  it("keeps request documents to people added to the nest, even after the desk is off and the nest opened", async () => {
+    const { nestId, address } = await deskNest();
+    await email(address, { text: "Private details" });
+    await jsonRequest(app, "POST", `/nests/${nestId}/nodes`, { title: "Handbook", content: "open to all", type: "document" }, owner.apiKey);
+    await jsonRequest(app, "PATCH", `/nests/${nestId}/service-desk/settings`, { enabled: false }, owner.apiKey);
+    expect((await jsonRequest(app, "PATCH", `/nests/${nestId}/visibility`, { visibility: "public", acknowledge_public: true }, owner.apiKey)).status).toBe(200);
+    const outsider = { ...(await registerUser(app, `out-${tag()}@else.example`, "Out Sider")) } as any;
+    const id = encodeURIComponent("nodes/requests/sr-1");
+    const denied = await jsonRequest(app, "GET", `/nests/${nestId}/nodes/${id}`, undefined, outsider.apiKey);
+    expect([403, 404]).toContain(denied.status);
+    expect(JSON.stringify(denied.data)).not.toContain("Private details");
+    const listed = await jsonRequest(app, "GET", `/nests/${nestId}/nodes`, undefined, outsider.apiKey);
+    expect(JSON.stringify(listed.data)).not.toContain("nodes/requests/sr-1");
+    const got = await callTool(app, `/nests/${nestId}/mcp`, "context_get", { id: "nodes/requests/sr-1" }, outsider.apiKey);
+    expect(got.text).not.toContain("Private details");
+    // A member still reads it.
+    expect((await jsonRequest(app, "GET", `/nests/${nestId}/nodes/${id}`, undefined, reader.apiKey)).status).toBe(200);
+  });
+
+  it("refuses a public link to a request", async () => {
+    const { nestId, address } = await deskNest();
+    await email(address, { text: "Private details" });
+    const p = await jsonRequest(app, "POST", `/nests/${nestId}/publications`, { node_id: "nodes/requests/sr-1", access_mode: "public" }, owner.apiKey);
+    expect(p.status, JSON.stringify(p.data)).toBeGreaterThanOrEqual(400);
+    expect(JSON.stringify(p.data)).toMatch(/service request/i);
+  });
+});
+
+describe("review R1-M2: a stranger can't thread onto someone else's request", () => {
+  it("a reply-header match from another sender becomes its own request", async () => {
+    const { nestId, address } = await deskNest();
+    const since = sendMail.mock.calls.length;
+    await email(address, { text: "Mine" });
+    const ack = await waitFor(() => sentTo(since, "dana@globex.com")[0], 8000, "ack");
+    const r = await email(address, { from: "eve@evil.example", subject: "Re: Export", text: "Injected", inReplyTo: messageIdOf(ack), references: messageIdOf(ack) });
+    expect(r.outcome).toBe("desk_request|");
+    expect((await get(nestId, "SR-1")).data.thread.some((m: any) => m.body === "Injected")).toBe(false);
+    expect((await get(nestId, "SR-2")).data.requester.email).toBe("eve@evil.example");
+  });
+});
+
+describe("review R1-M3: customer text never renders as markdown", () => {
+  it("fences the text and escapes name and subject: no image pixel, no javascript: link, no wikilink", async () => {
+    const { nestId, address } = await deskNest();
+    await jsonRequest(app, "POST", `/nests/${nestId}/nodes`, { title: "Secret Doc", content: "secret" }, owner.apiKey);
+    const text = [
+      "Look ![p](https://evil.example/p.gif)",
+      "[click](javascript:alert(1))",
+      "[[Secret Doc]]",
+      "```",
+      "![q](https://evil.example/q.gif) [[Secret Doc]]",
+      "```",
+      "# Heading",
+    ].join("\n");
+    await email(address, { from: "Eve [[Secret Doc]] ![x](https://evil.example/x.gif) <eve@globex.com>", subject: "[[Secret Doc]] [go](javascript:alert(1))", text });
+    const body = await nodeBody(nestId);
+    expect(body).toContain("https://evil.example/q.gif");
+    const live = outsideFences(body);
+    expect(live).not.toMatch(/(^|[^\\])!\[/);
+    expect(live).not.toMatch(/(^|[^\\])\]\(/);
+    expect(live).not.toMatch(/(^|[^\\])\[\[/);
+    expect(live).not.toMatch(/^# Heading/m);
+    const edges = await dbGet("SELECT COUNT(*) AS n FROM edges WHERE nest_id = ? AND from_node = ?", [nestId, "nodes/requests/sr-1"]);
+    expect(Number(edges.n)).toBe(0);
+  });
+});
+
+describe("review R1-M4: held mail is rate limited, capped and deduplicated", () => {
+  it("counts held mail in the sender's hourly limit", async () => {
+    const { nestId, address } = await deskNest({ senders: "domains", domains: ["globex.com"] });
+    for (let i = 0; i < 20; i++) expect((await email(address, { from: "max@unknown.io", subject: `n${i}`, text: "x" })).outcome).toBe("desk_held|not_allowed");
+    expect((await email(address, { from: "max@unknown.io", subject: "n20", text: "x" })).outcome).toBe("desk_loop|sender_rate");
+    expect(Number((await dbGet("SELECT COUNT(*) AS n FROM service_desk_held WHERE nest_id = ?", [nestId])).n)).toBe(20);
+  });
+
+  it("keeps at most 500 open held emails per nest", async () => {
+    const { nestId, address } = await deskNest({ senders: "domains", domains: ["globex.com"] });
+    const { getDb } = await import("../src/db/client.js");
+    const at = new Date(Date.now() - 2 * 3_600_000).toISOString();
+    for (let i = 0; i < 500; i++) {
+      await getDb().run("INSERT INTO service_desk_held (id, nest_id, from_email, subject, reason, status, message_id, received_at) VALUES (?, ?, ?, 's', 'not_allowed', 'held', ?, ?)", [
+        randomUUID(),
+        nestId,
+        `p${i}@unknown.io`,
+        `<f${i}@unknown.io>`,
+        at,
+      ]);
+    }
+    expect((await email(address, { from: "new@unknown.io", text: "x" })).outcome).toBe("desk_loop|held_full");
+  });
+
+  it("holds one message once", async () => {
+    const { nestId, address } = await deskNest({ senders: "domains", domains: ["globex.com"] });
+    const id = `<${randomUUID()}@unknown.io>`;
+    const a = await sendInbound(app, { from: "max@unknown.io", recipients: [address], subject: "Once", text: "x", messageId: id });
+    expect(await deskOutcome(a.sesId)).toBe("desk_held|not_allowed");
+    const b = await sendInbound(app, { from: "max@unknown.io", recipients: [address], subject: "Once", text: "x", messageId: id });
+    expect(await deskOutcome(b.sesId)).toBe("duplicate|");
+    expect(Number((await dbGet("SELECT COUNT(*) AS n FROM service_desk_held WHERE nest_id = ?", [nestId])).n)).toBe(1);
+  });
+});
+
+describe("review R1 low findings", () => {
+  it("L5 accepting held mail from an address that isn't plain makes the request without an acknowledgement", async () => {
+    const { nestId } = await deskNest();
+    const id = randomUUID();
+    const { getDb } = await import("../src/db/client.js");
+    await getDb().run("INSERT INTO service_desk_held (id, nest_id, from_email, subject, reason, status, message_id, received_at) VALUES (?, ?, ?, 'Hi', 'unauthenticated', 'held', ?, ?)", [
+      id,
+      nestId,
+      "a@b@evil.example",
+      `<${id}@x>`,
+      new Date().toISOString(),
+    ]);
+    const since = sendMail.mock.calls.length;
+    const acc = await callTool(app, `/nests/${nestId}/mcp`, "context_service_desk_held_accept", { id }, agent.apiKey);
+    expect(acc.isError, acc.text).toBe(false);
+    await new Promise((res) => setTimeout(res, 300));
+    expect(sendMail.mock.calls.length).toBe(since);
+    const r = await jsonRequest(app, "POST", `/nests/${nestId}/service-desk/requests/SR-1/reply`, { text: "Hi" }, agent.apiKey);
+    expect(r.status).toBe(400);
+    expect(sendMail.mock.calls.length).toBe(since);
+  });
+
+  it("L6 a reply never carries an oversized In-Reply-To", async () => {
+    const { nestId, address } = await deskNest();
+    const huge = `<${"a".repeat(1500)}@globex.com>`;
+    await sendInbound(app, { from: "dana@globex.com", recipients: [address], subject: "Long id", text: "x", messageId: huge, references: `<${"b".repeat(1500)}@x>` });
+    await waitFor(async () => (await list(nestId, owner.apiKey)).data.requests.length === 1, 8000, "request");
+    const since = sendMail.mock.calls.length;
+    expect((await jsonRequest(app, "POST", `/nests/${nestId}/service-desk/requests/SR-1/reply`, { text: "Hi" }, agent.apiKey)).status).toBe(200);
+    const sent = await waitFor(() => sentTo(since, "dana@globex.com")[0], 8000, "reply");
+    expect(String(header(sent, "In-Reply-To") ?? "").length).toBeLessThan(300);
+    expect(String(header(sent, "References") ?? "").length).toBeLessThan(998);
+  });
+
+  it("L7 deleting a request's node deletes its thread", async () => {
+    const { nestId, address } = await deskNest();
+    await email(address, { text: "x" });
+    const d = await jsonRequest(app, "DELETE", `/nests/${nestId}/nodes/${encodeURIComponent("nodes/requests/sr-1")}`, undefined, owner.apiKey);
+    expect(d.status, JSON.stringify(d.data)).toBeLessThan(300);
+    expect(Number((await dbGet("SELECT COUNT(*) AS n FROM service_request_messages WHERE nest_id = ?", [nestId])).n)).toBe(0);
+    expect((await get(nestId, "SR-1")).status).toBe(404);
+  });
+
+  it("L8 a request whose row can't be saved leaves no node behind", async () => {
+    const { nestId, address } = await deskNest();
+    const { getDb } = await import("../src/db/client.js");
+    const t = new Date().toISOString();
+    await getDb().run("INSERT INTO service_requests (nest_id, number, node_id, requester_email, subject, created_at, updated_at) VALUES (?, 1, 'nodes/other', 'x@y.z', 's', ?, ?)", [nestId, t, t]);
+    const r = await email(address, { text: "x" });
+    expect(r.outcome).toMatch(/^failed/);
+    const n = await jsonRequest(app, "GET", `/nests/${nestId}/nodes/${encodeURIComponent("nodes/requests/sr-1")}`, undefined, owner.apiKey);
+    expect(n.status).toBe(404);
+  });
+
+  it("L9 priority must be one of the nest's levels and the assignee on the roster", async () => {
+    const { nestId, address } = await deskNest();
+    await email(address, { text: "x" });
+    const p = await jsonRequest(app, "PATCH", `/nests/${nestId}/service-desk/requests/SR-1`, { priority: "bogus" }, agent.apiKey);
+    expect(p.status).toBe(400);
+    expect(p.data.error).toMatch(/urgent/);
+    const a = await jsonRequest(app, "PATCH", `/nests/${nestId}/service-desk/requests/SR-1`, { assignee: "nobody@else.com" }, agent.apiKey);
+    expect(a.status).toBe(400);
+    expect(a.data.error).toMatch(/nest/);
+  });
+
+  it("refuses an attachment of 25 MB or more with a note", async () => {
+    const { nestId, address } = await deskNest();
+    const { intakeDeskMail } = await import("../src/email-nest/service-desk.js");
+    const r = await intakeDeskMail(
+      nestId,
+      address,
+      {
+        from: "dana@globex.com",
+        fromName: null,
+        subject: "Big file",
+        text: "Attached",
+        cut: false,
+        messageId: `<${randomUUID()}@globex.com>`,
+        refs: [],
+        attachments: [{ filename: "dump.zip", mimeType: "application/zip", content: new ArrayBuffer(25 * 1024 * 1024) }],
+      },
+      true,
+    );
+    expect(r.verdict).toBe("request");
+    const att = (await get(nestId, "SR-1")).data.thread.find((m: any) => m.kind === "in").meta.attachments[0];
+    expect(att).toMatchObject({ filename: "dump.zip", outcome: "refused" });
+    expect(att.note).toMatch(/25 MB/);
+  });
+});

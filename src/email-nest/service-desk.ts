@@ -89,6 +89,16 @@ export const SD_NOT_FOUND = "Request not found.";
 export const SD_READ_REFUSAL = "Only people added to this nest can see its service requests.";
 export const SD_WRITE_REFUSAL = "Replying, adding notes and changing requests needs write access to this nest.";
 export const SD_ADMIN_REFUSAL = "Only the nest's owner or an admin can change the service desk settings.";
+/** Customer email, names and notes must never reach a reader outside the nest. */
+export const SD_PRIVATE_ONLY = "The service desk works only in a private nest: requests hold customers' emails. Make the nest private first.";
+export const SD_KEEPS_PRIVATE = "This nest runs a service desk, so it stays private: requests hold customers' emails. Turn the service desk off first.";
+export const SD_NO_PUBLIC_LINK = "Service requests hold customers' emails, so they can't be published to the web.";
+/** A plain addr-spec: no quotes, commas, spaces or angle brackets (N-5). */
+export const PLAIN_ADDRESS = /^[^\s"<>,@]+@[^\s"<>,@]+$/;
+/** Open held emails a nest keeps; past it, new ones are refused. */
+export const SD_HELD_MAX = 500;
+/** One Message-ID, as a reply header carries it: longer ids are dropped. */
+const MESSAGE_ID_MAX = 250;
 
 const now = () => new Date().toISOString();
 const lower = (s: unknown) => String(s ?? "").trim().toLowerCase();
@@ -205,6 +215,17 @@ function minutesArg(v: unknown, name: string): number {
   return n;
 }
 
+/** Is the desk on for this nest? (The nest then stays private and API-only publishing is refused.) */
+export async function deskIsOn(nestId: string): Promise<boolean> {
+  const r = (await getDb().get("SELECT enabled FROM service_desks WHERE nest_id = ?", [nestId])) as { enabled?: number } | undefined;
+  return Number(r?.enabled ?? 0) === 1;
+}
+
+/** Is this node a service request's document? */
+export async function isRequestNode(nestId: string, nodeId: string): Promise<boolean> {
+  return !!(await getDb().get("SELECT 1 AS x FROM service_requests WHERE nest_id = ? AND node_id = ?", [nestId, nodeId]));
+}
+
 /** Save settings (owner/admin; the caller checks). Turning it on makes the board once. */
 export async function updateDeskSettings(nestId: string, user: { id: string; email: string }, patch: DeskSettingsPatch): Promise<DeskSettings> {
   const bool = (v: unknown, name: string) => {
@@ -230,6 +251,11 @@ export async function updateDeskSettings(nestId: string, user: { id: string; ema
   if (patch.first_reply_minutes !== undefined) fields.first_reply_minutes = minutesArg(patch.first_reply_minutes, "first_reply_minutes");
   if (patch.next_reply_minutes !== undefined) fields.next_reply_minutes = minutesArg(patch.next_reply_minutes, "next_reply_minutes");
   const db = getDb();
+  if (fields.enabled === 1) {
+    const nest = (await db.get("SELECT visibility FROM nests WHERE id = ?", [nestId])) as { visibility?: string } | undefined;
+    const { isNestHeadless } = await import("../auth/headless.js");
+    if (nest?.visibility !== "private" || (await isNestHeadless(nestId))) throw new ConflictError(SD_PRIVATE_ONLY);
+  }
   if (!(await deskRow(nestId))) {
     await db.run(
       "INSERT INTO service_desks (nest_id, intake_slug, updated_by, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT (nest_id) DO NOTHING",
@@ -362,12 +388,26 @@ async function nestOwnerEmail(nestId: string): Promise<string> {
   return r?.email ?? "admin@localhost";
 }
 
-/** Customer text, quoted, so nothing in it becomes a heading, front matter or a link target. */
+/** Team text, quoted, so nothing in it becomes a heading or front matter. */
 const quote = (text: string) =>
   text
     .split("\n")
     .map((l) => `> ${l}`)
     .join("\n");
+
+/**
+ * Customer text as one fenced block: nothing in it renders — no image (a
+ * tracking pixel), no link, no [[wikilink]], no heading. The fence is longer
+ * than any backtick run in the text, so a fence inside can't close it.
+ */
+export function fenceText(text: string): string {
+  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((r) => r.length));
+  const fence = "`".repeat(Math.max(3, longest + 1));
+  return `${fence}text\n${text}\n${fence}`;
+}
+
+/** One line of customer text (a name, a subject) inline: markdown characters escaped. */
+export const escapeMd = (s: string) => s.replace(/[\r\n]+/g, " ").replace(/[\\`*_{}[\]()#+\-.!|<>~^=:]/g, (c) => `\\${c}`);
 
 const stamp = (iso: string) => iso.replace("T", " ").slice(0, 16) + " UTC";
 
@@ -479,7 +519,7 @@ function senderAllowed(row: DeskRow, from: string): boolean {
   return parseDomains(row.domains_json).some((d) => domain === d || domain.endsWith(`.${d}`));
 }
 
-/** The request a mail threads onto: its reply headers first, then `[SR-n]` in the subject from the requester. */
+/** The request a mail threads onto, only ever the sender's own: its reply headers first, then `[SR-n]` in the subject. */
 async function threadOf(nestId: string, mail: DeskMail): Promise<RequestRow | null> {
   const ids = [...new Set(mail.refs)].slice(0, 50);
   if (ids.length) {
@@ -487,7 +527,11 @@ async function threadOf(nestId: string, mail: DeskMail): Promise<RequestRow | nu
       `SELECT number FROM service_request_messages WHERE nest_id = ? AND message_id IN (${ids.map(() => "?").join(", ")}) ORDER BY created_at DESC LIMIT 1`,
       [nestId, ...ids],
     )) as { number: number } | undefined;
-    if (hit) return (await getDb().get("SELECT * FROM service_requests WHERE nest_id = ? AND number = ?", [nestId, hit.number])) as RequestRow;
+    const row = hit
+      ? ((await getDb().get("SELECT * FROM service_requests WHERE nest_id = ? AND number = ?", [nestId, hit.number])) as RequestRow | undefined)
+      : undefined;
+    // Reply headers are easy to copy: only the requester threads by them.
+    if (row && lower(row.requester_email) === mail.from) return row;
   }
   const m = /\[SR-(\d{1,9})\]/i.exec(mail.subject);
   if (m) {
@@ -508,24 +552,33 @@ export async function intakeDeskMail(nestId: string, address: string, mail: Desk
   const row = await deskRow(nestId);
   if (!row || Number(row.enabled) !== 1 || !(await nestTakesEmail(nestId))) return { verdict: "unavailable" };
   // A redelivered or resent mail with a Message-ID we already took.
-  if (await getDb().get("SELECT 1 AS x FROM service_request_messages WHERE nest_id = ? AND message_id = ?", [nestId, mail.messageId])) {
+  const db = getDb();
+  if (
+    (await db.get("SELECT 1 AS x FROM service_request_messages WHERE nest_id = ? AND message_id = ?", [nestId, mail.messageId])) ||
+    (await db.get("SELECT 1 AS x FROM service_desk_held WHERE nest_id = ? AND message_id = ?", [nestId, mail.messageId]))
+  ) {
     return { verdict: "duplicate" };
   }
+  // Held mail counts too: a sender can't fill the held list faster than the desk.
   const since = new Date(Date.now() - 3_600_000).toISOString();
-  const recent = (await getDb().get(
+  const taken = (await db.get(
     "SELECT COUNT(*) AS n FROM service_request_messages WHERE nest_id = ? AND kind = 'in' AND author = ? AND created_at >= ?",
     [nestId, mail.from, since],
   )) as { n?: number } | undefined;
-  if (Number(recent?.n ?? 0) >= SENDER_PER_HOUR) return { verdict: "loop", reason: "sender_rate" };
+  const held = (await db.get("SELECT COUNT(*) AS n FROM service_desk_held WHERE nest_id = ? AND from_email = ? AND received_at >= ?", [
+    nestId,
+    mail.from || "(unknown)",
+    since,
+  ])) as { n?: number } | undefined;
+  if (Number(taken?.n ?? 0) + Number(held?.n ?? 0) >= SENDER_PER_HOUR) return { verdict: "loop", reason: "sender_rate" };
 
   if (!authenticated) {
-    await hold(nestId, row, mail, "unauthenticated");
+    if (!(await hold(nestId, row, mail, "unauthenticated"))) return { verdict: "loop", reason: "held_full" };
     return { verdict: "held", reason: "unauthenticated" };
   }
   const thread = await threadOf(nestId, mail);
-  const ownThread = !!thread && lower(thread.requester_email) === mail.from;
-  if (!ownThread && !senderAllowed(row, mail.from)) {
-    await hold(nestId, row, mail, "not_allowed");
+  if (!thread && !senderAllowed(row, mail.from)) {
+    if (!(await hold(nestId, row, mail, "not_allowed"))) return { verdict: "loop", reason: "held_full" };
     return { verdict: "held", reason: "not_allowed" };
   }
   if (thread) {
@@ -565,19 +618,20 @@ async function keepAttachments(nestId: string, row: DeskRow, mail: DeskMail): Pr
 function attachmentLines(list: AttachmentNote[]): string {
   if (!list.length) return "";
   const line = (a: AttachmentNote) =>
-    a.outcome === "kept" ? `- ![${a.filename.replace(/[[\]]/g, "")}](${a.url})` : `- ${a.filename.replace(/[[\]`]/g, "")} (${Math.ceil(a.bytes / 1024)} KB): ${a.note ?? ""}`;
+    a.outcome === "kept" ? `- ![${escapeMd(a.filename)}](${a.url})` : `- ${escapeMd(a.filename)} (${Math.ceil(a.bytes / 1024)} KB): ${a.note ?? ""}`;
   return `\n\nAttachments:\n${list.map(line).join("\n")}`;
 }
 
+const requesterLine = (mail: DeskMail) => escapeMd(mail.fromName ? `${mail.fromName} <${mail.from}>` : mail.from);
+
 function customerSection(row: DeskRow, mail: DeskMail, at: string, atts: AttachmentNote[]): string {
-  const who = mail.fromName ? `${mail.fromName} <${mail.from}>` : mail.from;
   const body =
     Number(row.store_text) !== 1
       ? "_Email text isn't stored in this nest._"
       : mail.text
-        ? quote(mail.text) + (mail.cut ? "\n\n_The email was longer; the rest wasn't stored._" : "")
+        ? fenceText(mail.text) + (mail.cut ? "\n\n_The email was longer; the rest wasn't stored._" : "")
         : "_The email had no text._";
-  return `### Customer · ${who.replace(/[#\n]/g, " ")} · ${stamp(at)}\n\n${body}${attachmentLines(atts)}`;
+  return `### Customer · ${requesterLine(mail)} · ${stamp(at)}\n\n${body}${attachmentLines(atts)}`;
 }
 
 async function createRequest(nestId: string, row: DeskRow, address: string, mail: DeskMail): Promise<number> {
@@ -590,8 +644,8 @@ async function createRequest(nestId: string, row: DeskRow, address: string, mail
     const number = await allocateTicketNumber(nestId, COUNTER);
     const nodeId = `nodes/${REQUEST_FOLDER}/sr-${number}`;
     const head = [
-      `**Requester:** ${(mail.fromName ? `${mail.fromName} <${mail.from}>` : mail.from).replace(/[#\n]/g, " ")}`,
-      `**Subject:** ${mail.subject.replace(/[#\n]/g, " ")}`,
+      `**Requester:** ${requesterLine(mail)}`,
+      `**Subject:** ${escapeMd(mail.subject)}`,
       `**Received at:** ${address}`,
     ].join("  \n");
     try {
@@ -612,11 +666,18 @@ async function createRequest(nestId: string, row: DeskRow, address: string, mail
       if (err instanceof ConflictError && attempt < 3) continue;
       throw err;
     }
-    await getDb().run(
-      `INSERT INTO service_requests (nest_id, number, node_id, requester_email, requester_name, subject, created_at, updated_at, last_customer_at, sla_kind, sla_due_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'first', ?)`,
-      [nestId, number, nodeId, mail.from, mail.fromName, mail.subject, at, at, at, due],
-    );
+    // The node and its row go together: a row that can't be saved takes the node back out.
+    try {
+      await getDb().run(
+        `INSERT INTO service_requests (nest_id, number, node_id, requester_email, requester_name, subject, created_at, updated_at, last_customer_at, sla_kind, sla_due_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'first', ?)`,
+        [nestId, number, nodeId, mail.from, mail.fromName, mail.subject, at, at, at, due],
+      );
+    } catch (err) {
+      const { deleteNode } = await import("../nodes/service.js");
+      await deleteNode(nestId, nodeId, writer, { client: { agent: "service-desk" } }).catch(() => undefined);
+      throw err;
+    }
     await addMessage(nestId, number, {
       kind: "in",
       author: mail.from,
@@ -625,7 +686,7 @@ async function createRequest(nestId: string, row: DeskRow, address: string, mail
       messageId: mail.messageId,
       at,
     });
-    if (Number(row.auto_ack) === 1) await sendAck(nestId, row, address, number, mail);
+    if (Number(row.auto_ack) === 1 && PLAIN_ADDRESS.test(mail.from)) await sendAck(nestId, row, address, number, mail);
     return number;
   }
 }
@@ -654,7 +715,10 @@ async function threadCustomerMail(nestId: string, row: DeskRow, req: RequestRow,
   }
 }
 
-async function hold(nestId: string, row: DeskRow, mail: DeskMail, reason: "not_allowed" | "unauthenticated"): Promise<void> {
+/** Hold a mail for the team; false when the held list is full. */
+async function hold(nestId: string, row: DeskRow, mail: DeskMail, reason: "not_allowed" | "unauthenticated"): Promise<boolean> {
+  const open = (await getDb().get("SELECT COUNT(*) AS n FROM service_desk_held WHERE nest_id = ? AND status = 'held'", [nestId])) as { n?: number } | undefined;
+  if (Number(open?.n ?? 0) >= SD_HELD_MAX) return false;
   const atts = mail.attachments.slice(0, 20).map((a) => ({
     filename: String(a.filename || "attachment").slice(0, 120),
     content_type: String(a.mimeType || "").slice(0, 100),
@@ -662,7 +726,7 @@ async function hold(nestId: string, row: DeskRow, mail: DeskMail, reason: "not_a
   }));
   await getDb().run(
     `INSERT INTO service_desk_held (id, nest_id, from_email, from_name, subject, body, meta_json, message_id, refs, reason, status, received_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'held', ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'held', ?) ON CONFLICT (nest_id, message_id) DO NOTHING`,
     [
       randomUUID(),
       nestId,
@@ -677,6 +741,7 @@ async function hold(nestId: string, row: DeskRow, mail: DeskMail, reason: "not_a
       now(),
     ],
   );
+  return true;
 }
 
 // ─── Outbound ───────────────────────────────────────────────────────────
@@ -690,8 +755,9 @@ async function threadIds(nestId: string, number: number): Promise<{ inReplyTo: s
     "SELECT message_id, kind FROM service_request_messages WHERE nest_id = ? AND number = ? AND message_id IS NOT NULL ORDER BY created_at ASC",
     [nestId, number],
   )) as Array<{ message_id: string; kind: string }>;
-  const ids = rows.map((r) => r.message_id).filter((id) => /^<[^<>\s]+>$/.test(id));
-  const lastIn = [...rows].reverse().find((r) => r.kind === "in")?.message_id ?? null;
+  const ok = (id: string) => id.length <= MESSAGE_ID_MAX && /^<[^<>\s]+>$/.test(id);
+  const ids = rows.map((r) => r.message_id).filter(ok);
+  const lastIn = [...rows].reverse().find((r) => r.kind === "in" && ok(r.message_id))?.message_id ?? null;
   return { inReplyTo: lastIn, references: [...new Set(ids)].slice(-20).join(" ") };
 }
 
@@ -846,6 +912,9 @@ export async function replyToRequest(nestId: string, caller: DeskCaller, ref: un
     const key = lower(input.then_status).replace(/[\s-]+/g, "_").replace(/^waiting_on_customer$/, "waiting");
     if (!(SERVICE_DESK_STATUSES as readonly string[]).includes(key)) throw new ValidationError(`then_status must be one of ${SERVICE_DESK_STATUSES.join(", ")}.`);
     then = key as ServiceStatus;
+  }
+  if (!PLAIN_ADDRESS.test(req.requester_email)) {
+    throw new ValidationError(`This request came from "${req.requester_email}", which isn't an address email can go to. Add a note instead.`);
   }
   const emailText = stripCitations(text);
   const address = intakeAddress(row.intake_slug);

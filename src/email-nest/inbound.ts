@@ -33,7 +33,7 @@ import { AppError } from "../shared/errors.js";
 import { isOptedOut } from "../notify/email-prefs.js";
 import { parseReplyToken, verifyReplyMac, unsubscribeToken } from "./address.js";
 import { REPLY_ADDRESS_TTL_MS, REPLY_SECRET_MIN_BYTES, nestTakesEmail } from "./replies.js";
-import { cleanSubject, deskForRecipients, deskText, displayName, intakeDeskMail, isDeskDomain } from "./service-desk.js";
+import { PLAIN_ADDRESS, cleanSubject, deskForRecipients, deskText, displayName, intakeDeskMail, isDeskDomain } from "./service-desk.js";
 import { extractQuestion, htmlToText, renderAnswer, renderRefusal, type RefusalKind } from "./answer.js";
 
 /** The largest request body the inbound route reads. */
@@ -84,8 +84,10 @@ function addressesIn(v: string | string[] | undefined): string[] {
   return out;
 }
 
+/** A Message-ID longer than this isn't one we thread on or echo back. */
+const MESSAGE_ID_MAX = 250;
 /** Message-ids in References / In-Reply-To, in order. */
-const messageIds = (v: string | undefined) => (v ?? "").match(/<[^<>\s]+>/g) ?? [];
+const messageIds = (v: string | undefined) => ((v ?? "").match(/<[^<>\s]+>/g) ?? []).filter((id) => id.length <= MESSAGE_ID_MAX);
 const OUR_ROOT = /^<nest-[0-9a-f-]{36}@[^>]+>$/i;
 
 /** The verdict row for one inbound mail; written once, at the end. */
@@ -99,9 +101,7 @@ class InboundLog {
     return this.set({ verdict, reason });
   }
 }
-
 /** A plain addr-spec: no quotes, commas, spaces or angle brackets (N-5). */
-const PLAIN_ADDRESS = /^[^\s"<>,@]+@[^\s"<>,@]+$/;
 const DAY_MS = 86_400_000;
 /** Retention (prd.md §5.7, SF-4): text nulled after 90 days, rows kept a year;
  *  mail that never reached an owner (spam, loops, no address) kept a week,
@@ -188,7 +188,8 @@ async function decide(ses: SesReceipt, log: InboundLog): Promise<void> {
   const desk = await deskForRecipients(receipt.recipients ?? []);
   if (desk) {
     await log.set({ nest_id: desk.nestId });
-    const inboundId = mail.messageId ? (mail.messageId.startsWith("<") ? mail.messageId : `<${mail.messageId}>`) : `<${randomUUID()}@inbound>`;
+    const given = mail.messageId ? (mail.messageId.startsWith("<") ? mail.messageId : `<${mail.messageId}>`) : "";
+    const inboundId = given && messageIds(given)[0] === given ? given : `<${randomUUID()}@inbound>`;
     const { text, cut } = deskText(mail.text, mail.html);
     const r = await intakeDeskMail(
       desk.nestId,

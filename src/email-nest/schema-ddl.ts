@@ -287,5 +287,8 @@ export function serviceDeskDdl(): string {
       received_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_service_desk_held_nest ON service_desk_held(nest_id, status, received_at);
+    -- One held row per message: a redelivered mail is not held twice.
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_service_desk_held_mid ON service_desk_held(nest_id, message_id);
+    CREATE INDEX IF NOT EXISTS idx_service_desk_held_sender ON service_desk_held(nest_id, from_email, received_at);
   `;
 }
