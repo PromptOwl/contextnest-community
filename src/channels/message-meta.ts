@@ -146,7 +146,8 @@ export function takeNonce(client: unknown, userId: string): { client: unknown; n
   if (!client || typeof client !== "object" || !("nonce" in client)) return { client };
   const { nonce, ...rest } = client;
   if (nonce === undefined || nonce === null) return { client: rest };
-  if (typeof nonce !== "string" || !nonce || nonce.length > NONCE_MAX_LENGTH) {
+  // A NUL or half a surrogate pair is no text a database gives back as it was.
+  if (typeof nonce !== "string" || !nonce || nonce.length > NONCE_MAX_LENGTH || /[\0\p{Cs}]/u.test(nonce)) {
     throw new ValidationError(`client.nonce must be text of 1 to ${NONCE_MAX_LENGTH} characters`);
   }
   return { client: rest, name: { userId, nonce, commentId: randomUUID() } };

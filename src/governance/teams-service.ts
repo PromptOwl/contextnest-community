@@ -625,17 +625,6 @@ export function parseSharedTeams(json: string | null | undefined): SharedTeamRef
   }
 }
 
-/** The roster of each of these teams, one query for all: a person on two teams is in two. */
-export async function sharedTeamRosters(refs: SharedTeamRef[]): Promise<TeamMember[][]> {
-  const ids = [...new Set(refs.map((r) => r.teamId).filter(Boolean))];
-  if (ids.length === 0) return [];
-  const rows = (await getDb().all(
-    `SELECT members FROM teams WHERE id IN (${ids.map(() => "?").join(",")})`,
-    ids,
-  )) as Array<{ members?: string }>;
-  return rows.map((row) => parseMembers(row.members));
-}
-
 /**
  * Members of the teams shared onto a nest, deduped by user id. Team rosters
  * live as JSON on the team row, so parsing stays here rather than leaking the
@@ -644,9 +633,15 @@ export async function sharedTeamRosters(refs: SharedTeamRef[]): Promise<TeamMemb
 export async function listSharedTeamMembers(
   refs: SharedTeamRef[],
 ): Promise<Array<{ userId: string; email: string; name: string | null }>> {
+  const ids = [...new Set(refs.map((r) => r.teamId).filter(Boolean))];
+  if (ids.length === 0) return [];
+  const rows = (await getDb().all(
+    `SELECT members FROM teams WHERE id IN (${ids.map(() => "?").join(",")})`,
+    ids,
+  )) as Array<{ members?: string }>;
   const byEmail = new Map<string, { userId: string; email: string; name: string | null }>();
-  for (const roster of await sharedTeamRosters(refs)) {
-    for (const member of roster) {
+  for (const row of rows) {
+    for (const member of parseMembers(row.members)) {
       const key = (member.email || "").toLowerCase();
       if (!key || byEmail.has(key)) continue;
       byEmail.set(key, { userId: member.userId, email: member.email, name: null });
@@ -976,6 +971,17 @@ export async function resolveTeamRolesFromShared(
   refs: SharedTeamRef[],
   userId: string,
 ): Promise<TeamMemberRole[]> {
-  const roles = (await sharedTeamRosters(refs)).flatMap((roster) => roster.find((m) => m.userId === userId)?.role ?? []);
-  return [...new Set(roles)];
+  if (refs.length === 0) return [];
+  const ids = [...new Set(refs.map((r) => r.teamId).filter(Boolean))];
+  if (ids.length === 0) return [];
+  const rows = (await getDb().all(
+    `SELECT members FROM teams WHERE id IN (${ids.map(() => "?").join(",")})`,
+    ids,
+  )) as Array<{ members?: string }>;
+  const roles = new Set<TeamMemberRole>();
+  for (const row of rows) {
+    const member = parseMembers(row.members).find((m) => m.userId === userId);
+    if (member) roles.add(member.role);
+  }
+  return [...roles];
 }

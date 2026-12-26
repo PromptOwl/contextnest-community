@@ -31,7 +31,6 @@ import {
   isMarkdownFormat,
 } from "./markdown-export.js";
 import { resolveExportBody, resolveReadableBody } from "./readable-body.js";
-import { deletionsToldTo } from "../governance/deletion-readers.js";
 import { isStewardshipEnabled } from "../nests/service.js";
 import { countThreadsByNode } from "../annotations/service.js";
 import { permissionLevel, isPublicReader, readsApprovedOnly } from "../shared/access.js";
@@ -158,26 +157,31 @@ queryRoutes.get("/changes", async (c) => {
     else if (publishedSince.has(n.id)) updated.push(summarize(n));
   }
 
-  // Tombstones bypass the per-node read gates (the doc is gone, so
-  // filterAccessible can't vouch for it). Write+ sees them all, and who
-  // deleted. Read tier is told only about docs they could read at the time,
-  // and never who. `null` (not []) says "not available to you — reconcile by
-  // id diff", so silence is never mistaken for "no deletions".
-  const seesAll =
+  // deleted[] is write+ only. Tombstones bypass the per-node read gates
+  // (the doc is gone, so filterAccessible can't vouch for it) — a read-tier
+  // or public caller could otherwise learn node ids and deleter emails for
+  // docs they were never allowed to see. `null` (not []) tells read-tier
+  // mirrors "not available at your access level — reconcile by id diff",
+  // so silence is never mistaken for "no deletions".
+  const canSeeDeleted =
     permissionLevel(c.get("nestPermission")) >= permissionLevel("write");
-  // Tombstones newer than `since`, minus anything that now exists again
-  // (delete → recreate lands in created[], not deleted[]).
-  const liveIds = new Set(all.map((n) => n.id));
-  const gone = publicReader
-    ? []
-    : ((await db.all(
-        `SELECT node_id, deleted_by, deleted_at${seesAll ? "" : ", readers_json"} FROM node_deletions WHERE nest_id = ? AND deleted_at > ?`,
-        [nestId, new Date(sinceMs).toISOString()],
-      )) as Array<{ node_id: string; deleted_by: string | null; deleted_at: string; readers_json: string | null }>
-      ).filter((r) => !liveIds.has(r.node_id));
-  const told = seesAll ? gone : await deletionsToldTo(nestId, userId, gone);
-  const deleted =
-    told?.map((r) => ({ id: r.node_id, deleted_by: seesAll ? r.deleted_by : null, deleted_at: r.deleted_at })) ?? null;
+  let deleted: Array<{
+    id: string;
+    deleted_by: string | null;
+    deleted_at: string;
+  }> | null = null;
+  if (canSeeDeleted) {
+    // Tombstones newer than `since`, minus anything that now exists again
+    // (delete → recreate lands in created[], not deleted[]).
+    const rows = (await db.all(
+      "SELECT node_id, deleted_by, deleted_at FROM node_deletions WHERE nest_id = ? AND deleted_at > ?",
+      [nestId, new Date(sinceMs).toISOString()],
+    )) as Array<{ node_id: string; deleted_by: string | null; deleted_at: string }>;
+    const liveIds = new Set(all.map((n) => n.id));
+    deleted = rows
+      .filter((r) => !liveIds.has(r.node_id))
+      .map((r) => ({ id: r.node_id, deleted_by: r.deleted_by, deleted_at: r.deleted_at }));
+  }
 
   return c.json({
     since: new Date(sinceMs).toISOString(),

@@ -167,8 +167,7 @@ export const HISTORICAL_MIGRATIONS = [
   "127_memory_rules",
   "128_node_versions_read_index",
   "129_node_index_assignee",
-  "133_deletion_readers",
-  "134_message_nonces",
+  "133_message_nonces",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -1925,10 +1924,7 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
     await db.exec(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${name} ${type}`);
   }
 
-  // Migration 133 parity: who could read a document when it was deleted (PO-2082).
-  await db.exec("ALTER TABLE node_deletions ADD COLUMN IF NOT EXISTS readers_json TEXT");
-
-  // Migration 134 parity: a message's nonce (PO-2133).
+  // Migration 133 parity: a message's nonce (PO-2133).
   await db.exec(`
     CREATE TABLE IF NOT EXISTS message_nonces (
       nest_id TEXT NOT NULL REFERENCES nests(id) ON DELETE CASCADE,

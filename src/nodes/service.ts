@@ -92,7 +92,6 @@ import {
   withheldDrafts,
   withheldDraft,
 } from "../governance/access-guard.js";
-import { readersOfNode } from "../governance/deletion-readers.js";
 
 /**
  * Who last edited each served row (po-1568): `upTo` bounds every row (the
@@ -4637,12 +4636,6 @@ async function deleteNodeInner(
   const refusal = await deleteRefusal(nestId, nodeId, userEmail);
   if (refusal) throw refusal;
 
-  // Asked before anything goes: the rows that answer it are purged below. An
-  // archived document had left every reader's lists already: can't be said.
-  const { storage } = await engineCache.get(nestId);
-  const live = await storage.readDocument(nodeId).catch(() => null);
-  const readers = live && !isArchived(live) ? await readersOfNode(nestId, nodeId) : null;
-
   // Through the operation, which also regenerates the index — deleting the file
   // alone left context.yaml still listing the node, so graph-mode reads kept
   // resolving a document that was gone.
@@ -4685,16 +4678,14 @@ async function deleteNodeInner(
     await purgeNodeKeyedRows(tx, nestId, derivedId);
     // Deletion tombstone — the one record that survives the purge above, so
     // GET /changes can tell external mirrors a doc was removed. Upsert:
-    // delete → recreate → delete again just refreshes the timestamp. When the
-    // two had different readers, who may be told can't be said any more.
+    // delete → recreate → delete again just refreshes the timestamp.
     await tx.run(
-      `INSERT INTO node_deletions (nest_id, node_id, deleted_by, deleted_at, client_json, readers_json)
-       VALUES (?, ?, ?, ?, ?, ?)
+      `INSERT INTO node_deletions (nest_id, node_id, deleted_by, deleted_at, client_json)
+       VALUES (?, ?, ?, ?, ?)
        ON CONFLICT(nest_id, node_id) DO UPDATE
          SET deleted_by = excluded.deleted_by, deleted_at = excluded.deleted_at,
-             client_json = excluded.client_json,
-             readers_json = CASE WHEN node_deletions.readers_json = excluded.readers_json THEN excluded.readers_json END`,
-      [nestId, nodeId, userEmail, new Date().toISOString(), serializeClient(opts.client), readers && JSON.stringify(readers)],
+             client_json = excluded.client_json`,
+      [nestId, nodeId, userEmail, new Date().toISOString(), serializeClient(opts.client)],
     );
   });
 
