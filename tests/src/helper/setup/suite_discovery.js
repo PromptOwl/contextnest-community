@@ -18,6 +18,8 @@
  *     { "enabled": false }          leave the suite out of the full run
  *     { "standalone": false }       no shortcut project
  *     { "baseURL": "https://…" }    run against another server
+ *     { "accounts": "own" }         two new people instead of the shared test
+ *                                   accounts (tests/src/lib/own_accounts.js)
  *     { "tags": ["@area-…"] }       the suite's product areas, for regression
  *                                   selection (scripts/regression/tag.mjs
  *                                   writes them onto the spec's describe)
@@ -71,13 +73,13 @@ export const ESTABLISHED_ORDER = Object.freeze([
 
 export const SUITE_FILE = 'suite.json';
 
-const SUITE_KEYS = ['mode', 'enabled', 'independent', 'standalone', 'baseURL', 'tags'];
+const SUITE_KEYS = ['mode', 'enabled', 'independent', 'standalone', 'baseURL', 'accounts', 'tags'];
 const MODES = ['serial', 'parallel'];
 
 /**
  * Read and check a suite's optional suite.json.
  * @param {string} suiteDir absolute path of the suite folder
- * @returns {{mode?: string, enabled?: boolean, independent?: boolean, standalone?: boolean, baseURL?: string}}
+ * @returns {{mode?: string, enabled?: boolean, independent?: boolean, standalone?: boolean, baseURL?: string, accounts?: 'own'}}
  */
 export function readSuiteSettings(suiteDir) {
   const file = path.join(suiteDir, SUITE_FILE);
@@ -107,6 +109,9 @@ export function readSuiteSettings(suiteDir) {
   }
   if ('baseURL' in settings && (typeof settings.baseURL !== 'string' || !/^https?:\/\/\S+$/.test(settings.baseURL))) {
     throw new Error(`${file}: "baseURL" must be an http(s) URL`);
+  }
+  if ('accounts' in settings && settings.accounts !== 'own') {
+    throw new Error(`${file}: "accounts" must be "own"`);
   }
   // The vocabulary is checked by `npm run regression:tag -- --check`; here only the shape.
   if ('tags' in settings && (!Array.isArray(settings.tags) || !settings.tags.every((t) => typeof t === 'string' && /^@\S+$/.test(t)))) {
@@ -142,7 +147,7 @@ function specFiles(dir, prefix = '') {
  * @returns {Array<{
  *   name: string,
  *   standalone: boolean,
- *   runs: Array<{file: string, mode: string, enabled: boolean, independent: boolean, baseURL?: string}>,
+ *   runs: Array<{file: string, mode: string, enabled: boolean, independent: boolean, baseURL?: string, accounts?: 'own'}>,
  * }>} suites in run order; `runs[].file` is relative to featuresDir
  */
 export function discoverSuites(featuresDir, options = {}) {
@@ -176,6 +181,7 @@ export function discoverSuites(featuresDir, options = {}) {
         enabled: settings.enabled ?? true,
         independent: settings.independent ?? true,
         ...(settings.baseURL ? { baseURL: settings.baseURL } : {}),
+        ...(settings.accounts ? { accounts: settings.accounts } : {}),
       })),
     });
   }

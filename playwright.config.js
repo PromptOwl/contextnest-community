@@ -58,6 +58,7 @@ dotenv.config({ path: path.resolve(__dirname, `tests/.env/${envFileName}`) });
  *     be blocked by a previous suite's failure. Independent suites depend on
  *     orphan-sweep instead of the previous test in the chain.
  *   - baseURL: optional per-suite base URL override
+ *   - accounts: 'own' for two new people instead of the shared test accounts
  *
  * Usage:
  *   npx playwright test --project=test-suite
@@ -106,6 +107,7 @@ function buildTestSuiteProjects() {
         screenshot: 'only-on-failure',
         trace: 'retain-on-failure',
         ...(config.baseURL ? { baseURL: config.baseURL } : {}),
+        ...(config.accounts === 'own' ? { ownAccounts: true } : {}),
       },
     };
 
@@ -146,6 +148,7 @@ const cliProjects = process.argv
     process.argv.filter((arg) => arg.startsWith('--project=')).map((a) => a.split('=')[1])
   );
 
+const ownAccountsSuites = suites.filter((suite) => suite.runs.some((run) => run.accounts === 'own')).map((suite) => suite.name);
 const standaloneNames = suites.filter((suite) => suite.standalone).map((suite) => suite.name);
 
 const includeStandalone =
@@ -285,6 +288,7 @@ export default defineConfig({
           ...devices['Desktop Chrome'],
           screenshot: 'only-on-failure',
           trace: 'retain-on-failure',
+          ...(ownAccountsSuites.includes(name) ? { ownAccounts: true } : {}),
         },
       }))
       : []),

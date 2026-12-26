@@ -19,6 +19,7 @@
 
 import { test as baseTest, expect } from '@playwright/test';
 import { samples as roles } from './roles.js';
+import { useOwnAccounts } from './own_accounts.js';
 import CommonFunction from '../helper/utility/utility.js';
 import logger from '../helper/logger/logger.js';
 
@@ -142,6 +143,18 @@ const globalFixtures = {
   testLogger: async ({}, use) => {
     await use(logger);
   },
+
+  /** A suite's `"accounts": "own"` (suite.json), set by playwright.config.js. */
+  ownAccounts: [false, { option: true, scope: 'worker' }],
+
+  /** Runs before the suite's own setup. See own_accounts.js. */
+  _accounts: [
+    async ({ ownAccounts, playwright }, use, workerInfo) => {
+      if (ownAccounts) await useOwnAccounts(playwright.request, workerInfo.project.use.baseURL);
+      await use();
+    },
+    { auto: true, scope: 'worker' },
+  ],
 };
 
 /**

@@ -102,6 +102,7 @@ A suite runs serial and independent of the other suites. If yours differs, put a
 | `"enabled": false` | `true` | Leave the suite out of the full run. |
 | `"standalone": false` | `true` | No `--project=<area>` shortcut. |
 | `"baseURL": "https://…"` | the run's | Run against another server. |
+| `"accounts": "own"` | the shared ones | `primary_user` and `secondary_user` are two new people, for a suite about something the server keeps or counts per person (what is unread, a read limit). On the launcher's server only. |
 | `"tags": ["@area-…"]` | none | The suite's product areas, for the regression run. Required: `npm run regression:tag` fills it in. It does not change how the suite runs. |
 
 `global-cleanup/` is not a suite: it holds the orphan sweep and the teardown, which the config wires up by hand.
