@@ -757,7 +757,8 @@ export async function handleServerToolCall(
     if (!nests.length) return "No nests accessible with these credentials.";
 
     // Filter to nests with content (skip empty nests for fan-out)
-    const nonEmpty = nests.filter((n) => (n.document_count ?? 0) > 0);
+    // An unknown count (null) is not an empty nest.
+    const nonEmpty = nests.filter((n) => n.document_count !== 0);
 
     // Run tool against each nest in parallel, combine results
     const results = await Promise.allSettled(
@@ -783,9 +784,10 @@ export async function handleServerToolCall(
 
     // Prose for chat clients (one section per nest); `data` for `ctx`, the
     // per-nest payloads merged with every hit naming the nest it came from.
-    // Failed or erroring nests are skipped (best-effort, like nest_index) —
-    // unless EVERY nest errored: that is the caller's input (a malformed
-    // selector, say), not an empty result, so surface the error.
+    // Failed or erroring nests are skipped (best-effort, like nest_index) and
+    // a search names them — unless EVERY nest errored: that is the caller's
+    // input (a malformed selector, say), not an empty result, so surface the
+    // error.
     const parts: string[] = [];
     let firstError: ToolResult | undefined;
     let firstRejection: PromiseRejectedResult | undefined;
@@ -798,7 +800,11 @@ export async function handleServerToolCall(
     let nodesTraversed = 0;
     let hopsUsed = 0;
     let mode: string | undefined;
-    for (const r of results) {
+    const failedNests: Array<{ id: string; name: string }> = [];
+    for (const [i, r] of results.entries()) {
+      if (r.status !== "fulfilled" || (typeof r.value.result !== "string" && r.value.result.isError)) {
+        failedNests.push({ id: nonEmpty[i].id, name: nonEmpty[i].name });
+      }
       if (r.status !== "fulfilled") {
         firstRejection ??= r;
         continue;
@@ -839,7 +845,7 @@ export async function handleServerToolCall(
       typeof args.limit === "number" && args.limit >= 1 ? Math.floor(args.limit) : 50;
     const data =
       toolName === "context_search"
-        ? { results: interleave(perNestHits).slice(0, normalizeSearchLimit(args.limit)), count }
+        ? { results: interleave(perNestHits).slice(0, normalizeSearchLimit(args.limit)), count, ...(failedNests.length ? { failed_nests: failedNests } : {}) }
         : toolName === "context_query"
           ? { documents, traversal: { mode: mode ?? "selector", hops_used: hopsUsed, nodes_traversed: nodesTraversed } }
           : { documents: documents.slice(0, listLimit) };
@@ -851,6 +857,9 @@ export async function handleServerToolCall(
       return reply("All accessible nests are empty. Use context_create to add documents first.");
     }
     if (!parts.length) return reply("No results found across any accessible nests.");
+    if (toolName === "context_search" && failedNests.length) {
+      parts.push(`Not searched, because of an error: ${failedNests.map((n) => `${n.name} (${n.id})`).join(", ")}. The results above leave them out.`);
+    }
     return reply(parts.join("\n\n---\n\n"));
   }
 

@@ -4018,6 +4018,8 @@ export const NODE_KEYED_TABLES = [
   // Who a thread message @mentions (PO-1180): moves with its thread, goes
   // with it on delete (the thread's own cascade would too).
   ["comment_mentions", "node_id"],
+  // What an author's client named a message (PO-2133): the same.
+  ["message_nonces", "node_id"],
   // Agent wake-up deliveries (PO-1181): keyed by message; move with their
   // thread, go with it on delete.
   ["agent_wake_deliveries", "node_id"],

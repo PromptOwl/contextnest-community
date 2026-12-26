@@ -23,7 +23,10 @@
  *     wake-up target, or one that has posted in this nest's channels as a
  *     declared agent), or nobody.
  */
+import { randomUUID } from "node:crypto";
 import { getDb } from "../db/client.js";
+import { ValidationError } from "../shared/errors.js";
+import type { MessageNonce } from "../annotations/types.js";
 import { listNestPeople, findDirectoryPerson, type NestPerson } from "../nests/people-service.js";
 import { extractMentions, resolveMention } from "../shared/mentions.js";
 import { deserializeClient, parseClientMetadata, type ClientMetadata } from "../shared/client-metadata.js";
@@ -128,6 +131,26 @@ export function messageClient(
   if (!String(keyLabel).startsWith(merged.agent)) return merged; // the handshake's name, or the server's own
   const { agent, ...rest } = merged;
   return { ...rest, key_label: agent } as ClientMetadata;
+}
+
+/** The longest nonce a client may give a message; a UUID is 36. */
+const NONCE_MAX_LENGTH = 200;
+
+/**
+ * Split a call's raw `client` into the nonce its author's client gave the
+ * message and the rest, which is the attribution (PO-2133). The nonce is
+ * between the author and the server, so it never reaches what is stored,
+ * traced or shown as attribution.
+ */
+export function takeNonce(client: unknown, userId: string): { client: unknown; name?: MessageNonce } {
+  if (!client || typeof client !== "object" || !("nonce" in client)) return { client };
+  const { nonce, ...rest } = client;
+  if (nonce === undefined || nonce === null) return { client: rest };
+  // A NUL or half a surrogate pair is no text a database gives back as it was.
+  if (typeof nonce !== "string" || !nonce || nonce.length > NONCE_MAX_LENGTH || /[\0\p{Cs}]/u.test(nonce)) {
+    throw new ValidationError(`client.nonce must be text of 1 to ${NONCE_MAX_LENGTH} characters`);
+  }
+  return { client: rest, name: { userId, nonce, commentId: randomUUID() } };
 }
 
 /**

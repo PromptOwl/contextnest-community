@@ -3,6 +3,7 @@ import { personaNames } from "../metacognition/managed.js";
 import { recordNodeAccess } from "../governance/access-log.js";
 import { parseTaskFieldsFilter, taskFieldsFromInput } from "./task-fields.js";
 import { Hono } from "hono";
+import { etag } from "hono/etag";
 import { parseDocument } from "@promptowl/contextnest-engine";
 import { isAgentCaller, writeCredential, type AuthEnv } from "../auth/middleware.js";
 import { engineCache } from "./engine.js";
@@ -215,7 +216,11 @@ async function rawArtifact(
 // never wired up here, so REST callers fetched the whole nest and filtered
 // client-side — paying the per-node governance enrichment for every document
 // they then threw away. `limit` in particular now cuts that work server-side.
-nodeRoutes.get("/", async (c) => {
+//
+// The ETag is a hash of the answer, so it stands for what THIS caller sees: an
+// approval, a share or a lost share changes it like an edit does (PO-2082).
+nodeRoutes.get("/", etag(), async (c) => {
+  c.header("Cache-Control", "private, no-cache");
   const nestId = c.req.param("nestId")!;
   const userId = c.get("userId");
   const q = c.req.query();
