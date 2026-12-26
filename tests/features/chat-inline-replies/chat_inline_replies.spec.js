@@ -286,7 +286,9 @@ test.describe('Chat: inline replies', { tag: ['@regression', '@area-agent-team-s
     expect(mentions.some((m) => m.kind === 'person' && m.display_name === seeded.priyaName)).toBe(true);
   });
 
-  test('EX-12 a refused reply shows the error and puts the text back in the box', async ({ secondary_user }) => {
+  // Since PO-1540 what was refused is a row of its own under the post, with its
+  // reason, and no longer text that is back in the box.
+  test('EX-12 a refused reply says why on the reply itself; nothing is posted', { tag: ['@po-1540'] }, async ({ secondary_user }) => {
     await secondary_user.initialize();
     const page = secondary_user.page;
     const chat = secondary_user.chatPage;
@@ -299,8 +301,11 @@ test.describe('Chat: inline replies', { tag: ['@regression', '@area-agent-team-s
       await chat.openChannel(seeded.nestId, 'general');
       await chat.clickReply(seeded.posts.refused);
       await chat.replyWith(seeded.priyaName, 'Count me in');
-      await expect(page.getByText('You may not reply here right now.').first()).toBeVisible();
-      await expect(chat.replyInput(seeded.priyaName)).toHaveValue('Count me in');
+      const unsent = page.getByTestId('chat-unsent').filter({ hasText: 'Count me in' });
+      await expect(unsent).toContainText('You may not reply here right now.');
+      await expect(unsent.getByRole('button', { name: 'Delete' })).toBeVisible();
+      expect(await chat.isUnderPost(seeded.posts.refused, unsent), 'under the post it answers').toBe(true);
+      await expect(chat.replyInput(seeded.priyaName)).toHaveValue('');
       await expect(chat.replies(seeded.posts.refused)).toHaveCount(0);
     } finally {
       await page.unroute('**/annotations/*/comments');
