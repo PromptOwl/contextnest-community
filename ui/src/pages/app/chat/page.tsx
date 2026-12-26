@@ -64,7 +64,7 @@ function Row({ icon, label, sub, count, active, onClick, testId }: { icon: React
       title={sub ? `${label} · ${sub}` : label}
       className={cn(
         "flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-        active && "bg-primary/10 font-medium text-primary hover:bg-primary/10",
+        active && "bg-primary/10 font-medium text-primary hover:bg-primary/10 dark:bg-primary/15 dark:text-foreground",
         !!count && !active && "font-semibold",
       )}
     >

@@ -44,6 +44,8 @@ function Section({ title, action, children, testId }: { title: string; action?: 
 }
 
 const ROW = "flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-sm transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
+/** The row that is open. In Dark it looks like the open row on Home and in the rail. */
+const OPEN = "bg-muted font-medium dark:bg-primary/15";
 
 export interface ChatSidebarProps {
   nestId: string;
@@ -135,7 +137,7 @@ export function ChatSidebar(p: ChatSidebarProps) {
                 type="button"
                 onClick={() => p.onSelect(c.name)}
                 aria-current={active ? "page" : undefined}
-                className={cn(ROW, active ? "bg-muted font-medium" : c.unread > 0 && "font-semibold text-foreground")}
+                className={cn(ROW, active ? OPEN : c.unread > 0 && "font-semibold text-foreground")}
                 data-testid="channel-row"
               >
                 <ChannelIcon private={c.private} className={cn("h-3.5 w-3.5 shrink-0", active ? "text-foreground" : "text-muted-foreground")} />
@@ -160,7 +162,7 @@ export function ChatSidebar(p: ChatSidebarProps) {
                   const active = c.name === p.selected;
                   return (
                     <div key={c.id} className="group flex items-center">
-                      <button type="button" onClick={() => p.onSelect(c.name)} aria-current={active ? "page" : undefined} className={cn(ROW, "text-muted-foreground", active && "bg-muted font-medium text-foreground")}>
+                      <button type="button" onClick={() => p.onSelect(c.name)} aria-current={active ? "page" : undefined} className={cn(ROW, "text-muted-foreground", active && cn("text-foreground", OPEN))}>
                         <Archive className="h-3.5 w-3.5 shrink-0" aria-hidden />
                         <span className="truncate">{c.name}</span>
                       </button>
@@ -199,7 +201,7 @@ export function ChatSidebar(p: ChatSidebarProps) {
                   type="button"
                   onClick={() => p.onSelect(c.name)}
                   aria-current={active ? "page" : undefined}
-                  className={cn(ROW, active ? "bg-muted font-medium" : c.unread > 0 && "font-semibold text-foreground")}
+                  className={cn(ROW, active ? OPEN : c.unread > 0 && "font-semibold text-foreground")}
                   data-testid="dm-row"
                 >
                   {c.conversation && <ConversationIcon conversation={c.conversation} me={p.viewer?.email ?? null} online={dms.online} />}
@@ -213,7 +215,7 @@ export function ChatSidebar(p: ChatSidebarProps) {
 
         {p.saved?.available && (
           <Section title="Saved" testId="chat-saved">
-            <button type="button" onClick={p.saved.onOpen} aria-current={p.saved.open ? "page" : undefined} className={cn(ROW, p.saved.open && "bg-muted font-medium")}>
+            <button type="button" onClick={p.saved.onOpen} aria-current={p.saved.open ? "page" : undefined} className={cn(ROW, p.saved.open && OPEN)}>
               <Bookmark className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
               <span className="truncate">Saved messages</span>
               {p.saved.count > 0 && <span className="ml-auto text-xs text-muted-foreground">{p.saved.count}</span>}

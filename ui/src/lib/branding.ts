@@ -140,6 +140,7 @@ export function isBranded(b: NestBranding | null | undefined): b is NestBranding
  *   --accent / --accent-foreground              soft accent wash (nav hover/active)
  *   --background                                page tint (a 10% wash, never raw)
  *   --reader-accent / --reader-accent-fg        raw accent + auto text (banner)
+ *   --reader-banner-bg / --reader-banner-fg     the banner of a pale brand in Dark
  *   --reader-accent-text                        accent readable as text (links)
  *   --reader-header-bg / --reader-header-fg     header bar + auto text
  *   --reader-page-bg                            tinted page as hex (for checks)
@@ -151,7 +152,11 @@ export function brandingToCssVars(
   const vars: Record<string, string> = {};
   if (!b) return vars;
   const base = PAGE_BG[theme];
-  const tint = normalizeHex(b.page_tint_color);
+  // On a dark page a pale color turns muddy as a wash: there a pale brand is a
+  // clear line and the links, on the app's own dark surfaces.
+  const muddy = (color: string) => theme === "dark" && relativeLuminance(color) > 0.4;
+  const tinted = normalizeHex(b.page_tint_color);
+  const tint = tinted && !muddy(tinted) ? tinted : null;
   const page = tint ? mixHex(tint, base, theme === "light" ? 0.1 : 0.14) : base;
   if (tint) {
     vars["--background"] = hexToHslTriplet(page);
@@ -164,19 +169,17 @@ export function brandingToCssVars(
     const wash = mixHex(accent, base, theme === "light" ? 0.12 : 0.22);
     vars["--reader-accent"] = accent;
     vars["--reader-accent-fg"] = readableForeground(accent);
-    if (theme === "dark" && relativeLuminance(accent) > 0.4) {
-      // A pale banner glares on a dark page: there it is a deep shade of the
-      // same hue. At 24% white text clears 4.5:1 on every hue.
-      const [hue, saturation] = hexToHslTriplet(accent).split(" ");
-      vars["--reader-accent"] = `hsl(${hue} ${saturation} 24%)`;
-      vars["--reader-accent-fg"] = "#ffffff";
-    }
     vars["--reader-accent-text"] = text;
     vars["--primary"] = hexToHslTriplet(text);
     vars["--primary-foreground"] = hexToHslTriplet(readableForeground(text));
     vars["--ring"] = vars["--primary"];
-    vars["--accent"] = hexToHslTriplet(wash);
-    vars["--accent-foreground"] = hexToHslTriplet(readableForeground(wash) === "#000000" ? "#18181b" : "#fafafa");
+    if (muddy(accent)) {
+      vars["--reader-banner-bg"] = "hsl(var(--popover))";
+      vars["--reader-banner-fg"] = "#ffffff";
+    } else {
+      vars["--accent"] = hexToHslTriplet(wash);
+      vars["--accent-foreground"] = hexToHslTriplet(readableForeground(wash) === "#000000" ? "#18181b" : "#fafafa");
+    }
   }
   const header = normalizeHex(b.header_bg_color);
   if (header) {

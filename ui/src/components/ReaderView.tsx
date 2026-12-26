@@ -514,13 +514,13 @@ function ReaderBanner({ branding }: { branding: NestBranding }) {
         img
           ? { backgroundImage: cssUrl(img), backgroundSize: "cover", backgroundPosition: "center", color: "#ffffff" }
           : {
-              background: hasAccent ? "var(--reader-accent)" : "hsl(var(--primary))",
-              color: hasAccent ? "var(--reader-accent-fg)" : "hsl(var(--primary-foreground))",
+              background: hasAccent ? "var(--reader-banner-bg, var(--reader-accent))" : "hsl(var(--primary))",
+              color: hasAccent ? "var(--reader-banner-fg, var(--reader-accent-fg))" : "hsl(var(--primary-foreground))",
             }
       }
     >
       {img && <div aria-hidden className="absolute inset-0 bg-gradient-to-t from-black/65 via-black/25 to-black/0" />}
-      {img && hasAccent && <div aria-hidden className="absolute inset-x-0 bottom-0 h-1" style={{ background: "var(--reader-accent)" }} />}
+      {hasAccent && <div aria-hidden className={`absolute inset-x-0 bottom-0 h-1 ${img ? "" : "hidden dark:block"}`} style={{ background: "var(--reader-accent)" }} />}
       {branding.banner_headline && (
         <h2 className="relative max-w-3xl truncate text-xl font-semibold tracking-tight sm:text-2xl lg:text-3xl">{branding.banner_headline}</h2>
       )}
