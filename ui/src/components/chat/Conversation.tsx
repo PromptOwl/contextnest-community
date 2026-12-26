@@ -134,7 +134,7 @@ export function Conversation(p: ConversationProps) {
   /** Edit the newest of these that the person wrote, as its own Edit does. */
   const editLast = (among: ChannelMessage[], thread?: string) => {
     const going = outgoing.filter((m) => (m.thread ?? undefined) === thread).pop();
-    if (going) editNext.current = going.nonce;
+    if (going) editNext.current = going.state === "waiting" || going.state === "sent" ? going.nonce : null;
     else edit(among.filter((m) => !m.deleted && isOwnMessage(m, p.me)).sort((a, b) => a.created_at.localeCompare(b.created_at)).pop());
   };
   useEffect(() => {

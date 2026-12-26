@@ -58,8 +58,13 @@ const ANSWER_WITHIN_MS = 30_000;
 export const OTHER_PERSON_EVENT = "chat:other-person";
 /** The user id of each login this page knew: whose message it is, for the server. */
 const userIds = new Map<string, string>();
-export function setSender(me: { email: string; id?: string }): void {
-  if (me.id) userIds.set(me.email, me.id);
+let signedIn = "";
+/** Who is signed in; null when the session ended. The notices of anybody else
+ *  hold their words, so they go. */
+export function setSender(me: { email: string; id?: string } | null): void {
+  signedIn = me?.email ?? "";
+  if (me?.id) userIds.set(me.email, me.id);
+  outbox.forEach((m) => m.me !== signedIn && toast.dismiss(m.nonce));
 }
 
 let outbox: readonly OutgoingMessage[] = [];
@@ -94,7 +99,7 @@ export function useOnScreen(place: ChatDraftPlace): void {
 function stop(m: OutgoingMessage, change: Pick<OutgoingMessage, "state" | "reason">): void {
   if (!outbox.some((x) => x.nonce === m.nonce)) return;
   patch(m.nonce, change);
-  if (onScreen.includes(lineOf(m))) return;
+  if (m.me !== signedIn || onScreen.includes(lineOf(m))) return;
   const place = parseContainerKey(m.container);
   toast.error(`A message in ${place?.kind === "channel" ? place.name : "a direct message"} ${change.state === "unknown" ? "may not have been" : "was"} not sent`, {
     id: m.nonce,

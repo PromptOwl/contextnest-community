@@ -233,10 +233,8 @@ export function AuthProvider({ children }: PropsWithChildren) {
   }, []);
 
   useEffect(() => {
-    if (adminStatus?.me) {
-      keepOnlyChatDraftsOf(adminStatus.me.email);
-      setSender(adminStatus.me);
-    }
+    if (adminStatus?.me) keepOnlyChatDraftsOf(adminStatus.me.email);
+    setSender(adminStatus?.me ?? null);
     // Every path that sets adminStatus lands here, so a switch to another
     // person resets even when the sibling-tab refresh lost the seq race.
     if (identity.current.seen(adminStatus?.me?.email ?? null)) hardReset(window, "/");

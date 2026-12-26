@@ -107,6 +107,7 @@ describe("PO-1540 sending", () => {
   });
 
   it("EX-A4 what fails when its conversation is not on screen is said in a notice", async () => {
+    send.setSender({ email: AT.me });
     answers = [refuse(403, "This channel is archived.")];
     say("Lunch?");
     await settle();
@@ -114,6 +115,21 @@ describe("PO-1540 sending", () => {
     // Signing out: the notice holds the words, so it goes with the message.
     send.clearOutbox();
     expect(toasts.size).toBe(0);
+  });
+
+  it("EX-B5 the session ends: the notices go, a refusal that comes after gives none, and the messages are kept", async () => {
+    send.setSender({ email: AT.me });
+    answers = [refuse(403, "This channel is archived.")];
+    say("Lunch?");
+    await settle();
+    expect(toasts.size).toBe(1);
+    answers = [() => new Promise((resolve) => setTimeout(() => void refuse(403, "This channel is archived.")().then(resolve), 5_000))];
+    say("Dinner?");
+    send.setSender(null);
+    expect(toasts.size).toBe(0);
+    await settle();
+    expect(toasts.size).toBe(0);
+    expect(states()).toEqual([["Lunch?", "refused"], ["Dinner?", "refused"]]);
   });
 
   it("EX-B5 every try says whose message it is; when the server refuses because of that, it is asked no more and the page finds out who is signed in", async () => {

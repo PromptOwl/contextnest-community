@@ -485,8 +485,9 @@ export function useChannels(nestId: string, selected: string | null, threadId: s
       /** Changes on every poll, so "2m ago" labels keep moving while visible. */
       refreshedAt: list.dataUpdatedAt,
       /** No network, or nobody answered since the last read that succeeded
-       *  (AC-C3-09): the page says so, with when it last heard from the server. */
-      lag: { stale: !!list.data && (!online || noAnswer(list.failureReason)), lastSuccessAt: list.dataUpdatedAt || null },
+       *  (AC-C3-09): the page says so, with when it last heard from the server.
+       *  A new read clears `failureReason`; `error` stays until one succeeds. */
+      lag: { stale: !!list.data && (!online || noAnswer(list.failureReason ?? list.error)), lastSuccessAt: list.dataUpdatedAt || null },
     },
     conversations: {
       rows: convRows,

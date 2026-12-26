@@ -364,4 +364,96 @@ test.describe('Chat: everyday messages, other places', { tag: ['@regression', '@
     await page.goto('/chat');
     await expect(chat.places.getByRole('heading', { name: nest.name, exact: true })).toBeVisible(LOAD);
   });
+
+  test('CN-EVERYDAY-039 EX-B5 her session ends, whatever ended it: the notice about a message not sent goes, and its words are nowhere on the sign-in page', { tag: ['@po-1540'] }, async ({ primary_user, browser, baseURL }) => {
+    test.setTimeout(180_000);
+    await start(primary_user, 'notice');
+    await primary_user.chatApi.ensureChannel(nest.id, 'notice-elsewhere');
+    const ends = {
+      'the server answers 401': async ({ context, chat }) => {
+        await context.clearCookies({ name: 'cnst_session' });
+        // Typing tells the server, which answers 401.
+        await chat.box.fill('Anyone here?');
+      },
+      'found out on coming back to the tab': async ({ context, page }) => {
+        await context.clearCookies({ name: 'cnst_session' });
+        await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })));
+      },
+      'signed out in another tab': async ({ context }) => {
+        const tab = await context.newPage();
+        await tab.goto('/health');
+        await tab.evaluate(async () => {
+          await fetch('/auth/logout', { method: 'POST' });
+          localStorage.setItem('cnst_auth_tick', String(Date.now()));
+        });
+      },
+    };
+    for (const [how, end] of Object.entries(ends)) {
+      const own = await ownBrowser(browser, baseURL, 'notice');
+      const { context, page, chat } = own;
+      try {
+        let answer;
+        const slow = new Promise((resolve) => (answer = resolve));
+        await chat.onSend(async (route) => {
+          await slow;
+          return route.fulfill({ status: 403, json: { error: 'This channel is closed this evening.' } });
+        });
+        await chat.say('Not for the next person');
+        await chat.switchTo('notice-elsewhere');
+        answer();
+        const notice = page.locator('[data-sonner-toast]').filter({ hasText: 'Not for the next person' });
+        await expect(notice).toBeVisible(LOAD);
+        await end(own);
+        await expect(new LoginPage(page).emailInput, how).toBeVisible(LOAD);
+        await expect.poll(() => page.content(), how).not.toContain('Not for the next person');
+      } finally {
+        await context.close();
+      }
+    }
+  });
+
+  test('CN-EVERYDAY-040 EX-F1 one outage is one line, said once, however long each read takes to fail, until an answer comes', { tag: ['@po-1540'] }, async ({ primary_user }) => {
+    const chat = await start(primary_user, 'one-outage');
+    const { page } = primary_user;
+    await chat.enter(nest.id, 'one-outage');
+    await page.evaluate(() => {
+      window.linesSaid = 0;
+      const line = '[data-testid="chat-lag"]';
+      new MutationObserver((changes) => {
+        for (const n of changes.flatMap((c) => [...c.addedNodes])) if (n instanceof Element && (n.matches(line) || n.querySelector(line))) window.linesSaid++;
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    const read = () => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })));
+    let failed = 0;
+    await page.route('**/channels?archived=1', async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      await route.abort('connectionrefused').catch(() => {});
+      failed++;
+    });
+    await expect(async () => {
+      await read();
+      expect(failed).toBeGreaterThan(8);
+    }).toPass({ timeout: 60_000, intervals: [700] });
+    await expect(chat.noConnection).toBeVisible();
+    expect(await page.evaluate(() => window.linesSaid)).toBe(1);
+    await page.unroute('**/channels?archived=1');
+    await expect(async () => {
+      await read();
+      await expect(chat.noConnection).toHaveCount(0, { timeout: 1_000 });
+    }).toPass(LOAD);
+  });
+
+  test('CN-EVERYDAY-041 EX-H1 Up beside a message that was not sent, then Retry: no edit box opens by itself', { tag: ['@po-1540'] }, async ({ primary_user }) => {
+    const chat = await start(primary_user, 'up-not-sent');
+    await chat.enter(nest.id, 'up-not-sent');
+    await chat.onSend((route) => route.fulfill({ status: 403, json: { error: 'This channel is closed this evening.' } }));
+    await chat.say('Second time lucky');
+    await expect(chat.unsentWith('Second time lucky')).toContainText('Not sent');
+    await chat.box.press('ArrowUp');
+    await chat.sendsGoThrough();
+    await chat.retry('Second time lucky').click();
+    await expect(chat.unsent).toHaveCount(0, LOAD);
+    await primary_user.page.waitForTimeout(1_000);
+    await expect(chat.editBox).toHaveCount(0);
+  });
 });
