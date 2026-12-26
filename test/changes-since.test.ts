@@ -121,7 +121,7 @@ describe("GET /nests/:id/changes", () => {
     expect(res.data.deleted).toEqual([]);
   });
 
-  it("a read-only member who joined after a deletion is not told about it (no tombstone leak)", async () => {
+  it("read-tier callers get deleted: null (no tombstone leak), not an empty list", async () => {
     const reader = await registerUser(app, "reader@acme.com", "Reader");
     await jsonRequest(
       app,
@@ -138,10 +138,9 @@ describe("GET /nests/:id/changes", () => {
       reader.apiKey,
     );
     expect(res.status).toBe(200);
-    // Doomed Doc went before they came, so they could never read it: nothing
-    // they could read is gone, and its id is not theirs to know. What a member
-    // who was there is told is in nest-changes-complete.test.ts (PO-2082).
-    expect(res.data.deleted).toEqual([]);
+    // Tombstones bypass per-node read gates, so they're write+ only. null
+    // (not []) so a mirror can't mistake "not allowed" for "no deletions".
+    expect(res.data.deleted).toBeNull();
     // created/updated stay caller-gated as before.
     expect(res.data.created.map((n: any) => n.id)).toContain("nodes/new-doc");
   });

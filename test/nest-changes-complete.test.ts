@@ -1,7 +1,7 @@
 /**
  * PO-2082: a client that asks GET /nests/:id/changes again with the `now` it
- * was given misses nothing (EX-1), and a read-only member is told which notes
- * are gone, without a word about notes they could never read (EX-2).
+ * was given misses nothing (EX-1), and someone who may only read is always told
+ * "I can't say which notes are gone, compare the ids yourself" (EX-2).
  *
  * `now` is a promise: everything not in this answer comes with since=<now>.
  * Repeating a change a client has already seen is harmless; losing one is not.
@@ -9,7 +9,6 @@
  * Runs on SQLite, and on Postgres too when TEST_DATABASE_URL is set.
  */
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
-import { randomUUID } from "node:crypto";
 import { jsonRequest, settleSeals } from "./helpers.js";
 import { onEachDatabase, type Suite, type User } from "./client-trust-helpers.js";
 
@@ -127,7 +126,14 @@ onEachDatabase("PO-2082 EX-1 nothing is lost between two calls to /changes", (s)
 /** Measured on development at c59d5c23, an owner's /changes with nothing new. */
 const CHANGES_STATEMENTS = { sqlite: 28, postgres: 25 };
 
-onEachDatabase("PO-2082 EX-2 a read-only member learns which notes are gone", (s) => {
+/**
+ * `deleted: null` is the only true answer for someone who may only read: a note
+ * can leave their view by a delete, a move, an archive or lost access, and only
+ * a delete leaves a record. A list, even an empty one, would tell a synced copy
+ * that it holds nothing it should drop. The listing's ETag makes comparing
+ * cheap, so it has to change each time.
+ */
+onEachDatabase("PO-2082 EX-2 a read-only synced copy knows that it has to compare", (s) => {
   let owner: User;
   let reader: User;
   let outsider: User;
@@ -139,123 +145,86 @@ onEachDatabase("PO-2082 EX-2 a read-only member learns which notes are gone", (s
   }, 120_000);
 
   const remove = (nestId: string, id: string) => s.ok("DELETE", `/nests/${nestId}/nodes/${id}`, undefined, owner);
-  const canOpen = async (nestId: string, id: string, who: User) =>
-    (await jsonRequest(s.app, "GET", `/nests/${nestId}/nodes/${id}`, undefined, who.apiKey)).status === 200;
+  const listing = async (nestId: string, who?: { apiKey: string }, tag?: string) => {
+    const res: Response = await s.app.request(`/nests/${nestId}/nodes`, {
+      headers: { ...(who ? { Authorization: `Bearer ${who.apiKey}` } : {}), ...(tag ? { "If-None-Match": tag } : {}) },
+    });
+    return { status: res.status, etag: res.headers.get("etag"), ids: res.status === 200 ? ids((await res.json()).nodes) : null };
+  };
 
-  it("EX-2 deleted lists the id of a note they could read, and when, but not who deleted it", async () => {
-    const nestId = await s.nest(owner, "Shared");
+  /** Each takes the note out of what a read-only person is shown. */
+  const leaves: Array<[string, (nestId: string, id: string) => Promise<unknown>]> = [
+    ["a delete", remove],
+    ["a move", (n, id) => s.ok("POST", `/nests/${n}/nodes/${id}/move`, { folder: "elsewhere" }, owner)],
+    ["an archive", (n, id) => s.ok("POST", `/nests/${n}/nodes/${id}/archive`, {}, owner)],
+    [
+      "a loss of access",
+      async (n, id) => {
+        // Its approval is taken back, so it is a draft that only writers see.
+        const db = await s.db();
+        await db.run("DELETE FROM approved_versions WHERE nest_id = ? AND node_id = ?", [n, id]);
+        await db.run("UPDATE node_versions SET status = 'rejected' WHERE nest_id = ? AND node_id = ?", [n, id]);
+      },
+    ],
+  ];
+  it.each(leaves)("EX-2 %s: deleted is null, never a list, and the listing's ETag changes", async (what, leave) => {
+    const nestId = await s.nest(owner, `Synced past ${what}`);
     await s.member(owner, nestId, reader, "read");
-    const id = await s.note(owner, nestId, "Old plan");
+    const stays = await s.note(owner, nestId, "Stays");
+    const goes = await s.note(owner, nestId, "Goes");
+    await s.ok("PATCH", `/nests/${nestId}/settings`, { stewardship_enabled: true }, owner);
+    await s.ok("PATCH", `/nests/${nestId}/visibility`, { visibility: "public", acknowledge_public: true }, owner);
+    const key = await s.ok("POST", "/auth/keys", { label: `sync past ${what}`, nest_id: nestId, capability: "read" }, reader);
+    await settleSeals();
+
+    const people: Array<[string, { apiKey: string } | undefined]> = [
+      ["a read-only member", reader],
+      ["a read-only key", { apiKey: key.api_key }],
+      ["a signed-in visitor", outsider],
+      ["a visitor", undefined],
+    ];
     const since = longAgo();
-    expect(await canOpen(nestId, id, reader)).toBe(true);
-    await remove(nestId, id);
+    const before = new Map<string, string | null>();
+    for (const [name, who] of people) {
+      const had = await listing(nestId, who);
+      expect(had.ids?.sort(), name).toEqual([goes, stays].sort());
+      before.set(name, had.etag);
+    }
 
-    const got = await changes(s, nestId, since, reader);
-    expect(ids(got.deleted)).toEqual([id]);
-    expect(Date.parse(got.deleted![0].deleted_at)).toBeGreaterThan(Date.parse(since));
-    // People's addresses are for writers, here as everywhere else.
-    expect(got.deleted![0].deleted_by ?? null).toBeNull();
-    expect(JSON.stringify(got.deleted)).not.toContain(owner.email);
-    // The owner still sees who.
-    expect((await changes(s, nestId, since, owner)).deleted![0].deleted_by).toBe(owner.email);
+    await leave(nestId, goes);
+    await settleSeals();
+
+    for (const [name, who] of people) {
+      const got = await changes(s, nestId, since, who);
+      expect(got.deleted, name).toBeNull();
+      expect(ids([...got.created, ...got.updated]), name).not.toContain(goes);
+      const old = before.get(name);
+      expect(String(old), `${name}: the listing carries an ETag`).toMatch(/^(W\/)?"[^"]+"$/);
+      const now = await listing(nestId, who, old!);
+      expect(now.status, `${name}: the old tag is stale`).toBe(200);
+      expect(now.etag, name).not.toBe(old);
+      expect(now.ids, name).toContain(stays);
+      expect(now.ids, name).not.toContain(goes);
+    }
   });
 
-  it("EX-2 a viewer added as a steward is told too", async () => {
-    const nestId = await s.nest(owner, "Shared with a viewer");
-    await s.ok("PATCH", `/nests/${nestId}/settings`, { stewardship_enabled: true, allow_self_approve: true }, owner);
-    await s.ok("POST", `/nests/${nestId}/stewards`, { scope: "nest", users: [{ email: reader.email, role: "viewer" }] }, owner);
-    const id = await s.note(owner, nestId, "Old page");
-    expect(await canOpen(nestId, id, reader)).toBe(true);
-    await remove(nestId, id);
-    expect(ids((await changes(s, nestId, longAgo(), reader)).deleted)).toEqual([id]);
+  it("EX-2 deleted is null when nothing is gone too, so null itself gives nothing away", async () => {
+    const nestId = await s.nest(owner, "Nothing gone");
+    await s.member(owner, nestId, reader, "read");
+    await s.note(owner, nestId, "Stays");
+    expect((await changes(s, nestId, longAgo(), reader)).deleted).toBeNull();
   });
 
-  it("EX-2 a read-only key of someone who may write is told too, without who", async () => {
-    const nestId = await s.nest(owner, "Synced by a key");
+  it("EX-2 a read-only key of someone who may write gets null too, and the writer still gets the list", async () => {
+    const nestId = await s.nest(owner, "Synced by the owner's key");
     const id = await s.note(owner, nestId, "Old draft");
     const key = await s.ok("POST", "/auth/keys", { label: "sync", nest_id: nestId, capability: "read" }, owner);
     await remove(nestId, id);
     const got = await changes(s, nestId, longAgo(), { apiKey: key.api_key });
-    expect(ids(got.deleted)).toEqual([id]);
-    expect(JSON.stringify(got.deleted)).not.toContain(owner.email);
-  });
-
-  it("EX-2 access: a draft they were never shown is not named, a published note is", async () => {
-    const nestId = await s.nest(owner, "Under review");
-    await s.member(owner, nestId, reader, "read");
-    const page = await s.note(owner, nestId, "Published page");
-    await s.ok("PATCH", `/nests/${nestId}/settings`, { stewardship_enabled: true }, owner);
-    const draft = await s.note(owner, nestId, "Secret reorganisation");
-    expect(await canOpen(nestId, page, reader)).toBe(true);
-    expect(await canOpen(nestId, draft, reader)).toBe(false);
-    await remove(nestId, page);
-    await remove(nestId, draft);
-
-    const got = await changes(s, nestId, longAgo(), reader);
-    expect(ids(got.deleted)).toEqual([page]);
-    expect(JSON.stringify(got)).not.toContain(draft);
-    expect(ids((await changes(s, nestId, longAgo(), owner)).deleted).sort()).toEqual([page, draft].sort());
-  });
-
-  it("EX-2 access: a pending draft proposed from chat and a Memory rule are not named", async () => {
-    const nestId = await s.nest(owner, "Hidden notes");
-    await s.member(owner, nestId, reader, "read");
-    const plain = await s.note(owner, nestId, "Plain note");
-    const proposed = await s.note(owner, nestId, "Proposed from chat");
-    const rule = await s.note(owner, nestId, "Forget old leads", { type: "agent", folder: "agents/memory" });
-    const db = await s.db();
-    const p = randomUUID();
-    await db.run(
-      "INSERT INTO surface_proposals (id, window_id, binding_id, nest_id, card_kind, state, expires_at) VALUES (?, 'w1', 'b1', ?, 'single', 'posted', '2999-01-01')",
-      [p, nestId],
-    );
-    await db.run(
-      "INSERT INTO surface_proposal_items (id, proposal_id, nest_id, node_id, item_kind, op, target_folder, state) VALUES (?, ?, ?, ?, 'document', 'new', '', 'pending')",
-      [randomUUID(), p, nestId, proposed],
-    );
-    for (const hidden of [proposed, rule]) expect(await canOpen(nestId, hidden, reader), hidden).toBe(false);
-    for (const id of [plain, proposed, rule]) await remove(nestId, id);
-    expect(ids((await changes(s, nestId, longAgo(), reader)).deleted)).toEqual([plain]);
-  });
-
-  it("EX-2 access: notes deleted before they joined are not named, one deleted right after is", async () => {
-    const nestId = await s.nest(owner, "Joined late");
-    const before = await s.note(owner, nestId, "Before you came");
-    const after = await s.note(owner, nestId, "While you were here");
-    // Same second on purpose: join times are kept to the second.
-    await remove(nestId, before);
-    await s.member(owner, nestId, reader, "read");
-    await remove(nestId, after);
-    expect(ids((await changes(s, nestId, longAgo(), reader)).deleted)).toEqual([after]);
-  });
-
-  it("EX-2 access: a deletion kept without who could read it answers null, never a name and never an empty list", async () => {
-    const nestId = await s.nest(owner, "Older server");
-    await s.member(owner, nestId, reader, "read");
-    // A tombstone as the server wrote it before this change.
-    await (await s.db()).run("INSERT INTO node_deletions (nest_id, node_id, deleted_by, deleted_at) VALUES (?, ?, ?, ?)", [
-      nestId,
-      "nodes/long-gone",
-      owner.email,
-      new Date().toISOString(),
-    ]);
-    const got = await changes(s, nestId, longAgo(), reader);
-    // null means what it means today: "I can't say, compare the ids yourself".
     expect(got.deleted).toBeNull();
-    expect(JSON.stringify(got)).not.toContain("long-gone");
-    expect(ids((await changes(s, nestId, longAgo(), owner)).deleted)).toEqual(["nodes/long-gone"]);
-  });
-
-  it("EX-2 access: someone who only visits a public nest still gets null", async () => {
-    const nestId = await s.nest(owner, "Open to all");
-    const id = await s.note(owner, nestId, "Was public");
-    await s.ok("PATCH", `/nests/${nestId}/visibility`, { visibility: "public", acknowledge_public: true }, owner);
-    await remove(nestId, id);
-    for (const who of [outsider, undefined]) {
-      const got = await changes(s, nestId, longAgo(), who);
-      expect(got.deleted).toBeNull();
-      expect(JSON.stringify(got)).not.toContain(id);
-    }
+    expect(JSON.stringify(got)).not.toContain(id);
+    const full = (await changes(s, nestId, longAgo(), owner)).deleted!;
+    expect(full).toEqual([{ id, deleted_by: owner.email, deleted_at: expect.any(String) }]);
   });
 
   it("EX-2 access: someone given one note is never told about the others", async () => {
@@ -266,23 +235,5 @@ onEachDatabase("PO-2082 EX-2 a read-only member learns which notes are gone", (s
     await remove(nestId, other);
     const r = await jsonRequest(s.app, "GET", `/nests/${nestId}/changes?since=${encodeURIComponent(longAgo())}`, undefined, outsider.apiKey);
     expect(JSON.stringify(r.data)).not.toContain(other);
-  });
-
-  it("deleting a note doesn't cost more for every reader the nest has", async () => {
-    const cost = async (nestId: string) => {
-      const made: string[] = [];
-      for (let i = 0; i < 4; i++) made.push(await s.note(owner, nestId, `Throwaway ${i}`));
-      await settleSeals();
-      return s.statements(async () => {
-        await remove(nestId, made.pop()!);
-        await settleSeals();
-      });
-    };
-    const one = await s.nest(owner, "One reader");
-    await s.member(owner, one, reader, "read");
-    const many = await s.nest(owner, "Nine readers");
-    await s.member(owner, many, reader, "read");
-    for (let i = 0; i < 8; i++) await s.member(owner, many, await s.register(`reader${i}@gone.test`), "read");
-    expect(await cost(many)).toBeLessThan((await cost(one)) + 8);
   });
 });
