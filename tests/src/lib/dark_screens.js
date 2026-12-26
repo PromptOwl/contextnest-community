@@ -185,10 +185,18 @@ const onDoc = (p) => p.getByTestId('document-page');
 /** The document's own text, in the editor (its owner's) or not. */
 const body = (p) => p.locator('[data-testid="document-page"] .ProseMirror, [data-testid="document-view-surface"]').filter({ visible: true }).first();
 
+/** In the chat across nests: the button that opens its list in a narrow window; and a channel somebody wrote in. */
+const openList = (p) => p.getByTestId('chat-open-sidebar').or(p.getByTestId('one-chat-open-list')).filter({ visible: true }).first();
+const gardenOf = async (p) => {
+  await p.getByTestId('one-chat-channel').filter({ hasText: 'garden' }).first().click();
+  await p.getByTestId('chat-post').filter({ hasText: 'The beans are up' }).first().waitFor(LOAD);
+};
+
 /**
  * name, url: what it is and where. ready(page, world): the locator that says
  * it is there. before: stand-ins. act: the steps to the dialog or menu; may
  * return a locator to wait for. probe: options for the measuring.
+ * width: the window's, when not a laptop's.
  * as: 'nobody' for a person who is not signed in, or another role.
  */
 export const SCREENS = {
@@ -227,6 +235,13 @@ export const SCREENS = {
     { name: 'Chat: who is in the channel', url: (w) => nest(w, '/chat?channel=general'), ready: (p) => p.getByTestId('chat-members-open'), act: async (p) => { await p.getByTestId('chat-members-open').click(); return p.getByTestId('member-row').first(); } },
     { name: 'Chat: saved messages', url: (w) => nest(w, '/chat?channel=general'), ready: (p) => p.getByTestId('chat-saved'), act: async (p) => { await p.getByTestId('chat-saved').getByRole('button').click(); return p.getByTestId('saved-row').first(); } },
     { name: 'Chat: pinned messages', url: (w) => nest(w, '/chat?channel=general'), ready: (p) => p.getByTestId('pins-button'), act: async (p) => { await p.getByTestId('pins-button').click(); return p.getByTestId('pins-panel'); } },
+    {
+      name: 'Chat across nests: a channel, with words in the message box', url: () => '/chat', ready: (p) => p.getByTestId('one-chat-list'),
+      act: async (p) => { await gardenOf(p); await p.getByTestId('chat-composer').last().getByRole('textbox').fill('A few words of my own'); },
+    },
+    // As narrow as a pane of another program's window: the list is a sheet over the talk.
+    { name: 'Chat across nests: 700 wide, its list open', width: 700, url: () => '/chat', ready: openList, act: async (p) => { await openList(p).click(); return p.getByTestId('one-chat-list'); } },
+    { name: 'Chat across nests: 700 wide', width: 700, url: () => '/chat', ready: openList, act: async (p) => { await openList(p).click(); await gardenOf(p); } },
     { name: 'Chat: searching messages', url: (w) => nest(w, '/chat?channel=general'), ready: (p) => p.getByTestId('chat-search').first(), act: async (p) => { await p.getByTestId('chat-search').first().fill('beans'); await p.getByTestId('chat-search-messages').click(); return p.getByTestId('search-hit').first(); } },
     { name: "Chat: the nest agent's cards", before: stubAgentCards, url: (w) => nest(w, '/chat?channel=garden'), ready: (p) => p.getByTestId('suggestion-card').first() },
   ],

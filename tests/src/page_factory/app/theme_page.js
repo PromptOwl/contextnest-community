@@ -83,6 +83,8 @@ class ThemePage {
   async expectLook(look, message = `the page is ${look}`) {
     await expect.poll(() => this.isDark(), { message: `${message}: <html class="dark">`, timeout: 5_000 }).toBe(look === 'dark');
     await expect.poll(() => this.lightness(), { message: `${message}: the color behind the page`, timeout: 5_000 })[look === 'dark' ? 'toBeLessThan' : 'toBeGreaterThan'](look === 'dark' ? 0.2 : 0.9);
+    // The browser's own scroll bars and controls follow too.
+    if (look === 'dark') expect(await this.page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), `${message}: color-scheme`).toContain('dark');
   }
 }
 

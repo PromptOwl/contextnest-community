@@ -277,6 +277,12 @@ test.describe('Dark theme', { tag: ['@regression', '@area-agent-team-stream-and-
     expect(await stored(t.page), 'what this browser keeps').toBeNull();
     await t.page.goto('/chat?theme=dark');
     await t.expectLook('dark', 'the chat across nests');
+    await t.page.getByTestId('one-chat-channel').filter({ hasText: 'garden' }).first().click(LOAD);
+    await expect(t.page.getByTestId('chat-title')).toContainText('garden', LOAD);
+    await t.expectLook('dark', 'the chat across nests, another channel');
+    await t.page.reload();
+    await expect(t.page.getByTestId('chat-composer').last()).toBeVisible(LOAD);
+    await t.expectLook('dark', 'the chat across nests, after a reload');
     await t.open();
     await t.expectLook('light', 'the next page, without it');
     await t.expectChosen('Light');

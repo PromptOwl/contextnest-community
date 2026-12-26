@@ -61,7 +61,7 @@ test.describe('Dark theme: every screen', { tag: ['@regression', '@area-agent-te
       if (screen.needs && !screen.needs(w)) continue;
       await test.step(screen.name, async () => {
         const context = await browser.newContext({
-          viewport: WINDOW,
+          viewport: { ...WINDOW, width: screen.width ?? WINDOW.width },
           reducedMotion: 'reduce',
           ...(screen.as === 'nobody' ? {} : { storageState: samples[screen.as ?? 'primary_user'].path }),
         });
