@@ -3478,7 +3478,7 @@ export function DocumentEditor({
                         aria-label="Title"
                         aria-invalid={touched && !title.trim() ? true : undefined}
                         data-testid="document-editor-title"
-                        className={`block w-full bg-transparent text-4xl font-bold leading-tight tracking-tight text-foreground outline-none placeholder:text-muted-foreground/50 disabled:opacity-100${touched && !title.trim() ? " placeholder:text-destructive/60" : ""
+                        className={`block w-full bg-transparent text-4xl font-bold leading-tight tracking-tight text-foreground outline-none placeholder:text-muted-foreground/50 dark:placeholder:text-muted-foreground/70 disabled:opacity-100${touched && !title.trim() ? " placeholder:text-destructive/60" : ""
                           }`}
                       />
                   )}

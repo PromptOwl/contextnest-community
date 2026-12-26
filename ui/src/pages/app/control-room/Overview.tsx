@@ -151,7 +151,7 @@ export function Overview({
             right={
               <div className="flex items-center gap-3 text-sm text-muted-foreground" aria-hidden>
                 <span className="inline-flex items-center gap-1.5">
-                  <i className="h-2.5 w-2.5 rounded-sm bg-zinc-300" />
+                  <i className="h-2.5 w-2.5 rounded-sm bg-zinc-300 dark:bg-zinc-500" />
                   No proposal
                 </span>
                 <span className="inline-flex items-center gap-1.5">

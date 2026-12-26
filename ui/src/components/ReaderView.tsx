@@ -10,6 +10,7 @@ import { extractHeadings } from "@/lib/toc";
 import { folderCollapsed } from "@/lib/nest-overview";
 import { breadcrumbFor, commonRootFolder, neighbours, readingOrder, resolveWikiTarget, sectionLabel, stripLeadingTitle, displayTitle, orderWithinFolder, ancestorsOf, READER_SIDE_COLUMN_CLASS, READER_CARD_CLASS, searchNodes } from "@/lib/reader";
 import { relTime } from "@/lib/dates";
+import { useLook } from "@/lib/theme";
 import { brandingToCssVars, brandedDocumentTitle, cssUrl, isBranded, type NestBranding } from "@/lib/branding";
 
 /**
@@ -77,6 +78,7 @@ export function ReaderView({
   branding = null,
 }: ReaderViewProps) {
   const branded = isBranded(branding);
+  const look = useLook();
   const homeNode = useMemo(() => {
     const designated = pickHomeNode(nodes, readerHomeNode);
     if (designated) return designated;
@@ -457,7 +459,7 @@ export function ReaderView({
     <div
       data-reader-branded=""
       style={{
-        ...(brandingToCssVars(branding, readerTheme()) as CSSProperties),
+        ...(brandingToCssVars(branding, look) as CSSProperties),
         ...(showBanner ? ({ "--reader-banner": "11rem" } as CSSProperties) : {}),
       }}
     >
@@ -466,11 +468,6 @@ export function ReaderView({
       {grid}
     </div>
   );
-}
-
-/** "dark" when the app shell is in dark mode (a `.dark` class on <html>). */
-function readerTheme(): "light" | "dark" {
-  return typeof document !== "undefined" && document.documentElement.classList.contains("dark") ? "dark" : "light";
 }
 
 /**

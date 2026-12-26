@@ -469,7 +469,7 @@ function NestList() {
               <CardTitle className="text-lg break-words">{heading}</CardTitle>
               <CardDescription>
                 Running at{" "}
-                <code className="text-xs bg-white/60 px-1.5 py-0.5 rounded font-mono">
+                <code className="text-xs bg-background/60 px-1.5 py-0.5 rounded font-mono">
                   {serverUrl}
                 </code>
                 <CopyButton text={serverUrl} variant="ghost" className="ml-1 h-6 px-1.5" />
@@ -1831,7 +1831,7 @@ function ClientHint({
   mono?: boolean;
 }) {
   return (
-    <div className="flex items-start gap-2 p-2 rounded bg-white/40">
+    <div className="flex items-start gap-2 p-2 rounded bg-background/40">
       <div className="text-muted-foreground mt-0.5">{icon}</div>
       <div className="min-w-0">
         <div className="font-medium text-foreground">{title}</div>

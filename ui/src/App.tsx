@@ -63,6 +63,7 @@ import {
 } from "./lib/nest-caps";
 import hootieIcon from "./assets/hootie.svg";
 import { ReaderBrandFooter } from "./components/ReaderBrandFooter";
+import { useLook } from "./lib/theme";
 import { brandingToCssVars, isBranded, type NestBranding } from "./lib/branding";
 import { ACCOUNT_TRIGGER_SIDEBAR, AccountTriggerBody, ROW, ROW_ICON, ROW_IDLE } from "./components/rail/RailParts";
 import { Shield, Info, ChevronDown, LogOut, BookOpen, Activity, Search, FileText, Keyboard, PanelLeft, ChevronRight, UserRound, Settings, ArrowLeftRight } from "lucide-react";
@@ -303,6 +304,7 @@ const historyKey = (path: string, view: View): string =>
 let ssoErrorHandled = false;
 
 export default function App() {
+  const look = useLook();
   const {
     authMode,
     logoUrl,
@@ -1663,7 +1665,7 @@ export default function App() {
   // shell renders exactly as before.
   const readerBrand = readerMode && isBranded(nestBranding) ? nestBranding : null;
   const readerBrandVars = readerBrand
-    ? (brandingToCssVars(readerBrand, document.documentElement.classList.contains("dark") ? "dark" : "light") as CSSProperties)
+    ? (brandingToCssVars(readerBrand, look) as CSSProperties)
     : undefined;
   const readerHeaderStyle =
     readerBrand?.header_bg_color

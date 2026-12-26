@@ -33,6 +33,7 @@ import { nestRelation, nestRelationText } from "../lib/dashboard-scope";
 import { ANON_USER_ID } from "../lib/constants";
 import { useAuth } from "../auth/AuthContext";
 import { navRail, navRailStyle } from "../lib/nav-color";
+import { useLook } from "../lib/theme";
 import { ROW, ROW_ACTIVE, ROW_ICON, ROW_IDLE, RailBrand, RailFooter, RailNestHeading, RailRow } from "./rail/RailParts";
 import {
   folderAncestors,
@@ -139,7 +140,8 @@ export function DocumentSidebar({
       className="flex h-full flex-col text-sm text-foreground"
       // The rail's color: the admin's (Server settings → Basic, PO-1430) or
       // the default navy. One color re-points every token the rail reads.
-      style={navRailStyle(rail)}
+      style={navRailStyle(rail, useLook())}
+      data-nav-pale={rail.pale ? "" : undefined}
       data-nav-color={rail.custom ? rail.background : "default"}
       data-testid="document-sidebar"
     >
@@ -207,7 +209,7 @@ export function DocumentSidebar({
             onChange={(e) => setNestFilter(e.target.value)}
             placeholder="Filter nests"
             aria-label="Filter nests"
-            className="h-8 w-full rounded-md border border-border bg-background pl-7 pr-2 text-sm outline-none focus:ring-1 focus:ring-ring"
+            className="h-8 w-full rounded-md border border-input bg-background pl-7 pr-2 text-sm outline-none focus:ring-1 focus:ring-ring"
             data-testid="document-sidebar-nest-filter"
           />
         </div>
@@ -483,7 +485,7 @@ function NestTree({
           )}
           <span className="truncate">{node.label}</span>
           {node.total > 0 && (
-            <span className="ml-auto text-[10px] tabular-nums opacity-70">{node.total}</span>
+            <span className="ml-auto text-[10px] tabular-nums opacity-70 dark:opacity-100">{node.total}</span>
           )}
         </button>
           {onNewDocument && (

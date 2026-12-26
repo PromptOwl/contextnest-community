@@ -58,7 +58,7 @@ export function NestPinButton({ nestId, nest: given, variant, className }: Props
               // the rest offer it on hover or keyboard focus — and always on a
               // touch screen (the phone drawer), which has no hover.
               pinned
-                ? "text-amber-500"
+                ? "text-amber-500 dark:[[data-nav-color^='#']_&]:text-current"
                 : "opacity-0 group-hover:opacity-100 focus:opacity-100 [@media(hover:none)]:opacity-60",
             )
           : cn(

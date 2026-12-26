@@ -59,7 +59,7 @@ export function useNestNodes(nestId: string | undefined) {
 }
 
 const TOGGLE_CLASS =
-  "wiki-embed-toggle ml-0.5 inline-flex h-4 w-4 items-center justify-center rounded border border-border align-middle text-muted-foreground hover:bg-accent hover:text-foreground";
+  "wiki-embed-toggle ml-0.5 inline-flex h-4 w-4 items-center justify-center rounded border border-input align-middle text-muted-foreground hover:bg-accent hover:text-foreground";
 
 /** The + / − beside a link (read view). The editor draws the same button as a widget (toggleElement). */
 export function EmbedToggle({ id, open, onToggle }: { id: string; open: boolean; onToggle: () => void }) {

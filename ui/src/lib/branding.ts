@@ -48,8 +48,8 @@ const HEX_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp)$/i;
 const ASSET_NAME_RE = /^[0-9a-f-]{36}\.(?:png|jpe?g|gif|webp)$/;
 
-/** Page / card backgrounds per theme (index.css `--background`, zinc-950). */
-const PAGE_BG: Record<BrandingTheme, string> = { light: "#ffffff", dark: "#09090b" };
+/** Page / card backgrounds per theme (index.css `--background`). */
+const PAGE_BG: Record<BrandingTheme, string> = { light: "#ffffff", dark: "#1e1b4b" };
 
 export function normalizeHex(v: unknown): string | null {
   if (typeof v !== "string" || !HEX_RE.test(v)) return null;
@@ -164,6 +164,13 @@ export function brandingToCssVars(
     const wash = mixHex(accent, base, theme === "light" ? 0.12 : 0.22);
     vars["--reader-accent"] = accent;
     vars["--reader-accent-fg"] = readableForeground(accent);
+    if (theme === "dark" && relativeLuminance(accent) > 0.4) {
+      // A pale banner glares on a dark page: there it is a deep shade of the
+      // same hue. At 24% white text clears 4.5:1 on every hue.
+      const [hue, saturation] = hexToHslTriplet(accent).split(" ");
+      vars["--reader-accent"] = `hsl(${hue} ${saturation} 24%)`;
+      vars["--reader-accent-fg"] = "#ffffff";
+    }
     vars["--reader-accent-text"] = text;
     vars["--primary"] = hexToHslTriplet(text);
     vars["--primary-foreground"] = hexToHslTriplet(readableForeground(text));

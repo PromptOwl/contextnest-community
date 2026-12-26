@@ -154,7 +154,7 @@ export function PickList<T>({
                       filterId === f.id ? "border-primary bg-primary text-primary-foreground" : "hover:bg-muted",
                     )}
                   >
-                    {f.label} <span className="opacity-70">{count}</span>
+                    {f.label} <span className="opacity-70 dark:opacity-100">{count}</span>
                   </button>
                 );
               })}

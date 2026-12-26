@@ -25,6 +25,7 @@ import {
   RailNestHeading,
   RailRow,
 } from "@/components/rail/RailParts";
+import { useLook } from "../../../lib/theme";
 import { DEFAULT_NAV_COLOR, NAV_PALETTE, navColorError, navRail, navRailStyle } from "../../../lib/nav-color";
 
 export function NavColorField({
@@ -151,7 +152,8 @@ export function NavColorField({
         <figcaption className="text-xs font-medium text-muted-foreground">Preview</figcaption>
         <div
           className="flex h-[26rem] w-64 max-w-full flex-col overflow-hidden rounded-lg border text-sm text-foreground shadow-sm"
-          style={navRailStyle(rail)}
+          style={navRailStyle(rail, useLook())}
+          data-nav-pale={rail.pale ? "" : undefined}
           aria-hidden
           {...{ inert: "" }}
           data-testid="nav-color-preview"
