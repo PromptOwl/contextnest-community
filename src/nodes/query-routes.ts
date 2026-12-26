@@ -31,6 +31,7 @@ import {
   isMarkdownFormat,
 } from "./markdown-export.js";
 import { resolveExportBody, resolveReadableBody } from "./readable-body.js";
+import { deletionsToldTo } from "../governance/deletion-readers.js";
 import { isStewardshipEnabled } from "../nests/service.js";
 import { countThreadsByNode } from "../annotations/service.js";
 import { permissionLevel, isPublicReader, readsApprovedOnly } from "../shared/access.js";
@@ -57,6 +58,12 @@ import { serverRunNodeIds } from "../metacognition/store.js";
 
 export const queryRoutes = new Hono<AuthEnv>();
 
+/** How far GET /changes sets `now` back. A save is stamped before it is
+ *  committed, an approval to the second and by the database's clock, so a
+ *  change can appear a little later than its own time. Seeing one twice is
+ *  harmless; missing it is not. */
+const CHANGES_OVERLAP_MS = 10_000;
+
 // GET /nests/:nestId/changes?since=<ISO>&include_content=1
 // Sync primitive for external mirrors (GitHub, GitBook): everything that
 // changed after a point in time, in one deterministic call — created and
@@ -76,6 +83,10 @@ queryRoutes.get("/changes", async (c) => {
   const includeContent = ["1", "true"].includes(
     c.req.query("include_content") || "",
   );
+
+  // Taken before anything is read, and set back: what is saved while this
+  // answer is put together must come with the next one.
+  const now = new Date(Date.now() - CHANGES_OVERLAP_MS).toISOString();
 
   // Bodies only when the caller asked to mirror them — otherwise this is a
   // metadata diff and the DB index answers it without touching the vault.
@@ -147,35 +158,30 @@ queryRoutes.get("/changes", async (c) => {
     else if (publishedSince.has(n.id)) updated.push(summarize(n));
   }
 
-  // deleted[] is write+ only. Tombstones bypass the per-node read gates
-  // (the doc is gone, so filterAccessible can't vouch for it) — a read-tier
-  // or public caller could otherwise learn node ids and deleter emails for
-  // docs they were never allowed to see. `null` (not []) tells read-tier
-  // mirrors "not available at your access level — reconcile by id diff",
-  // so silence is never mistaken for "no deletions".
-  const canSeeDeleted =
+  // Tombstones bypass the per-node read gates (the doc is gone, so
+  // filterAccessible can't vouch for it). Write+ sees them all, and who
+  // deleted. Read tier is told only about docs they could read at the time,
+  // and never who. `null` (not []) says "not available to you — reconcile by
+  // id diff", so silence is never mistaken for "no deletions".
+  const seesAll =
     permissionLevel(c.get("nestPermission")) >= permissionLevel("write");
-  let deleted: Array<{
-    id: string;
-    deleted_by: string | null;
-    deleted_at: string;
-  }> | null = null;
-  if (canSeeDeleted) {
-    // Tombstones newer than `since`, minus anything that now exists again
-    // (delete → recreate lands in created[], not deleted[]).
-    const rows = (await db.all(
-      "SELECT node_id, deleted_by, deleted_at FROM node_deletions WHERE nest_id = ? AND deleted_at > ?",
-      [nestId, new Date(sinceMs).toISOString()],
-    )) as Array<{ node_id: string; deleted_by: string | null; deleted_at: string }>;
-    const liveIds = new Set(all.map((n) => n.id));
-    deleted = rows
-      .filter((r) => !liveIds.has(r.node_id))
-      .map((r) => ({ id: r.node_id, deleted_by: r.deleted_by, deleted_at: r.deleted_at }));
-  }
+  // Tombstones newer than `since`, minus anything that now exists again
+  // (delete → recreate lands in created[], not deleted[]).
+  const liveIds = new Set(all.map((n) => n.id));
+  const gone = publicReader
+    ? []
+    : ((await db.all(
+        `SELECT node_id, deleted_by, deleted_at${seesAll ? "" : ", readers_json"} FROM node_deletions WHERE nest_id = ? AND deleted_at > ?`,
+        [nestId, new Date(sinceMs).toISOString()],
+      )) as Array<{ node_id: string; deleted_by: string | null; deleted_at: string; readers_json: string | null }>
+      ).filter((r) => !liveIds.has(r.node_id));
+  const told = seesAll ? gone : await deletionsToldTo(nestId, userId, gone);
+  const deleted =
+    told?.map((r) => ({ id: r.node_id, deleted_by: seesAll ? r.deleted_by : null, deleted_at: r.deleted_at })) ?? null;
 
   return c.json({
     since: new Date(sinceMs).toISOString(),
-    now: new Date().toISOString(),
+    now,
     created,
     updated,
     deleted,

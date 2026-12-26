@@ -3289,6 +3289,32 @@ export function runMigrations(db: Database.Database): void {
     db.exec("CREATE INDEX IF NOT EXISTS idx_node_index_assignee ON node_index(assignee, nest_id)");
     recordMigration("129_node_index_assignee");
   }
+
+  // 133: who could read a document when it was deleted (PO-2082), as a JSON
+  //   list of user ids. Everything else that said so is purged with the
+  //   document. NULL = not known, as for every deletion before this one.
+  if (!hasMigration("133_deletion_readers")) {
+    addColumnsIfMissing(db, [["node_deletions", "readers_json", "TEXT"]]);
+    recordMigration("133_deletion_readers");
+  }
+
+  // 134: a message's nonce (PO-2133). Its author's client names the message,
+  //   so sending it again finds the one that is there. The key is what makes
+  //   two requests at the same moment one message, on any number of servers.
+  //   The row is written before its message, in the same transaction.
+  if (!hasMigration("134_message_nonces")) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS message_nonces (
+        nest_id TEXT NOT NULL REFERENCES nests(id) ON DELETE CASCADE,
+        node_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        nonce TEXT NOT NULL,
+        comment_id TEXT NOT NULL UNIQUE REFERENCES annotation_comments(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+        PRIMARY KEY (nest_id, node_id, user_id, nonce)
+      );
+    `);
+    recordMigration("134_message_nonces");
+  }
 }
 
 /**
