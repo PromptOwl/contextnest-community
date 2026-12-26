@@ -127,6 +127,7 @@ export function dropMessage(nonce: string): void {
 
 /** Signing out, or somebody else signing in: nothing more is sent. */
 export function clearOutbox(): void {
+  outbox.forEach((m) => toast.dismiss(m.nonce));
   set([]);
 }
 

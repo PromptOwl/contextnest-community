@@ -16,7 +16,7 @@ let drafts: typeof import("./chat-drafts");
 let onlineManager: (typeof import("@tanstack/react-query"))["onlineManager"];
 let sent: Array<{ body: string; client: { nonce: string } }>;
 let sentBy: Array<string | undefined>;
-let toasts: string[];
+let toasts: Map<string, string>;
 let answers: Array<() => Promise<Response>>;
 /** The server; `knows`: it gives the nonce back. */
 let knows: boolean;
@@ -38,8 +38,8 @@ beforeEach(async () => {
   sentBy = [];
   answers = [];
   knows = true;
-  toasts = [];
-  vi.doMock("sonner", () => ({ toast: { error: (title: string, o: { description: string }) => toasts.push(`${title}: ${o.description}`), dismiss: () => {} } }));
+  toasts = new Map();
+  vi.doMock("sonner", () => ({ toast: { error: (title: string, o: { id: string; description: string }) => toasts.set(o.id, `${title}: ${o.description}`), dismiss: (id: string) => toasts.delete(id) } }));
   vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
     sentBy.push((init.headers as Record<string, string>)["X-CN-Sent-By"]);
     const body = JSON.parse(init.body as string);
@@ -110,7 +110,10 @@ describe("PO-1540 sending", () => {
     answers = [refuse(403, "This channel is archived.")];
     say("Lunch?");
     await settle();
-    expect(toasts).toEqual(["A message in general was not sent: “Lunch?” This channel is archived."]);
+    expect([...toasts.values()]).toEqual(["A message in general was not sent: “Lunch?” This channel is archived."]);
+    // Signing out: the notice holds the words, so it goes with the message.
+    send.clearOutbox();
+    expect(toasts.size).toBe(0);
   });
 
   it("EX-B5 every try says whose message it is; when the server refuses because of that, it is asked no more and the page finds out who is signed in", async () => {
