@@ -68,6 +68,8 @@ function useTabVisible(): boolean {
 const useOnline = () => useSyncExternalStore((l) => onlineManager.subscribe(l), () => onlineManager.isOnline(), () => true);
 
 const message = (e: unknown): string => (e as Error | undefined)?.message || "Something went wrong";
+/** Not reached, or something in between says it was not. */
+const noAnswer = (e: unknown): boolean => !!e && [undefined, 502, 503, 504].includes(status(e));
 const status = (e: unknown): number | undefined => (e as api.ApiError | undefined)?.status;
 
 /** A conversation as the page reads a channel: the same row shape, so one
@@ -337,10 +339,11 @@ export function useChannels(nestId: string, selected: string | null, threadId: s
     // Replying reopens a resolved thread, and a status change is not a message.
     const reopened = sent.some((m) => held.posts.some((p) => p.id === m.thread && p.status === "resolved"));
     void (reopened ? rereadOpen() : pullNew()).then(() => {
-      // Read, and not among what is on screen (deleted meanwhile).
-      if (!guard.current.running(JSON.stringify(timelineKey))) setTimeout(() => sent.forEach((m) => dropMessage(m.nonce)));
+      // Read, and not among what is on screen (deleted meanwhile). A read that
+      // failed or waits for the network leaves the list invalidated.
+      if (!guard.current.running(JSON.stringify(timelineKey)) && !qc.getQueryState(timelineKey)?.isInvalidated) setTimeout(() => sent.forEach((m) => dropMessage(m.nonce)));
     });
-  }, [outgoing, held, replies, pullNew, rereadOpen, timelineKey]);
+  }, [qc, outgoing, held, replies, pullNew, rereadOpen, timelineKey]);
 
   // ── Mark read: on open, and when messages arrive while open and visible ──
   const marking = useRef<string | null>(null);
@@ -481,9 +484,9 @@ export function useChannels(nestId: string, selected: string | null, threadId: s
       retry: () => void list.refetch(),
       /** Changes on every poll, so "2m ago" labels keep moving while visible. */
       refreshedAt: list.dataUpdatedAt,
-      /** No network, or a read has failed since the last that succeeded
+      /** No network, or nobody answered since the last read that succeeded
        *  (AC-C3-09): the page says so, with when it last heard from the server. */
-      lag: { stale: !!list.data && (!online || list.isError || list.failureCount > 0), lastSuccessAt: list.dataUpdatedAt || null },
+      lag: { stale: !!list.data && (!online || noAnswer(list.failureReason)), lastSuccessAt: list.dataUpdatedAt || null },
     },
     conversations: {
       rows: convRows,

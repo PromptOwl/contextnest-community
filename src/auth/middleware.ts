@@ -86,6 +86,18 @@ export const writeCredential = (c: Context<any>): { keyId: string | null; agentS
 });
 
 /**
+ * The page may say whose request this is, by user id (`X-CN-Sent-By`,
+ * PO-1540): the session cookie can become another person's in another window
+ * while a message waits. The header can only refuse: it signs nobody in and
+ * never changes who a request acts as. The answer does not say who is signed in.
+ */
+export function refuseOtherPerson(c: Context<any>, userId: string): Response | null {
+  const sentBy = c.req.header("X-CN-Sent-By");
+  if (sentBy === undefined || sentBy === userId) return null;
+  return c.json({ error: "Somebody else is signed in now.", code: "other_person" }, 409);
+}
+
+/**
  * Two transports accepted:
  *
  *   1. Browser session cookie (`cnst_session=...`). Preferred for the
@@ -106,6 +118,8 @@ export const authMiddleware = createMiddleware<AuthEnv>(async (c, next) => {
   if (sessionId) {
     const userId = await resolveSession(sessionId);
     if (userId) {
+      const refused = refuseOtherPerson(c, userId);
+      if (refused) return refused;
       c.set("userId", userId);
       c.set("nestScope", null);
       // Cookie sessions carry no API key — a pending row raised by the browser

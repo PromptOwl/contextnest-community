@@ -15,6 +15,8 @@ let send: typeof import("./chat-send");
 let drafts: typeof import("./chat-drafts");
 let onlineManager: (typeof import("@tanstack/react-query"))["onlineManager"];
 let sent: Array<{ body: string; client: { nonce: string } }>;
+let sentBy: Array<string | undefined>;
+let toasts: string[];
 let answers: Array<() => Promise<Response>>;
 /** The server; `knows`: it gives the nonce back. */
 let knows: boolean;
@@ -33,9 +35,13 @@ beforeEach(async () => {
     removeItem: (k: string) => void kept.delete(k),
   });
   sent = [];
+  sentBy = [];
   answers = [];
   knows = true;
+  toasts = [];
+  vi.doMock("sonner", () => ({ toast: { error: (title: string, o: { description: string }) => toasts.push(`${title}: ${o.description}`), dismiss: () => {} } }));
   vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+    sentBy.push((init.headers as Record<string, string>)["X-CN-Sent-By"]);
     const body = JSON.parse(init.body as string);
     sent.push(body);
     const answer = answers.shift();
@@ -44,6 +50,7 @@ beforeEach(async () => {
     return new Response(JSON.stringify({ thread: { id: `t-${id}`, comments: [{ id, ...(knows ? { client: body.client } : {}) }] }, comment_id: id, mentions: [] }), { status: 201 });
   });
   ({ onlineManager } = await import("@tanstack/react-query"));
+  onlineManager.setOnline(true);
   drafts = await import("./chat-drafts");
   send = await import("./chat-send");
 });
@@ -90,11 +97,45 @@ describe("PO-1540 sending", () => {
     await settle();
     expect(send.outgoingMessages()[0]).toMatchObject({ state: "unknown", reason: "This channel is archived." });
     onlineManager.setOnline(false);
-    answers = [NEVER, NEVER];
+    answers = [NEVER, NEVER, refuse(502, "Bad gateway")];
     send.retryMessage(send.outgoingMessages()[0]);
     say("Surely not there");
+    say("Somebody answered");
     await settle();
-    expect(states()).toEqual([["Maybe there", "unknown"], ["Surely not there", "offline"]]);
+    expect(states()).toEqual([["Maybe there", "unknown"], ["Surely not there", "offline"], ["Somebody answered", "unknown"]]);
+    expect(send.outgoingMessages()[2].reason, "a 502 is not silence").toBe("The server had a problem.");
+  });
+
+  it("EX-A4 what fails when its conversation is not on screen is said in a notice", async () => {
+    answers = [refuse(403, "This channel is archived.")];
+    say("Lunch?");
+    await settle();
+    expect(toasts).toEqual(["A message in general was not sent: “Lunch?” This channel is archived."]);
+  });
+
+  it("EX-B5 every try says whose message it is; when the server refuses because of that, it is asked no more and the page finds out who is signed in", async () => {
+    const asked = vi.fn();
+    vi.stubGlobal("window", { dispatchEvent: asked });
+    send.setSender({ email: AT.me, id: "u-olivia" });
+    answers = [NEVER, async () => new Response(JSON.stringify({ error: "Somebody else is signed in now.", code: "other_person" }), { status: 409 })];
+    say("Olivia's words");
+    send.setSender({ email: "ed@fernhill.test", id: "u-ed" });
+    await settle();
+    expect(sentBy).toEqual(["u-olivia", "u-olivia"]);
+    expect(states()).toEqual([["Olivia's words", "unknown"]]);
+    expect(asked).toHaveBeenCalledOnce();
+  });
+
+  it("EX-B4 a lost answer, then the session ends: it stays a message under its name, not a draft", async () => {
+    answers = [NEVER, refuse(401, "Not signed in")];
+    say("Perhaps there");
+    say("never tried");
+    await settle();
+    expect(states()).toEqual([["Perhaps there", "unknown"]]);
+    expect(drafts.readChatDraft(AT)).toBe("never tried");
+    send.retryMessage(send.outgoingMessages()[0]);
+    await settle();
+    expect(sent[sent.length - 1].client.nonce).toBe(sent[0].client.nonce);
   });
 
   it("EX-B4 the session ends with messages waiting: all go back where they were written, in order, ahead of what was typed since", async () => {

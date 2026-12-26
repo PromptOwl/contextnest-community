@@ -1213,6 +1213,7 @@ authRoutes.get("/admin-status", async (c) => {
   // or Bearer key is present; tolerate anonymous callers.
   const callerId = await resolveCallerUserId(c);
   let me: {
+    id: string;
     email: string;
     name: string | null;
     is_admin: boolean;
@@ -1226,6 +1227,7 @@ authRoutes.get("/admin-status", async (c) => {
       | undefined;
     if (row) {
       me = {
+        id: callerId,
         email: row.email,
         name: row.name,
         is_admin: isServerAdminEmail(row.email),

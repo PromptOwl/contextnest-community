@@ -10,6 +10,7 @@ import { useQuery } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
 import { useAuth } from "../../auth/AuthContext";
 import { chatBadge } from "../../lib/chat-harness";
+import type { ApiError } from "../../lib/api";
 import { reads } from "../../lib/queries";
 
 export function useChatSummary() {
@@ -18,7 +19,10 @@ export function useChatSummary() {
     ...reads.chatUnread(),
     enabled: agentStreamEnabled && (authenticated || authMode === "open"),
     // No timer of its own: lib/work-events.ts says when to re-read it (PO-1681).
-    retry: false,
+    // Refused for asking too often (429): the next signal may be 90 s away,
+    // and until then no nest shows its chat, so ask again.
+    retry: (n, e) => (e as Partial<ApiError>).status === 429 && n < 6,
+    retryDelay: 5_000,
   });
 }
 

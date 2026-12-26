@@ -12,8 +12,8 @@ const SAYS: Record<OutgoingMessage["state"], string> = {
   waiting: "Sending…",
   sent: "",
   refused: "Not sent.",
-  offline: "Not sent. There is no connection.",
-  unknown: "The server did not answer. This may or may not have been sent.",
+  offline: "Not sent.",
+  unknown: "This may or may not have been sent.",
 };
 
 export function UnsentMessage({ message: m, people }: { message: OutgoingMessage; people: MentionMember[] }) {

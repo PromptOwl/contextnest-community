@@ -27,11 +27,12 @@ import { initAnalytics, identifyUser } from "../lib/analytics";
 import { setChannelsOn } from "../lib/queries";
 import { captureOAuthReturn, takeOAuthReturn } from "../lib/oauth-return";
 import { clearChatDrafts, keepOnlyChatDraftsOf } from "../lib/chat-drafts";
-import { clearOutbox } from "../lib/chat-send";
+import { clearOutbox, OTHER_PERSON_EVENT, setSender } from "../lib/chat-send";
 import { createIdentityTracker, hardReset } from "../lib/identity-switch";
 
 type AuthMode = "open" | "key" | null;
 type Me = {
+  id?: string;
   email: string;
   name: string | null;
   is_admin: boolean;
@@ -44,6 +45,7 @@ export interface AdminStatus {
 }
 
 export type LoginSuccessUser = {
+  id: string;
   email: string;
   name?: string | null;
   is_admin: boolean;
@@ -231,14 +233,17 @@ export function AuthProvider({ children }: PropsWithChildren) {
   }, []);
 
   useEffect(() => {
-    if (adminStatus?.me) keepOnlyChatDraftsOf(adminStatus.me.email);
+    if (adminStatus?.me) {
+      keepOnlyChatDraftsOf(adminStatus.me.email);
+      setSender(adminStatus.me);
+    }
     // Every path that sets adminStatus lands here, so a switch to another
     // person resets even when the sibling-tab refresh lost the seq race.
     if (identity.current.seen(adminStatus?.me?.email ?? null)) hardReset(window, "/");
     // Product analytics: tie events to this person by an email hash (no-op
     // when analytics is off); signing out forgets them.
     identifyUser(adminStatus?.me?.email ?? null);
-  }, [adminStatus?.me?.email]);
+  }, [adminStatus?.me?.email, adminStatus?.me?.id]);
 
   const refresh = useCallback(async () => {
     const mySeq = ++seqRef.current;
@@ -377,7 +382,9 @@ export function AuthProvider({ children }: PropsWithChildren) {
     };
     window.addEventListener("storage", onStorage);
     document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener(OTHER_PERSON_EVENT, onVisible);
     return () => {
+      window.removeEventListener(OTHER_PERSON_EVENT, onVisible);
       window.removeEventListener("storage", onStorage);
       document.removeEventListener("visibilitychange", onVisible);
     };
@@ -416,7 +423,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
         setAdminStatus((prev) => ({
           claimed: prev?.claimed ?? true,
           admin: prev?.admin ?? { email: user.email, name },
-          me: { email: user.email, name, is_admin: user.is_admin },
+          me: { id: user.id, email: user.email, name, is_admin: user.is_admin },
         }));
         setAuthenticated(true);
       }

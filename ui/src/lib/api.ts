@@ -818,7 +818,7 @@ export async function getAdminStatus() {
   return request<{
     claimed: boolean;
     admin: { email: string; name: string | null } | null;
-    me: { email: string; name: string | null; is_admin: boolean } | null;
+    me: { id?: string; email: string; name: string | null; is_admin: boolean } | null;
   }>("/auth/admin-status");
 }
 
@@ -3258,6 +3258,14 @@ export interface MessageClient {
   nonce: string;
 }
 
+/** How a message is sent. `sentBy`: the writer's user id; the server refuses
+ *  it (409 `other_person`) when somebody else is signed in by now. */
+export interface SendOptions {
+  signal: AbortSignal;
+  sentBy?: string;
+}
+const sending = ({ signal, sentBy }: Partial<SendOptions> = {}) => ({ signal, headers: sentBy ? { "X-CN-Sent-By": sentBy } : undefined });
+
 export interface AnnotationComment {
   id: string;
   author: string;
@@ -3379,11 +3387,11 @@ export async function createAnnotation(
     snapshotVersion?: number | null;
     client?: MessageClient;
   },
-  signal?: AbortSignal,
+  options?: SendOptions,
 ) {
   return request<{ thread: AnnotationThread; comment_id?: string; mentions?: PostedMention[] }>(
     `/nests/${nestId}/nodes/${nodeId}/annotations`,
-    { method: "POST", body: JSON.stringify(input), signal },
+    { method: "POST", body: JSON.stringify(input), ...sending(options) },
   );
 }
 
@@ -3415,11 +3423,11 @@ export async function replyAnnotation(
   threadId: string,
   body: string,
   client?: MessageClient,
-  signal?: AbortSignal,
+  options?: SendOptions,
 ) {
   return request<{ thread: AnnotationThread; comment_id?: string; mentions?: PostedMention[] }>(
     `/nests/${nestId}/nodes/${nodeId}/annotations/${threadId}/comments`,
-    { method: "POST", body: JSON.stringify({ body, client }), signal },
+    { method: "POST", body: JSON.stringify({ body, client }), ...sending(options) },
   );
 }
 

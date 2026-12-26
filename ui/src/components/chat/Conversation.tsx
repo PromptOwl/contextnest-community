@@ -16,7 +16,7 @@ import type { AgentHandle, ChannelMessage, ChannelPost, ChannelSummary } from ".
 import { channelLabel, holdsMessage, isOwnMessage, type TimelineState } from "../../lib/channels";
 import { useAnnouncements } from "../../lib/chat-announce";
 import { useChatDraft } from "../../lib/chat-drafts";
-import { sendMessage, useOutgoing } from "../../lib/chat-send";
+import { sendMessage, useOnScreen, useOutgoing } from "../../lib/chat-send";
 import { buildConversation, newLineAnchor, sortChronological } from "../../lib/chat-grouping";
 import { messageFeatures } from "../../lib/chat-harness";
 import { jumpPill } from "../../lib/chat-layout";
@@ -121,16 +121,29 @@ export function Conversation(p: ConversationProps) {
   // What is written here, and what was sent and is not in the list yet.
   const place = { me: p.me ?? "", nestId: p.nestId, container: channel.name };
   const [draft, setDraft] = useChatDraft(place);
-  const outgoing = useOutgoing(place).filter((m) => !m.id || !holdsMessage(m.id, posts, p.thread.data?.replies));
+  useOnScreen(place);
+  const sending = useOutgoing(place);
+  const outgoing = sending.filter((m) => !m.id || !holdsMessage(m.id, posts, p.thread.data?.replies));
   // A reply stands under its post; when that post is not on screen, at the end.
   const atTheEnd = outgoing.filter((m) => !m.thread || !posts.some((x) => x.id === m.thread));
   const messages = useMemo(() => [...posts.flatMap((x) => [x, ...(x.latest_replies ?? [])]), ...(p.thread.data?.replies ?? [])], [posts, p.thread.data]);
   const announced = useAnnouncements(messages, p.me, p.read !== false);
+  const edit = (m: ChannelMessage | undefined) => m && p.extraActions?.(m, false).find((a) => a.id === "edit")?.onSelect();
+  // Up right after sending: that message, once it is there (its nonce).
+  const editNext = useRef<string | null>(null);
   /** Edit the newest of these that the person wrote, as its own Edit does. */
-  const editLast = (among: ChannelMessage[]) => {
-    const last = among.filter((m) => !m.deleted && isOwnMessage(m, p.me)).sort((a, b) => a.created_at.localeCompare(b.created_at)).pop();
-    if (last) p.extraActions?.(last, false).find((a) => a.id === "edit")?.onSelect();
+  const editLast = (among: ChannelMessage[], thread?: string) => {
+    const going = outgoing.filter((m) => (m.thread ?? undefined) === thread).pop();
+    if (going) editNext.current = going.nonce;
+    else edit(among.filter((m) => !m.deleted && isOwnMessage(m, p.me)).sort((a, b) => a.created_at.localeCompare(b.created_at)).pop());
   };
+  useEffect(() => {
+    const m = sending.find((x) => x.nonce === editNext.current);
+    if (m && (m.state === "waiting" || (m.state === "sent" && outgoing.includes(m)))) return;
+    editNext.current = null;
+    // Not over words typed meanwhile.
+    if (m?.state === "sent" && !(document.activeElement as HTMLTextAreaElement | null)?.value) edit(messages.find((x) => x.id === m.id));
+  });
   // One reply box open at a time.
   const [replying, setReplying] = useState<string | null>(null);
   const startReply = (post: ChannelPost) => {
@@ -363,7 +376,7 @@ export function Conversation(p: ConversationProps) {
                     onReplying={(open) => (open ? startReply(row.message) : setReplying(null))}
                     place={{ ...place, thread: row.message.id }}
                     onReply={(body) => sendMessage({ ...place, thread: row.message.id }, body, noticeMentions)}
-                    onEditLast={editLast}
+                    onEditLast={(replies) => editLast(replies, row.message.id)}
                     outgoing={outgoing.filter((m) => m.thread === row.message.id)}
                     people={p.people}
                     agents={p.agents}

@@ -181,7 +181,7 @@ import {
   accessRequestHint,
   writeTargetForPath,
 } from "./governance/access-request-service.js";
-import { authMiddleware, isOAuthApp, type AuthEnv } from "./auth/middleware.js";
+import { authMiddleware, isOAuthApp, refuseOtherPerson, type AuthEnv } from "./auth/middleware.js";
 import { nestScopedKeyGuard, nestKeyVerdict, NEST_SCOPED_KEY_CODE } from "./auth/nest-scope-guard.js";
 import { isValidTicketSub } from "./auth/sso-token.js";
 import { resolveMcpTicketUser, mcpTicketSecrets } from "./auth/mcp-ticket.js";
@@ -638,6 +638,9 @@ const flexAuthMiddleware = createMiddleware<AuthEnv>(async (c, next) => {
 
   if (config.AUTH_MODE === "open") {
     const anonId = await ensureAnonymousUser();
+    // Their session is gone: this would be posted without a name.
+    const refused = refuseOtherPerson(c, anonId);
+    if (refused) return refused;
     c.set("userId", anonId);
     c.set("nestScope", null);
     c.set("keyCapability", "write");

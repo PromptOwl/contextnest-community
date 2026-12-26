@@ -10,3 +10,4 @@ Team chat keeps what you type and says what became of it.
 - The chat says when it has no connection to the server.
 - A screen reader reads out new messages from others.
 - The Up arrow in an empty box edits your last message.
+- **Change to authentication:** a request with the session cookie may say whose it is (`X-CN-Sent-By: <user id>`). When somebody else is signed in by then, the server answers `409` with the code `other_person` and does nothing. The chat sends this with every message, so that a waiting message of one person is never posted as another. The header can only refuse. Without it, and with API keys and OAuth tokens, everything is as before. `GET /auth/admin-status` now gives the caller's own user id (`me.id`).
