@@ -7,6 +7,7 @@
 
 import { v4 as uuid } from "uuid";
 import { getDb } from "../db/client.js";
+import type { Querier } from "../db/adapter.js";
 import { nowMsExpr } from "../db/sql.js";
 import { nowExpr } from "../db/sql.js";
 import * as versions from "../governance/version-service.js";
@@ -24,6 +25,7 @@ import type {
   AnnotationComment,
   AnnotationThread,
   CreateThreadInput,
+  MessageNonce,
   ThreadStatus,
 } from "./types.js";
 
@@ -60,21 +62,34 @@ function visibleClient(raw: string | null | undefined): { via_view: string } | u
   return typeof via === "string" ? { via_view: via } : undefined;
 }
 
-async function loadComments(threadId: string, viaView = false): Promise<AnnotationComment[]> {
+/** What the caller is shown of a comment's `client`: see AnnotationComment. */
+interface CommentView {
+  viaView?: boolean;
+  /** The caller: their own messages carry the nonce their client gave. */
+  authorId?: string;
+}
+
+async function loadComments(threadId: string, view: CommentView = {}): Promise<AnnotationComment[]> {
   const db = getDb();
   const rows = await db
     .all(
-      "SELECT id, author, body, created_at, run_id, edited_at, deleted_at, client_json FROM annotation_comments WHERE thread_id = ? ORDER BY created_at ASC, id ASC",
-      [threadId],
-    ) as Array<Omit<CommentRow, "thread_id">>;
+      `SELECT c.id, c.author, c.body, c.created_at, c.run_id, c.edited_at, c.deleted_at, c.client_json, n.nonce
+         FROM annotation_comments c
+         LEFT JOIN message_nonces n ON n.comment_id = c.id AND n.user_id = ?
+        WHERE c.thread_id = ? ORDER BY c.created_at ASC, c.id ASC`,
+      [view.authorId ?? "", threadId],
+    ) as Array<Omit<CommentRow, "thread_id"> & { nonce: string | null }>;
   return rows.map((r) => {
-    const client = viaView ? visibleClient(r.client_json) : undefined;
+    const client = {
+      ...(view.viaView ? visibleClient(r.client_json) : {}),
+      ...(r.nonce ? { nonce: r.nonce } : {}),
+    };
     return {
       id: r.id,
       author: r.author,
       body: r.body,
       createdAt: r.created_at,
-      ...(client ? { client } : {}),
+      ...(Object.keys(client).length ? { client } : {}),
       ...(r.run_id ? { runId: r.run_id } : {}),
       ...(r.edited_at ? { editedAt: r.edited_at } : {}),
       ...(r.deleted_at ? { deleted: true as const } : {}),
@@ -82,7 +97,7 @@ async function loadComments(threadId: string, viaView = false): Promise<Annotati
   });
 }
 
-async function rowToThread(row: ThreadRow, viaView = false): Promise<AnnotationThread> {
+async function rowToThread(row: ThreadRow, view: CommentView = {}): Promise<AnnotationThread> {
   let anchor: AnnotationAnchor | null = null;
   if (row.anchor_json) {
     try {
@@ -102,7 +117,7 @@ async function rowToThread(row: ThreadRow, viaView = false): Promise<AnnotationT
     createdAt: row.created_at,
     resolvedBy: row.resolved_by,
     resolvedAt: row.resolved_at,
-    comments: await loadComments(row.id, viaView),
+    comments: await loadComments(row.id, view),
   };
 }
 
@@ -150,24 +165,54 @@ export async function countThreadsByNode(
 }
 
 /** `viaView`: show each comment's `client.via_view` — for nest members only
- *  (callers decide; off by default). */
+ *  (callers decide; off by default). `authorId`: the caller, who is shown the
+ *  nonces of their own messages. */
 export async function listThreads(
   nestId: string,
   nodeId: string,
-  opts: { viaView?: boolean } = {},
+  opts: CommentView = {},
 ): Promise<AnnotationThread[]> {
   const rows = await getDb()
     .all(
       "SELECT * FROM annotation_threads WHERE nest_id = ? AND node_id = ? ORDER BY created_at ASC, id ASC",
       [nestId, nodeId],
     ) as ThreadRow[];
-  const threads = await Promise.all(rows.map((r) => rowToThread(r, !!opts.viaView)));
+  const threads = await Promise.all(rows.map((r) => rowToThread(r, opts)));
   // A channel keeps a deleted message's place; on a document it is gone, and a
   // thread with nothing left goes with it.
   if (nodeId.startsWith("nodes/conversations/") || (await isChannelNode(nestId, nodeId))) return threads;
   return threads
     .map((t) => ({ ...t, comments: t.comments.filter((c) => !c.deleted) }))
     .filter((t) => t.comments.length > 0);
+}
+
+/**
+ * Take the nonce for the message about to be written, in its transaction.
+ * False: a message with it is there, so nothing may be written. Two requests
+ * at the same moment meet on the table's key, on any number of servers.
+ */
+async function claimNonce(tx: Querier, nestId: string, nodeId: string, name: MessageNonce): Promise<boolean> {
+  const claimed = await tx.run(
+    `INSERT INTO message_nonces (nest_id, node_id, user_id, nonce, comment_id) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (nest_id, node_id, user_id, nonce) DO NOTHING`,
+    [nestId, nodeId, name.userId, name.nonce, name.commentId],
+  );
+  return claimed.changes > 0;
+}
+
+/** The thread a write answers with: the message's own, or for a repeated nonce
+ *  the one that holds the message sent first. */
+async function writtenThread(threadId: string, nestId: string, nodeId: string, name?: MessageNonce): Promise<AnnotationThread> {
+  if (!name) return rowToThread((await getThreadRow(threadId))!);
+  const row = await getDb().get<ThreadRow>(
+    `SELECT t.* FROM annotation_threads t
+       JOIN annotation_comments c ON c.thread_id = t.id
+       JOIN message_nonces n ON n.comment_id = c.id
+      WHERE n.nest_id = ? AND n.node_id = ? AND n.user_id = ? AND n.nonce = ?`,
+    [nestId, nodeId, name.userId, name.nonce],
+  );
+  if (!row) throw new NotFoundError(`Thread not found: ${threadId}`);
+  return rowToThread(row, { authorId: name.userId });
 }
 
 export async function createThread(
@@ -178,6 +223,8 @@ export async function createThread(
   /** Caller attribution for the opening message (§9.4) — the agent label a
    *  channel timeline shows. A label, never an identity. */
   client?: ClientMetadata,
+  /** Given: a second call with the same one writes nothing (PO-2133). */
+  name?: MessageNonce,
 ): Promise<AnnotationThread> {
   const body = (input.body ?? "").trim();
   if (!body) {
@@ -190,6 +237,7 @@ export async function createThread(
     input.snapshotVersion ?? (await versions.getApprovedVersion(nestId, nodeId)) ?? null;
 
   await db.transaction(async (tx) => {
+    if (name && !(await claimNonce(tx, nestId, nodeId, name))) return;
     // created_at written explicitly, to the millisecond, rather than left to
     // the column default's second resolution — see nowMsExpr. Threads and
     // their comments are both ordered by it.
@@ -209,11 +257,11 @@ export async function createThread(
     await tx.run(
       `INSERT INTO annotation_comments (id, thread_id, author, body, created_at, client_json)
        VALUES (?, ?, ?, ?, ${nowMsExpr(db)}, ?)`,
-      [uuid(), id, authorEmail, body, serializeClient(client)],
+      [name?.commentId ?? uuid(), id, authorEmail, body, serializeClient(client)],
     );
   });
 
-  return rowToThread((await getThreadRow(id))!);
+  return writtenThread(id, nestId, nodeId, name);
 }
 
 /**
@@ -243,6 +291,7 @@ export async function addComment(
   body: string,
   /** See createThread. */
   client?: ClientMetadata,
+  name?: MessageNonce,
 ): Promise<AnnotationThread> {
   const trimmed = (body ?? "").trim();
   if (!trimmed) {
@@ -252,10 +301,11 @@ export async function addComment(
 
   const db = getDb();
   await db.transaction(async (tx) => {
+    if (name && !(await claimNonce(tx, nestId, nodeId, name))) return;
     await tx.run(
       `INSERT INTO annotation_comments (id, thread_id, author, body, created_at, client_json)
        VALUES (?, ?, ?, ?, ${nowMsExpr(db)}, ?)`,
-      [uuid(), threadId, authorEmail, trimmed, serializeClient(client)],
+      [name?.commentId ?? uuid(), threadId, authorEmail, trimmed, serializeClient(client)],
     );
     // A reply on a resolved thread reopens it (the Google Docs / GitHub rule):
     // someone still has something to say, so it belongs back in the open list
@@ -267,7 +317,7 @@ export async function addComment(
     );
   });
 
-  return rowToThread((await getThreadRow(threadId))!);
+  return writtenThread(threadId, nestId, nodeId, name);
 }
 
 export async function setThreadStatus(

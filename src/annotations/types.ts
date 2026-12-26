@@ -36,9 +36,9 @@ export interface AnnotationComment {
   author: string; // email
   body: string;
   createdAt: string;
-  /** Only `via_view`, and only for nest members: the live view whose app
-   *  posted it (PO-1894). */
-  client?: { via_view: string };
+  /** `via_view`, only for nest members: the live view whose app posted it
+   *  (PO-1894). `nonce`, only for the author: what their client named it. */
+  client?: { via_view?: string; nonce?: string };
   /** The agent run that posted it, when one did (migration 060). */
   runId?: string;
   /** When its author last edited it. */
@@ -67,4 +67,13 @@ export interface CreateThreadInput {
   anchor?: AnnotationAnchor | null;
   body: string;
   snapshotVersion?: number | null;
+}
+
+/** The name an author's client gave a message, so that sending it again is
+ *  answered with the message that is already there (PO-2133). */
+export interface MessageNonce {
+  userId: string;
+  nonce: string;
+  /** The message's id if this request is the one that writes it. */
+  commentId: string;
 }

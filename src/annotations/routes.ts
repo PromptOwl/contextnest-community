@@ -17,12 +17,12 @@ import {
   resolveHostedNodeId,
 } from "./service.js";
 import { deleteComment, editComment } from "./comment-edits.js";
-import { ARTIFACT_NODE_TYPE, type AnnotationAnchor } from "./types.js";
+import { ARTIFACT_NODE_TYPE, type AnnotationAnchor, type AnnotationThread, type MessageNonce } from "./types.js";
 import { isArchivedForCaller } from "../nodes/service.js";
 import { requestBaseUrl } from "../shared/base-url.js";
 import { attributeRequest } from "../shared/client-metadata.js";
 import { channelPostRefusal, isNestMember } from "../channels/channel-service.js";
-import { messageClient } from "../channels/message-meta.js";
+import { messageClient, takeNonce } from "../channels/message-meta.js";
 import { fanOutPostedMessage } from "../channels/post-message.js";
 import { inviteFields } from "../mentions/invite-offer.js";
 
@@ -53,6 +53,14 @@ function getNodeId(c: any): string {
   }
 }
 
+/** The answer to a message whose nonce was sent before: the message that is
+ *  there, and nobody is notified again. Null when this request wrote it. */
+function sentBefore(thread: AnnotationThread, name: MessageNonce | undefined) {
+  if (!name || thread.comments.some((m) => m.id === name.commentId)) return null;
+  const sent = thread.comments.find((m) => m.client?.nonce === name.nonce);
+  return { thread, comment_id: sent?.id ?? null, mentions: [] };
+}
+
 // GET /nests/:nestId/nodes/:nodeId/annotations — list threads
 annotationRoutes.get("/:nodeId{.+}/annotations", async (c) => {
   const nestId = c.req.param("nestId")!;
@@ -64,7 +72,7 @@ annotationRoutes.get("/:nodeId{.+}/annotations", async (c) => {
   }
   if (await isArchivedForCaller(nestId, nodeId, userEmail)) throw new NotFoundError("Node not found");
   // Which view an app comment came through: for people added to the nest.
-  return c.json({ threads: await listThreads(nestId, nodeId, { viaView: !!userId && (await isNestMember(nestId, userId)) }) });
+  return c.json({ threads: await listThreads(nestId, nodeId, { viaView: !!userId && (await isNestMember(nestId, userId)), authorId: userId }) });
 });
 
 // POST /nests/:nestId/nodes/:nodeId/annotations — create a thread (anchored or whole-artifact)
@@ -86,6 +94,7 @@ annotationRoutes.post("/:nodeId{.+}/annotations", async (c) => {
   if (!input.body || !input.body.trim()) {
     throw new ValidationError("body is required");
   }
+  const { client, name } = takeNonce(input.client, userId);
 
   // A channel takes posts from people added to the nest only (and refuses an
   // @channel the nest is too big for, before anything is written).
@@ -104,8 +113,11 @@ annotationRoutes.post("/:nodeId{.+}/annotations", async (c) => {
     // Who wrote it on the person's behalf, when the caller says so — the
     // channel timeline's "<agent>, on behalf of <human>". A bare key label is
     // kept beside it, not shown as an agent (message-meta.ts).
-    messageClient(attributeRequest(c, input.client), input.client, c.get("apiKeyLabel")),
+    messageClient(attributeRequest(c, client), client, c.get("apiKeyLabel")),
+    name,
   );
+  const before = sentBefore(thread, name);
+  if (before) return c.json(before);
   const posted = await fanOutPostedMessage({
     nestId,
     nodeId,
@@ -141,6 +153,7 @@ export async function handleAnnotationReply(
   if (!input.body || !input.body.trim()) {
     throw new ValidationError("body is required");
   }
+  const { client, name } = takeNonce(input.client, userId);
 
   const refusal = await channelPostRefusal(nestId, nodeId, userId, userEmail, input.body);
   if (refusal) return c.json({ error: refusal.error }, refusal.status);
@@ -152,8 +165,11 @@ export async function handleAnnotationReply(
     threadId,
     userEmail,
     input.body,
-    messageClient(attributeRequest(c, input.client), input.client, c.get("apiKeyLabel")),
+    messageClient(attributeRequest(c, client), client, c.get("apiKeyLabel")),
+    name,
   );
+  const before = sentBefore(thread, name);
+  if (before) return c.json(before);
   // @mentions in the reply; on a document also everyone already in the
   // thread, its watchers and reviewer stewards.
   const posted = await fanOutPostedMessage({
