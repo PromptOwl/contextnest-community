@@ -412,10 +412,13 @@ test.describe('Chat: everyday messages, other places', { tag: ['@regression', '@
     }
   });
 
-  test('CN-EVERYDAY-040 EX-F1 one outage is one line, said once, however long each read takes to fail, until an answer comes', { tag: ['@po-1540'] }, async ({ primary_user }) => {
+  test('CN-EVERYDAY-040 EX-F1 one outage is one line, said once, also when each read takes a while to fail, until an answer comes', { tag: ['@po-1540'] }, async ({ primary_user }) => {
     const chat = await start(primary_user, 'one-outage');
     const { page } = primary_user;
+    // No live stream: what it brings is an answer too, and in an outage there is none.
+    await page.route('**/events*', () => {});
     await chat.enter(nest.id, 'one-outage');
+    await page.waitForTimeout(1_000);
     await page.evaluate(() => {
       window.linesSaid = 0;
       const line = '[data-testid="chat-lag"]';
@@ -425,18 +428,19 @@ test.describe('Chat: everyday messages, other places', { tag: ['@regression', '@
     });
     const read = () => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })));
     let failed = 0;
-    await page.route('**/channels?archived=1', async (route) => {
+    const gone = async (route) => {
       await new Promise((resolve) => setTimeout(resolve, 1_000));
       await route.abort('connectionrefused').catch(() => {});
-      failed++;
-    });
+      if (route.request().url().includes('/channels?archived=1')) failed++;
+    };
+    await page.route(/\/(nests|me)\//, gone);
     await expect(async () => {
       await read();
       expect(failed).toBeGreaterThan(8);
     }).toPass({ timeout: 60_000, intervals: [700] });
     await expect(chat.noConnection).toBeVisible();
     expect(await page.evaluate(() => window.linesSaid)).toBe(1);
-    await page.unroute('**/channels?archived=1');
+    await page.unroute(/\/(nests|me)\//, gone);
     await expect(async () => {
       await read();
       await expect(chat.noConnection).toHaveCount(0, { timeout: 1_000 });
