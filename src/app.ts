@@ -815,7 +815,7 @@ export function createApp(): Hono<AuthEnv> {
       const res = new Response(null, { status: 204 });
       allow(res.headers);
       res.headers.set("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, PATCH, DELETE");
-      res.headers.set("Access-Control-Allow-Headers", "Authorization, Content-Type, Range, If-Range");
+      res.headers.set("Access-Control-Allow-Headers", "Authorization, Content-Type, Range, If-Range, If-None-Match");
       res.headers.set("Access-Control-Max-Age", "600");
       return res;
     }
@@ -3166,6 +3166,7 @@ export function createApp(): Hono<AuthEnv> {
     const searchable = (await listVisibleNests(userId, { readable: true })).filter(
       (n) => !nestScope || n.id === nestScope,
     );
+    const failed = new Set<string>();
     const perNest = await Promise.all(
       searchable.map(async (nest): Promise<SearchHit[]> => {
         try {
@@ -3184,9 +3185,10 @@ export function createApp(): Hono<AuthEnv> {
             nest_name: nest.name ?? nest.id,
           }));
         } catch (e) {
-          // One broken nest shouldn't fail the whole search — but log it, or a
-          // nest that stops being searchable does so with no signal at all.
+          // One broken nest shouldn't fail the whole search — but log it, and
+          // name it in the answer, or "no hits" reads as "nothing there".
           console.error("[search] skipped nest", nest.id, e);
+          failed.add(nest.id);
           return [];
         }
       }),
@@ -3212,6 +3214,9 @@ export function createApp(): Hono<AuthEnv> {
       count: hits.length,
       nodes: hits.slice(0, limit),
       ...(messages ? { messages } : {}),
+      ...(failed.size
+        ? { failed_nests: searchable.filter((n) => failed.has(n.id)).map((n) => ({ id: n.id, name: n.name ?? n.id })) }
+        : {}),
     });
   });
 
