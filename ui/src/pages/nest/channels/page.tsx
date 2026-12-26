@@ -9,6 +9,7 @@ import { NestPinButton } from "../../../components/NestPinButton";
 import { deriveNestCaps } from "../../../lib/nest-caps";
 import { nestStreamAllowed } from "../../../lib/nest-tabs";
 import { useNestPage } from "../../../lib/nest-page-context";
+import { pageFrame } from "../../../lib/page-frame";
 import { reads } from "../../../lib/queries";
 
 /**
@@ -69,7 +70,7 @@ export default function ChatNestPage() {
   const nest = useNestPage();
   return (
     <>
-      <NestChatHeader />
+      {!pageFrame.frameless && <NestChatHeader />}
       <ChatPage
         // One mount per nest: drafts and open dialogs belong to the nest they were started in.
         key={nest.nestId}

@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import { Toaster } from "sonner";
 import App from "./App";
 import { SetupPage } from "./pages/setup/SetupPage";
+import { SignedOutPage } from "./pages/signed-out/SignedOutPage";
 import { AuthProvider } from "./auth/AuthContext";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { ReadCacheProvider } from "./lib/query-provider";
@@ -16,11 +17,12 @@ landingAttribution();
 
 const root = ReactDOM.createRoot(document.getElementById("root")!);
 
-// The public page `ctx setup` opens: no account, so none of the auth tree.
-if (window.location.pathname === "/setup") {
+// The public pages (`ctx setup` opens the first): no account, so none of the auth tree.
+const PublicPage = { "/setup": SetupPage, "/signed-out": SignedOutPage }[window.location.pathname];
+if (PublicPage) {
   root.render(
     <React.StrictMode>
-      <SetupPage />
+      <PublicPage />
     </React.StrictMode>,
   );
 } else root.render(
