@@ -8,8 +8,7 @@
  * none. When the reader may not post, the server's one-line reason stands in
  * the box's place.
  */
-import { useRef, useState } from "react";
-import { ArrowUp, Loader2, Lock } from "lucide-react";
+import { ArrowUp, Lock } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { AgentHandle, ChannelSummary } from "../../lib/api";
 import { COARSE_POINTER } from "../../lib/composer-keys";
@@ -38,6 +37,7 @@ export function ChatComposer({
   value,
   onChange,
   onSend,
+  onEditLast,
   people,
   agents,
   extras,
@@ -51,8 +51,9 @@ export function ChatComposer({
 }: {
   value: string;
   onChange: (next: string) => void;
-  /** Resolves when the message is posted; a rejection puts the text back. */
-  onSend: (body: string) => Promise<void>;
+  onSend: (body: string) => void;
+  /** Up in the empty box: edit the person's last message (PO-1540). */
+  onEditLast?: () => void;
   people: MentionMember[];
   agents: AgentHandle[];
   /** `@channel` and `@here` (C1), offered last in the picker. */
@@ -68,25 +69,13 @@ export function ChatComposer({
   /** An owner or admin: the empty @-list offers to register an agent (PO-1557). */
   onRegisterAgent?: (typed: string) => void;
 }) {
-  const [sending, setSending] = useState(false);
   const touch = useMediaQuery(COARSE_POINTER);
-  const latest = useRef(value);
-  latest.current = value;
-  const send = async () => {
+  const send = () => {
     const body = value.trim();
-    if (!body || sending) return;
-    setSending(true);
+    if (!body) return;
     // The box empties at once and stays usable, as in any chat.
     onChange("");
-    try {
-      await onSend(body);
-    } catch {
-      // The caller reports the failure; the text goes back in the box, ahead
-      // of anything typed meanwhile.
-      onChange(latest.current ? `${body}\n${latest.current}` : body);
-    } finally {
-      setSending(false);
-    }
+    onSend(body);
   };
   return (
     <div className={cn("group/composer", className)} data-testid="chat-composer">
@@ -104,20 +93,25 @@ export function ChatComposer({
           aria-label={ariaLabel}
           rows={compact ? 1 : 2}
           autoFocus={autoFocus}
-          onEnterSend={() => void send()}
+          onEnterSend={send}
+          onKeyDown={(e) => {
+            if (e.key !== "ArrowUp" || value || !onEditLast || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return;
+            e.preventDefault();
+            onEditLast();
+          }}
           className="block w-full resize-none border-0 bg-transparent px-3 py-2 pr-12 text-sm leading-5 outline-none placeholder:text-muted-foreground focus:ring-0"
           style={{ minHeight: compact ? 36 : 56, maxHeight: 240, fieldSizing: "content" } as React.CSSProperties}
         />
         <button
           type="button"
-          onClick={() => void send()}
-          disabled={sending || !value.trim()}
+          onClick={send}
+          disabled={!value.trim()}
           aria-label="Send"
           title={touch ? "Send" : "Send (Enter)"}
           data-testid="chat-send"
           className="absolute bottom-1.5 right-1.5 flex h-7 w-7 items-center justify-center rounded-md bg-primary text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground"
         >
-          {sending ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : <ArrowUp className="h-3.5 w-3.5" aria-hidden />}
+          <ArrowUp className="h-3.5 w-3.5" aria-hidden />
         </button>
       </div>
       {status ? (

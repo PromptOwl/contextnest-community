@@ -71,7 +71,7 @@ export default function ChatNestPage() {
     <>
       <NestChatHeader />
       <ChatPage
-        // One mount per nest: drafts and open dialogs belong to the nest they were started in.
+        // One mount per nest: open dialogs belong to the nest they were started in.
         key={nest.nestId}
         nestId={nest.nestId}
         nestName={nest.nestName}

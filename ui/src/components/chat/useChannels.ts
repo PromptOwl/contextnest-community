@@ -23,8 +23,8 @@
  * re-read their thread. Unread is cleared when a container is opened and
  * when messages arrive while it is open and visible.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { onlineManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "../../auth/AuthContext";
 import * as api from "../../lib/api";
 import {
@@ -37,12 +37,14 @@ import {
   applyNewMessages,
   channelPollInterval,
   hasNewActivity,
+  holdsMessage,
   splitChannels,
   toTimelineState,
   type TimelineState,
 } from "../../lib/channels";
 import { containerNodeId, keyOfConversationId, listPollInterval, parseContainerKey, rereadsFor, type ChatEffect, type Container } from "../../lib/chat-live";
-import { messageIdOf, reactionToggle } from "../../lib/chat-messages";
+import { messageIdOf, patchMessage, reactionToggle } from "../../lib/chat-messages";
+import { dropMessage, useOutgoing } from "../../lib/chat-send";
 import { keys, reads } from "../../lib/queries";
 import { useChatEvents, usePresence, useTyping } from "./useChatLive";
 
@@ -61,6 +63,9 @@ function useTabVisible(): boolean {
   }, []);
   return visible;
 }
+
+/** Whether the browser has a network; the reads pause while it has none. */
+const useOnline = () => useSyncExternalStore((l) => onlineManager.subscribe(l), () => onlineManager.isOnline(), () => true);
 
 const message = (e: unknown): string => (e as Error | undefined)?.message || "Something went wrong";
 const status = (e: unknown): number | undefined => (e as api.ApiError | undefined)?.status;
@@ -96,6 +101,7 @@ type ConversationList = { conversations: api.ConversationView[] };
 export function useChannels(nestId: string, selected: string | null, threadId: string | null, opts: { live?: boolean } = {}) {
   const qc = useQueryClient();
   const visible = useTabVisible();
+  const online = useOnline();
   const { adminStatus } = useAuth();
   const me = adminStatus?.me?.email ?? null;
   const container: Container | null = useMemo(() => parseContainerKey(selected), [selected]);
@@ -315,6 +321,27 @@ export function useChannels(nestId: string, selected: string | null, threadId: s
     if (hasNewActivity({ last_activity_at: rowActivity }, { last_activity_at: heldActivity })) void pullNew();
   }, [loaded, rowActivity, heldActivity, pullNew]);
 
+  // ── What this person sent (lib/chat-send.ts) leaves its place at the end
+  // of the list once the list shows it ─────────────────────────────────────
+  const rereadOpen = useCallback(
+    () => Promise.all([qc.invalidateQueries({ queryKey: timelineKey }), threadId ? qc.invalidateQueries({ queryKey: threadKey }) : null]),
+    [qc, timelineKey, threadKey, threadId],
+  );
+  const outgoing = useOutgoing({ me: me ?? "", nestId, container: selected ?? "" });
+  const replies = thread.data?.replies;
+  useEffect(() => {
+    const sent = outgoing.filter((m) => m.state === "sent");
+    if (!held || !sent.length) return;
+    const shown = sent.filter((m) => holdsMessage(m.id!, held.posts, replies));
+    if (shown.length) return shown.forEach((m) => dropMessage(m.nonce));
+    // Replying reopens a resolved thread, and a status change is not a message.
+    const reopened = sent.some((m) => held.posts.some((p) => p.id === m.thread && p.status === "resolved"));
+    void (reopened ? rereadOpen() : pullNew()).then(() => {
+      // Read, and not among what is on screen (deleted meanwhile).
+      if (!guard.current.running(JSON.stringify(timelineKey))) setTimeout(() => sent.forEach((m) => dropMessage(m.nonce)));
+    });
+  }, [outgoing, held, replies, pullNew, rereadOpen, timelineKey]);
+
   // ── Mark read: on open, and when messages arrive while open and visible ──
   const marking = useRef<string | null>(null);
   const unread = row?.unread ?? 0;
@@ -334,26 +361,10 @@ export function useChannels(nestId: string, selected: string | null, threadId: s
   }, [qc, read, selected, loaded, visible, unread, listKey, convKey]);
 
   // ── Writes ───────────────────────────────────────────────────────────
-  const rereadOpen = useCallback(
-    () => Promise.all([qc.invalidateQueries({ queryKey: timelineKey }), threadId ? qc.invalidateQueries({ queryKey: threadKey }) : null]),
-    [qc, timelineKey, threadKey, threadId],
-  );
   const channelName = container?.kind === "channel" ? container.name : null;
 
   const actions = useMemo(
     () => ({
-      /** Post a message; resolves to what became of each @mention. */
-      post: async (body: string) => {
-        const r = await api.createAnnotation(nestId, nodeId, { body, anchor: null });
-        await pullNew();
-        return r.mentions;
-      },
-      reply: async (post: api.ChannelPost, body: string) => {
-        const r = await api.replyAnnotation(nestId, nodeId, post.id, body);
-        // Replying reopens a resolved thread, and a status change is not a message.
-        await (post.status === "resolved" ? rereadOpen() : pullNew());
-        return r.mentions;
-      },
       setResolved: async (postId: string, resolved: boolean) => {
         await (resolved ? api.resolveAnnotation : api.reopenAnnotation)(nestId, nodeId, postId);
         await rereadOpen();
@@ -453,7 +464,7 @@ export function useChannels(nestId: string, selected: string | null, threadId: s
         qc.setQueryData<TimelineState>(timelineKey, (t) => (t ? { ...t, posts: appendPage(t.posts, page.posts), total: page.total, has_more: page.has_more } : t));
       },
     }),
-    [qc, nestId, nodeId, channelName, container, read, timelineKey, threadKey, convKey, pullNew, rereadOpen],
+    [qc, nestId, nodeId, channelName, container, read, timelineKey, threadKey, convKey, rereadOpen],
   );
 
   return {
@@ -470,9 +481,9 @@ export function useChannels(nestId: string, selected: string | null, threadId: s
       retry: () => void list.refetch(),
       /** Changes on every poll, so "2m ago" labels keep moving while visible. */
       refreshedAt: list.dataUpdatedAt,
-      /** The poll has failed since it last succeeded (AC-C3-09): the page
-       *  shows "Reconnecting…" with when it last heard from the server. */
-      lag: { stale: list.isError && !!list.data, lastSuccessAt: list.dataUpdatedAt || null },
+      /** No network, or a read has failed since the last that succeeded
+       *  (AC-C3-09): the page says so, with when it last heard from the server. */
+      lag: { stale: !!list.data && (!online || list.isError || list.failureCount > 0), lastSuccessAt: list.dataUpdatedAt || null },
     },
     conversations: {
       rows: convRows,
@@ -483,6 +494,8 @@ export function useChannels(nestId: string, selected: string | null, threadId: s
     channel,
     timeline: {
       state: held,
+      /** Read since this conversation was opened, not only remembered. */
+      read: timeline.isFetchedAfterMount,
       loading: !!read && !held && !timeline.isError,
       error: timeline.isError && !held ? message(timeline.error) : null,
       notFound: timeline.isError && !held && status(timeline.error) === 404,
@@ -510,9 +523,18 @@ export function useChannels(nestId: string, selected: string | null, threadId: s
 }
 
 /** One message's new fields, wherever the page holds it: the timeline's
- *  post, the open thread's post, or one of its replies. */
+ *  post, a reply shown under one, the open thread's post, or its replies. */
 function patchEverywhere(qc: ReturnType<typeof useQueryClient>, timelineKey: readonly unknown[], threadKey: readonly unknown[], id: string, patch: Partial<api.ChannelMessage>) {
-  qc.setQueryData<TimelineState>(timelineKey, (t) => (t ? { ...t, posts: t.posts.map((p) => (p.id === id ? { ...p, ...patch } : p)) } : t));
+  qc.setQueryData<TimelineState>(timelineKey, (t) =>
+    t
+      ? {
+          ...t,
+          posts: t.posts.map((p) =>
+            p.id === id ? { ...p, ...patch } : p.latest_replies?.some((r) => r.id === id) ? { ...p, latest_replies: patchMessage(p.latest_replies, id, patch) } : p,
+          ),
+        }
+      : t,
+  );
   qc.setQueryData<ThreadState>(threadKey, (th) =>
     th
       ? {

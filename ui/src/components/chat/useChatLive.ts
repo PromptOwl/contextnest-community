@@ -61,7 +61,11 @@ export function useChatEvents(nestId: string | null, enabled: boolean, onEffects
       },
       // Missed while the stream was down, or while this tab was hidden.
       onReset: () => hand({ event: "reset", data: { reason: "reopened" } }),
-      onLive: setConnected,
+      // Gone: ask the server at once, so the page knows whether it is there.
+      onLive: (up) => {
+        setConnected(up);
+        if (!up) hand({ event: "reset", data: { reason: "dropped" } });
+      },
     });
   }, [nestId, enabled, visible, ctx.me]);
 

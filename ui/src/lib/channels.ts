@@ -154,6 +154,16 @@ export function authorOf(m: Pick<ChannelMessage, "actor" | "author" | "author_na
     : { name: human, onBehalfOf: null, agent: false };
 }
 
+/** Written by this person themselves, not by an agent under their login. */
+export function isOwnMessage(m: Pick<ChannelMessage, "actor" | "author"> & { nest_agent?: true }, me: string | null): boolean {
+  return !!me && !m.nest_agent && !m.actor?.agent && m.author.toLowerCase() === me.toLowerCase();
+}
+
+/** Is this post or reply (by id) among what the page has of the conversation? */
+export function holdsMessage(id: string, posts: ChannelPost[], replies: ChannelMessage[] = []): boolean {
+  return replies.some((r) => r.id === id) || posts.some((p) => p.id === id || p.latest_replies?.some((r) => r.id === id));
+}
+
 export function replyLabel(count: number): string {
   if (count <= 0) return "Reply";
   return count === 1 ? "1 reply" : `${count} replies`;

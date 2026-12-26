@@ -26,6 +26,8 @@ import { DEFAULT_HOOTIE_BRAND, type HootieBrand } from "../lib/api";
 import { initAnalytics, identifyUser } from "../lib/analytics";
 import { setChannelsOn } from "../lib/queries";
 import { captureOAuthReturn, takeOAuthReturn } from "../lib/oauth-return";
+import { clearChatDrafts, keepOnlyChatDraftsOf } from "../lib/chat-drafts";
+import { clearOutbox } from "../lib/chat-send";
 import { createIdentityTracker, hardReset } from "../lib/identity-switch";
 
 type AuthMode = "open" | "key" | null;
@@ -229,6 +231,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
   }, []);
 
   useEffect(() => {
+    if (adminStatus?.me) keepOnlyChatDraftsOf(adminStatus.me.email);
     // Every path that sets adminStatus lands here, so a switch to another
     // person resets even when the sibling-tab refresh lost the seq race.
     if (identity.current.seen(adminStatus?.me?.email ?? null)) hardReset(window, "/");
@@ -363,6 +366,8 @@ export function AuthProvider({ children }: PropsWithChildren) {
       // the previous identity.
       api.invalidateNestReads();
       void refresh().then((s) => {
+        // Signed out there: what was typed here since goes too.
+        if (s && !s.me && identity.current.siblingNeedsReset(null)) clearChatDrafts();
         // Signed out or switched in that tab: start this one clean too.
         if (s && identity.current.siblingNeedsReset(s.me?.email ?? null)) hardReset(window, "/");
       });
@@ -444,9 +449,11 @@ export function AuthProvider({ children }: PropsWithChildren) {
     const ssoSession = document.cookie
       .split(";")
       .some((c) => c.trim().startsWith("cnst_sso_session="));
-    // Forget the analytics identity and this tab's first-run progress before the page goes away (the SSO path skips api.logout).
+    // Forget the analytics identity, this tab's first-run progress and what was written in the chat before the page goes away (the SSO path skips api.logout).
     identifyUser(null);
     clearFirstRunProgress(firstRunStore());
+    clearOutbox();
+    clearChatDrafts();
     if (ssoSession) {
       window.location.assign("/auth/oidc/logout");
       return;

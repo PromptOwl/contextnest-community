@@ -3251,6 +3251,13 @@ export interface AnnotationAnchor {
   after: string;
 }
 
+/** What this page says about a message it sends. */
+export interface MessageClient {
+  /** The page's own name for it: sending it again under the same one makes no
+   *  second message. Only its author gets it back. */
+  nonce: string;
+}
+
 export interface AnnotationComment {
   id: string;
   author: string;
@@ -3260,6 +3267,7 @@ export interface AnnotationComment {
   runId?: string;
   /** When its author last edited it. */
   editedAt?: string;
+  client?: Partial<MessageClient>;
 }
 
 export interface AnnotationThread {
@@ -3369,11 +3377,13 @@ export async function createAnnotation(
     body: string;
     anchor?: AnnotationAnchor | null;
     snapshotVersion?: number | null;
+    client?: MessageClient;
   },
+  signal?: AbortSignal,
 ) {
   return request<{ thread: AnnotationThread; comment_id?: string; mentions?: PostedMention[] }>(
     `/nests/${nestId}/nodes/${nodeId}/annotations`,
-    { method: "POST", body: JSON.stringify(input) },
+    { method: "POST", body: JSON.stringify(input), signal },
   );
 }
 
@@ -3404,10 +3414,12 @@ export async function replyAnnotation(
   nodeId: string,
   threadId: string,
   body: string,
+  client?: MessageClient,
+  signal?: AbortSignal,
 ) {
   return request<{ thread: AnnotationThread; comment_id?: string; mentions?: PostedMention[] }>(
     `/nests/${nestId}/nodes/${nodeId}/annotations/${threadId}/comments`,
-    { method: "POST", body: JSON.stringify({ body }) },
+    { method: "POST", body: JSON.stringify({ body, client }), signal },
   );
 }
 
