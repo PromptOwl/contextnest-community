@@ -27,6 +27,7 @@ import {
   ConflictError,
   ForbiddenError,
   NotFoundError,
+  VersionConflictError,
 } from "../shared/errors.js";
 import { canSeeRoster, listNestPeople } from "../nests/people-service.js";
 import { assertSafeNodeId } from "../shared/node-id.js";
@@ -1576,14 +1577,7 @@ governanceNodeRoutes.post("/:nodeId{.+}/approve-with-edits", async (c) => {
 
   // Same contract as PATCH's X-Base-Version: the author may still be revising
   // their submission, and the reviewer's text must not silently replace that.
-  if (body.baseVersion !== undefined) {
-    const conflict = await versions.checkConflict(nestId, nodeId, body.baseVersion);
-    if (conflict.conflict) {
-      throw new ConflictError(
-        `The author changed this document since you opened it (now v${conflict.currentVersion}). Reload to see their latest version.`,
-      );
-    }
-  }
+  // updateNode compares it inside the write lock.
   const client = attributeRequest(c, body.client);
   const { version: edited } = await updateNode(
     nestId,
@@ -1596,8 +1590,13 @@ governanceNodeRoutes.post("/:nodeId{.+}/approve-with-edits", async (c) => {
       client,
     },
     userEmail,
-    { reviewerEdit: true },
-  );
+    { reviewerEdit: true, expectHead: body.baseVersion },
+  ).catch((err) => {
+    if (!(err instanceof VersionConflictError)) throw err;
+    throw new ConflictError(
+      `The author changed this document since you opened it (now v${err.currentVersion}). Reload to see their latest version.`,
+    );
+  });
   const review = await reviews.approve({
     nestId,
     nodeId,
