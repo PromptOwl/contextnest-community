@@ -79,9 +79,16 @@ class ChatApi extends CollaboratorsApi {
     return (await this.expectOk('POST', `/nests/${nestId}/conversations`, { members })).conversation.id;
   }
 
-  /** The ids of the nests that Chat across nests lists for this person. */
+  /**
+   * The ids of the nests that Chat across nests lists for this person. For
+   * polling: suites that run side by side share an account and its read limit,
+   * so a 429 is "not known yet" ([]), and any other refusal is an error.
+   */
   async chatNests() {
-    return (await this.expectOk('GET', '/me/chat/unread')).nests.map((n) => n.nest_id);
+    const r = await this.request('GET', '/me/chat/unread');
+    if (r.status === 429) return [];
+    if (!r.ok) throw new Error(`GET /me/chat/unread → HTTP ${r.status}`);
+    return r.data.nests.map((n) => n.nest_id);
   }
 }
 
