@@ -3,8 +3,8 @@
  *
  * One test per part of the web app. Each opens its screens one after another
  * (tests/src/lib/dark_screens.js has the list, with a name for each), measures
- * what is on screen (tests/src/lib/contrast_probe.js: text 4.5, controls 3, no
- * light areas) and goes on to the next, so one run lists everything there is
+ * what is on screen (tests/src/lib/contrast_probe.js: text 4.5, controls and the
+ * mark of what is chosen 3, no light areas) and goes on to the next, so one run lists everything there is
  * to fix, by screen. A screen that cannot be opened is on the list too.
  *
  * What failed is in the test's message, and as files next to the report:
@@ -24,7 +24,7 @@ import { test, expect } from '../../src/lib/base_test.js';
 import { samples } from '../../src/lib/roles.js';
 import { trackNetwork } from '../../src/lib/network_quiet.js';
 import { probePage, readable, SWATCHES } from '../../src/lib/contrast_probe.js';
-import { RAIL, SCREENS, arrangeWorld, openScreen } from '../../src/lib/dark_screens.js';
+import { RAIL, SCREENS, arrangeWorld, openScreen, readUnread, serveUnread } from '../../src/lib/dark_screens.js';
 import ThemePage from '../../src/page_factory/app/theme_page.js';
 
 const OUT = 'tests/test-results/dark-sweep';
@@ -45,6 +45,7 @@ test.describe('Dark theme: every screen', { tag: ['@regression', '@area-agent-te
   test.beforeAll(async ({ primary_user, secondary_user, commonFunction }) => {
     test.setTimeout(180_000);
     w = await arrangeWorld(primary_user, secondary_user, commonFunction);
+    w.unread = await readUnread(w.api, [w.fernhill.id, w.juniper.id]);
   });
 
   test.afterAll(async () => {
@@ -70,7 +71,8 @@ test.describe('Dark theme: every screen', { tag: ['@regression', '@area-agent-te
         fs.rmSync(`${file}.txt`, { force: true });
         try {
           const page = await context.newPage();
-          page.setDefaultTimeout(10_000);
+          page.setDefaultTimeout(20_000);
+          if (!screen.as) await serveUnread(page, w.unread);
           const theme = new ThemePage(page);
           await theme.chosenBefore('dark');
           const network = trackNetwork(page);

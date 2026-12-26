@@ -11,10 +11,13 @@
  * ----------------
  *   text     every piece of text, placeholders and words drawn by ::before and
  *            ::after: 4.5 or more against what is painted behind it.
- *   control  the border of a field, a select or a button that has one; a
- *            checkbox, radio or switch (its border or its fill); and an icon
+ *   control  the border of a field, a select or a button that is only an icon;
+ *            a checkbox, radio or switch (its border or its fill); and an icon
  *            that is the whole of a button or link: 3 or more against what is
- *            around it.
+ *            around it. A button with words is known by its words.
+ *   chosen   the open tab, or the chosen one of a few side by side, against
+ *            each of the others: a fill, a line or an ink that is 3 or more
+ *            apart, or a mark that is no color (an icon, an underline, bold).
  *   light    in Dark, a surface that is light, or anything whose light
  *            background is the same in Light: a color that does not follow.
  *   native   in Dark, a field or scrollbar the browser itself draws light,
@@ -23,7 +26,7 @@
  * What it leaves out: what is hidden, covered, or faded out until the pointer
  * is over it; what is switched off (disabled); pictures, and what is inside an
  * iframe (an artifact has its own look); hairlines between rows and around
- * cards, which carry no meaning; and `ignore`, the swatches that ARE a color.
+ * cards, and the border of a button with words; and `ignore`, the swatches that ARE a color.
  */
 
 /** Swatches: their color is what they show. */
@@ -34,7 +37,7 @@ export const SWATCHES = ['[data-testid="settings-nav-color"] button[title]', '[d
  *   dark: also look for light areas. ignore: not measured at all.
  *   lightIsFine: may be light (a brand's own header), its text is measured.
  *   within: only this part of the page. toasts: measure a toast too (they come and go).
- * @returns {{ measured: { text: number, controls: number }, found: Array<{ kind: string, ratio: number | null, need: number | null, front: string | null, back: string, what: string, where: string }> }}
+ * @returns {{ measured: { text: number, controls: number, chosen: number }, switches: Array<{ on: boolean, track: string, knob: string, apart: number }>, found: Array<{ kind: string, ratio: number | null, need: number | null, front: string | null, back: string, what: string, where: string }> }}
  */
 export function probePage({ dark = true, text: needText = 4.5, control: needControl = 3, ignore = [], lightIsFine = [], within = null, toasts = false }) {
   // The pointer reaches nothing under a modal, and everything here asks what is under a point.
@@ -151,7 +154,7 @@ export function probePage({ dark = true, text: needText = 4.5, control: needCont
 
     /** @type {any[]} */
     const found = [];
-    const measured = { text: 0, controls: 0 };
+    const measured = { text: 0, controls: 0, chosen: 0 };
     const area = within ? document.querySelector(within) : document.body;
     if (!area) throw new Error(`nothing matches ${within}`);
 
@@ -222,11 +225,14 @@ export function probePage({ dark = true, text: needText = 4.5, control: needCont
       if (skipped(el) || !shown(el) || off(el)) continue;
       const r = el.getBoundingClientRect();
       if (r.width < 8 || r.height < 8) continue;
+      if (el.matches('[role=checkbox],[role=radio],[role=switch]') && !(el instanceof HTMLInputElement)) {
+        // A choice with words on it is a button with words; which one is chosen is measured below.
+        if (!/[\p{L}\p{N}]/u.test(el.textContent ?? '')) checkEdge(el, el, 'field');
+        continue;
+      }
       // A field without an edge of its own (a search box in a frame, the message
-      // box, one of three choices side by side) has its frame's. One with no
-      // edge anywhere is known by its text, which is measured above.
-      const wordless = !/[\p{L}\p{N}]/u.test(el.textContent ?? '') && el.matches('[role=checkbox],[role=radio],[role=switch]');
-      const box = wordless ? el : ancestors(el).slice(0, 5).find((e) => edge(e)?.all);
+      // box) has its frame's.
+      const box = ancestors(el).slice(0, 5).find((e) => edge(e)?.all);
       const native = el instanceof HTMLInputElement && /^(checkbox|radio)$/.test(el.type) && styleOf(el).appearance !== 'none';
       if (native) continue; // the browser draws it, by color-scheme (below)
       if (box && box.getBoundingClientRect().height <= r.height + 160) checkEdge(el, box, 'field');
@@ -235,8 +241,8 @@ export function probePage({ dark = true, text: needText = 4.5, control: needCont
       if (skipped(el) || !shown(el) || off(el) || el.matches(FIELD)) continue;
       const r = el.getBoundingClientRect();
       if (r.width < 6 || r.height < 6) continue;
-      if (el.matches('button,[role=button]') && edge(el)?.all && r.height < 60) checkEdge(el, el, 'button');
       if (/[\p{L}\p{N}]/u.test(/** @type {HTMLElement} */ (el).innerText ?? '')) continue;
+      if (el.matches('button,[role=button]') && edge(el)?.all && r.height < 60) checkEdge(el, el, 'button');
       const icon = el.querySelector('svg');
       if (!icon || !shown(icon)) continue;
       const b = icon.getBoundingClientRect();
@@ -249,6 +255,53 @@ export function probePage({ dark = true, text: needText = 4.5, control: needCont
       const best = inks.map((c) => ({ c, ratio: contrast(c, back) })).sort((x, y) => y.ratio - x.ratio)[0];
       if (best.ratio < needControl - 0.005) found.push({ kind: 'control', ratio: best.ratio, need: needControl, front: hex(best.c), back: hex(back), what: `icon “${nameOf(el)}”`, where: where(el) });
     }
+
+    // ── What is chosen, and what is on ─────────────────────────────────────
+    /** Everything that can mark an option, as colors; what it does not have is the color of its ground. */
+    const looks = (/** @type {Element} */ el) => {
+      const r = el.getBoundingClientRect();
+      const stack = stackAt(el, r.left + r.width / 2, r.top + 3) ?? ancestors(el);
+      const ground = flatten(stack.filter((e) => !el.contains(e)))[0];
+      const fill = flatten([el, ...stack.filter((e) => !el.contains(e))])[0];
+      const s = styleOf(el);
+      /** @type {Record<string, number[]>} */
+      const colors = { fill, ink: over(faded(rgba(s.color), solidity(el)), fill) };
+      for (const d of ['Top', 'Right', 'Bottom', 'Left']) colors[d] = parseFloat(s[`border${d}Width`]) > 0 && s[`border${d}Style`] !== 'none' ? over(faded(rgba(s[`border${d}Color`]), solidity(el)), ground) : ground;
+      // A ring or a line drawn as a shadow without blur.
+      const line = [...s.boxShadow.matchAll(/(rgba?\([^)]*\)) (-?[\d.]+)px (-?[\d.]+)px ([\d.]+)px (-?[\d.]+)px/g)].find((m) => +m[4] === 0 && (+m[2] || +m[3] || +m[5]) && rgba(m[1])[3] > 0);
+      colors.line = line ? over(faded(rgba(line[1]), solidity(el)), ground) : ground;
+      for (const part of ['::before', '::after']) {
+        const p = getComputedStyle(el, part);
+        colors[part] = p.content !== 'none' && p.content !== 'normal' && p.display !== 'none' ? over(rgba(p.backgroundColor), fill) : fill;
+      }
+      const bar = [...el.querySelectorAll('*')].find((e) => !(e instanceof SVGElement) && !e.textContent?.trim() && !e.querySelector('svg') && shown(e) && paints(e).length);
+      colors.bar = bar ? over(paints(bar)[0], fill) : fill;
+      return { colors, icons: [...el.querySelectorAll('svg')].filter(shown).length, underlined: s.textDecorationLine.includes('underline'), weight: Number(s.fontWeight) };
+    };
+    const isOn = (/** @type {Element} */ el) => ['aria-selected', 'aria-checked', 'aria-pressed'].some((a) => el.getAttribute(a) === 'true');
+    const GROUP = '[role=tablist],[role=radiogroup],[role=group]';
+    for (const group of [...(area.matches(GROUP) ? [area] : []), ...area.querySelectorAll(GROUP)]) {
+      if (skipped(group) || !shown(group)) continue;
+      const options = [...group.querySelectorAll('[role=tab],[role=radio],button[aria-pressed]')].filter((e) => shown(e) && !off(e) && /[\p{L}\p{N}]/u.test(e.textContent ?? ''));
+      const all = [...group.querySelectorAll('button,[role=tab],[role=radio]')].filter((e) => shown(e) && !off(e));
+      const on = options.filter(isOn);
+      // A few that exclude one another; a row of tools that each go on and off is not that.
+      if (options.length < 2 || on.length !== 1 || (group.matches('[role=group]') && options.length !== all.length)) continue;
+      const mine = looks(on[0]);
+      measured.chosen++;
+      const worst = options.filter((o) => o !== on[0]).map((o) => {
+        const theirs = looks(o);
+        const marked = mine.icons > theirs.icons || (mine.underlined && !theirs.underlined) || mine.weight - theirs.weight >= 200;
+        const best = Object.keys(mine.colors).map((k) => ({ a: mine.colors[k], b: theirs.colors[k], ratio: contrast(mine.colors[k], theirs.colors[k]) })).sort((x, y) => y.ratio - x.ratio)[0];
+        return { ...best, ratio: marked ? 21 : best.ratio, o };
+      }).sort((x, y) => x.ratio - y.ratio)[0];
+      if (worst.ratio < needControl - 0.005) found.push({ kind: 'chosen', ratio: worst.ratio, need: needControl, front: hex(worst.a), back: hex(worst.b), what: `“${nameOf(on[0])}” is chosen and looks like “${nameOf(worst.o)}”`, where: where(on[0]) });
+    }
+    const switches = [...area.querySelectorAll('[role=switch]')].filter((el) => !skipped(el) && shown(el) && !off(el) && el.firstElementChild).map((el) => {
+      const track = looks(el).colors.fill;
+      const knob = over(paints(/** @type {Element} */ (el.firstElementChild))[0] ?? [0, 0, 0, 0], track);
+      return { on: isOn(el), track: hex(track), knob: hex(knob), apart: contrast(track, knob) };
+    });
 
     // ── What is still light ────────────────────────────────────────────────
     if (dark) {
@@ -264,7 +317,8 @@ export function probePage({ dark = true, text: needText = 4.5, control: needCont
         const at = el === root || el === document.body ? [el] : stackAt(el, r.left + Math.min(r.width / 2, 6), r.top + Math.min(r.height / 2, 6)) ?? stackAt(el, r.left + r.width / 2, r.top + r.height / 2);
         if (!at) continue;
         const seen = flatten(at).sort((a, b) => lum(b) - lum(a))[0];
-        if (lum(seen) > 0.35) light.push({ el, r, seen, css: styleOf(el).backgroundColor + styleOf(el).backgroundImage + (isShape(el) ? styleOf(el).fill : '') });
+        // 0.4 leaves room for a main button's color, which is a middling one.
+        if (lum(seen) > 0.4) light.push({ el, r, seen, css: styleOf(el).backgroundColor + styleOf(el).backgroundImage + (isShape(el) ? styleOf(el).fill : '') });
       }
       // The same elements in Light: a light color that is the same in both does not follow the theme.
       const was = root.className;
@@ -281,13 +335,13 @@ export function probePage({ dark = true, text: needText = 4.5, control: needCont
       if (nativeLight(root)) found.push({ kind: 'native', ratio: null, need: null, front: null, back: '', what: 'scrollbars and the browser’s own fields are drawn light: the page does not say color-scheme: dark', where: '<html>' });
       else for (const el of area.querySelectorAll('input,select,textarea')) if (!skipped(el) && shown(el) && nativeLight(el)) found.push({ kind: 'native', ratio: null, need: null, front: null, back: '', what: `the browser draws “${nameOf(el)}” light`, where: where(el) });
     }
-    return { measured, found };
+    return { measured, switches, found };
   } finally {
     still.remove();
   }
 }
 
-const ORDER = { light: 0, native: 1, text: 2, control: 3 };
+const ORDER = { light: 0, native: 1, text: 2, control: 3, chosen: 4 };
 
 /** One line per thing to fix: the same colors on the same kind of element are one line, with a count. */
 export function readable(found) {
@@ -304,6 +358,7 @@ export function readable(found) {
       const times = f.count > 1 ? `  ×${f.count}` : '';
       if (f.kind === 'native') return `native   ${f.what}  ${f.where}${times}`;
       if (f.kind === 'light') return `light    ${f.back} ${f.what}  ${f.where}${times}`;
+      if (f.kind === 'chosen') return `chosen   ${f.ratio.toFixed(2)} (needs ${f.need})  ${f.what}  ${f.where}${times}`;
       return `${f.kind.padEnd(8)} ${f.ratio.toFixed(2)} (needs ${f.need})  ${f.front} on ${f.back}  ${f.what}  ${f.where}${times}`;
     });
 }

@@ -15,13 +15,14 @@
 import { samples } from './roles.js';
 import { stubSurfaces, stubSurfacesOn } from './control_room_stubs.js';
 import { stubDashboard } from './control_room_dashboard_stubs.js';
+import { expect } from '@playwright/test';
 import { stubHealth } from './sidebar_rail_stubs.js';
 import { stubKeys } from './api_keys_stubs.js';
 import { stubTrace, traceRow } from './activity_trace_stubs.js';
 import { stubMessageLog, messageRow } from './message_log_stubs.js';
 import { stubMemory } from './memory_stubs.js';
 
-const LOAD = { timeout: 10_000 };
+const LOAD = { timeout: 20_000 };
 
 /** A page with no colors of its own: black words on whatever is behind it. */
 export const PLAIN_ARTIFACT = '<!doctype html><html><head><title>Floor plan</title></head><body style="font:20px sans-serif"><h1>Floor plan</h1><p>Two rooms and a yard.</p></body></html>';
@@ -109,6 +110,7 @@ export async function arrangeWorld(primary, secondary, commonFunction) {
 
   // A talk.
   for (const c of ['general', 'garden']) await api.ensureChannel(fernhill.id, c);
+  await api.ensureChannel(juniper.id, 'garden');
   const first = await api.post(fernhill.id, 'general', 'Lunch at 12?');
   const rich = await theirs.post(fernhill.id, 'general', `The dates are in [[${w.docs.plan.id}]], the map is [here](https://example.com/map).\n\n> Doors open at nine.\n\n- one\n- two\n\n\`\`\`js\nconst n = 1; // seats\n\`\`\`\n\n@${samples.primary_user.email} can you look at \`seats\`?`);
   for (const line of ['I am in', 'Me too', 'Half past is better', 'Fine']) await theirs.reply(fernhill.id, 'general', first.id, line);
@@ -185,10 +187,11 @@ const onDoc = (p) => p.getByTestId('document-page');
 /** The document's own text, in the editor (its owner's) or not. */
 const body = (p) => p.locator('[data-testid="document-page"] .ProseMirror, [data-testid="document-view-surface"]').filter({ visible: true }).first();
 
-/** In the chat across nests: the button that opens its list in a narrow window; and a channel somebody wrote in. */
+/** In the chat across nests: the button that opens its list in a narrow window; and a nest's channel somebody wrote in. */
 const openList = (p) => p.getByTestId('chat-open-sidebar').or(p.getByTestId('one-chat-open-list')).filter({ visible: true }).first();
-const gardenOf = async (p) => {
-  await p.getByTestId('one-chat-channel').filter({ hasText: 'garden' }).first().click();
+export const gardenOf = async (p, nestName) => {
+  const row = p.getByTestId('one-chat-list').locator('div', { has: p.getByRole('heading', { name: nestName, exact: true }) }).last().locator('..').getByTestId('one-chat-channel').filter({ hasText: 'garden' }).first();
+  await row.click();
   await p.getByTestId('chat-post').filter({ hasText: 'The beans are up' }).first().waitFor(LOAD);
 };
 
@@ -237,11 +240,17 @@ export const SCREENS = {
     { name: 'Chat: pinned messages', url: (w) => nest(w, '/chat?channel=general'), ready: (p) => p.getByTestId('pins-button'), act: async (p) => { await p.getByTestId('pins-button').click(); return p.getByTestId('pins-panel'); } },
     {
       name: 'Chat across nests: a channel, with words in the message box', url: () => '/chat', ready: (p) => p.getByTestId('one-chat-list'),
-      act: async (p) => { await gardenOf(p); await p.getByTestId('chat-composer').last().getByRole('textbox').fill('A few words of my own'); },
+      act: async (p, w) => { await gardenOf(p, w.fernhill.name); await p.getByTestId('chat-composer').last().getByRole('textbox').fill('A few words of my own'); },
     },
     // As narrow as a pane of another program's window: the list is a sheet over the talk.
     { name: 'Chat across nests: 700 wide, its list open', width: 700, url: () => '/chat', ready: openList, act: async (p) => { await openList(p).click(); return p.getByTestId('one-chat-list'); } },
-    { name: 'Chat across nests: 700 wide', width: 700, url: () => '/chat', ready: openList, act: async (p) => { await openList(p).click(); await gardenOf(p); } },
+    { name: 'Chat across nests: 700 wide', width: 700, url: () => '/chat', ready: openList, act: async (p, w) => {
+      await openList(p).click();
+      await gardenOf(p, w.fernhill.name);
+      // The list may stay over the talk: close it, the talk is what this screen is about.
+      if (await p.getByTestId('one-chat-list').isVisible()) await p.keyboard.press('Escape');
+      await p.getByTestId('one-chat-list').waitFor({ state: 'hidden' });
+    } },
     { name: 'Chat: searching messages', url: (w) => nest(w, '/chat?channel=general'), ready: (p) => p.getByTestId('chat-search').first(), act: async (p) => { await p.getByTestId('chat-search').first().fill('beans'); await p.getByTestId('chat-search-messages').click(); return p.getByTestId('search-hit').first(); } },
     { name: "Chat: the nest agent's cards", before: stubAgentCards, url: (w) => nest(w, '/chat?channel=garden'), ready: (p) => p.getByTestId('suggestion-card').first() },
   ],
@@ -378,3 +387,19 @@ export async function openScreen(page, screen, w, quiet) {
 }
 
 export { stubHealth };
+
+/**
+ * The server lets one person read their unread counts 60 times a minute, and
+ * these suites open more pages than that. So one real answer, read once with
+ * patience and cut down to these nests, serves every page.
+ */
+export async function readUnread(api, nestIds) {
+  let all = null;
+  await expect(async () => {
+    all = await api.expectOk('GET', '/me/chat/unread');
+    // The server keeps its answer for some seconds: not one from before the channels were made.
+    for (const id of nestIds) expect(JSON.stringify(all.nests.find((n) => n.nest_id === id)?.channels ?? []), 'the new channels').toContain('garden');
+  }).toPass({ timeout: 90_000, intervals: [2_000, 5_000] });
+  return { ...all, nests: all.nests.filter((n) => nestIds.includes(n.nest_id)) };
+}
+export const serveUnread = (page, unread) => page.route((url) => url.pathname === '/me/chat/unread', (route) => route.fulfill({ json: unread }));

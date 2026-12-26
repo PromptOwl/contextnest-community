@@ -12,8 +12,8 @@
 
 import { test, expect } from '../../src/lib/base_test.js';
 import { samples } from '../../src/lib/roles.js';
-import { probePage } from '../../src/lib/contrast_probe.js';
-import { PLAIN_ARTIFACT, docUrl } from '../../src/lib/dark_screens.js';
+import { probePage, readable } from '../../src/lib/contrast_probe.js';
+import { PLAIN_ARTIFACT, docUrl, gardenOf, readUnread, serveUnread } from '../../src/lib/dark_screens.js';
 import ThemePage, { CHOICES, THEME_KEY } from '../../src/page_factory/app/theme_page.js';
 
 const LOAD = { timeout: 30_000 };
@@ -28,7 +28,7 @@ test.describe('Dark theme', { tag: ['@regression', '@area-agent-team-stream-and-
   const contexts = [];
 
   test.beforeAll(async ({ primary_user, commonFunction }) => {
-    test.setTimeout(120_000);
+    test.setTimeout(180_000);
     await primary_user.initialize();
     const api = primary_user.chatApi;
     const nest = await api.createNest(commonFunction.generateEntityName('dark'), 'Dark theme suite (safe to delete)');
@@ -43,6 +43,7 @@ test.describe('Dark theme', { tag: ['@regression', '@area-agent-team-stream-and-
     for (const c of ['general', 'garden']) await api.ensureChannel(nest.id, c);
     await api.post(nest.id, 'general', 'Lunch at 12?');
     await api.post(nest.id, 'garden', 'The beans are up');
+    w.unread = await readUnread(api, [nest.id]);
     await api.expectOk('POST', `/nests/${nest.id}/publications`, { node_id: w.plan.id });
     w.link = (await api.expectOk('GET', `/nests/${nest.id}/publications`)).publishes[0].link;
   });
@@ -58,7 +59,9 @@ test.describe('Dark theme', { tag: ['@regression', '@area-agent-team-stream-and-
   async function device(browser, { computer = 'light', signedIn = true } = {}) {
     const context = await browser.newContext({ colorScheme: computer, viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce', ...(signedIn ? { storageState: samples.primary_user.path } : {}) });
     contexts.push(context);
-    return new ThemePage(await context.newPage());
+    const page = await context.newPage();
+    if (signedIn) await serveUnread(page, w.unread);
+    return new ThemePage(page);
   }
   const stored = (page) => page.evaluate((key) => localStorage.getItem(key), THEME_KEY);
   const chat = (query = '') => `/nest/${w.nest.id}/chat?channel=general${query}`;
@@ -277,7 +280,7 @@ test.describe('Dark theme', { tag: ['@regression', '@area-agent-team-stream-and-
     expect(await stored(t.page), 'what this browser keeps').toBeNull();
     await t.page.goto('/chat?theme=dark');
     await t.expectLook('dark', 'the chat across nests');
-    await t.page.getByTestId('one-chat-channel').filter({ hasText: 'garden' }).first().click(LOAD);
+    await gardenOf(t.page, w.nest.name);
     await expect(t.page.getByTestId('chat-title')).toContainText('garden', LOAD);
     await t.expectLook('dark', 'the chat across nests, another channel');
     await t.page.reload();
@@ -353,5 +356,63 @@ test.describe('Dark theme', { tag: ['@regression', '@area-agent-team-stream-and-
     expect((await measure(field('#27272a'))).map((l) => l.split(' ')[0])).toEqual(['control']);
     expect(await measure('<div style="background:#fde68a;color:#111;width:200px" id="brand">Ours</div>', { lightIsFine: ['#brand'] })).toEqual([]);
     expect(await measure('<div style="background:#fde68a;color:#fff;width:200px" id="brand">Ours</div>', { lightIsFine: ['#brand'] }), 'its words are still measured').toEqual(['text Ours']);
+    const choice = (on, others = '') => `<div role="group">${['Light', 'Dark'].map((n) => `<button aria-pressed="${n === 'Dark'}" style="color:#fafafa;border:0;background:#09090b;font-weight:400;${n === 'Dark' ? on : others}">${n}</button>`).join('')}</div>`;
+    expect((await measure(choice('background:#27272a;font-weight:500'))).map((l) => l.split(' ')[0]), 'a chosen one that hardly differs').toEqual(['chosen']);
+    expect((await measure(choice('border-bottom:2px solid #8ea3f6', 'border-bottom:2px solid #8a8a94'))).map((l) => l.split(' ')[0]), 'a line under each of them').toEqual(['chosen']);
+    for (const mark of ['background:#8ea3f6;color:#111', 'border-bottom:2px solid #8ea3f6', 'box-shadow:inset 0 0 0 1px #8ea3f6', 'font-weight:700', 'text-decoration:underline']) expect(await measure(choice(mark)), mark).toEqual([]);
+    expect(await measure('<button style="background:#09090b;color:#fafafa;border:1px solid #27272a">Reply</button>'), 'a button with words is known by them').toEqual([]);
+  });
+
+  test('CN-DARK-036 EX-4: what is chosen stands out from the rest in Dark: the open tab in My Work, the look in Your Account', { tag: ['@po-2140'] }, async ({ browser }) => {
+    const t = await device(browser);
+    await t.chosenBefore('dark');
+    const marks = async (within) => {
+      const { measured, found } = await t.page.evaluate(probePage, { within });
+      expect(measured.chosen, `${within}: a row with one chosen`).toBeGreaterThan(0);
+      return readable(found.filter((f) => f.kind === 'chosen'));
+    };
+    await t.page.goto('/my-work');
+    for (const tab of ['Reviews', 'Mentions']) {
+      const one = t.page.getByTestId('my-work-tabs').getByRole('tab', { name: tab });
+      await one.click(LOAD);
+      await expect(one).toHaveAttribute('aria-selected', 'true');
+      await t.page.mouse.move(0, 0);
+      await t.expectLook('dark');
+      expect(await marks('[data-testid="my-work-tabs"]'), `${tab} is open`).toEqual([]);
+    }
+    await t.open();
+    await t.expectChosen('Dark');
+    expect(await marks('[data-testid="theme-setting"]')).toEqual([]);
+  });
+
+  test('CN-DARK-037 EX-4: a switch that is off does not look like one that is on in Dark, and its knob shows in both', { tag: ['@po-2140'] }, async ({ browser }) => {
+    const t = await device(browser);
+    await t.chosenBefore('dark');
+    await t.page.goto('/');
+    await t.page.getByTestId('document-sidebar-all-nests').click(LOAD);
+    const archived = t.page.getByTestId('nest-archived-switch');
+    await expect(archived).toHaveAttribute('aria-checked', 'false', LOAD);
+    await t.expectLook('dark');
+    const look = async (on) => {
+      if (on) await archived.click();
+      await expect(archived).toHaveAttribute('aria-checked', String(on));
+      const { switches } = await t.page.evaluate(probePage, {});
+      const one = switches.find((s) => s.on === on);
+      expect(one, `a switch that is ${on ? 'on' : 'off'}`).toBeTruthy();
+      expect(one.apart, `the knob on its track, ${on ? 'on' : 'off'}`).toBeGreaterThanOrEqual(3);
+      return one.track;
+    };
+    const [off, on] = [await look(false), await look(true)];
+    expect(contrast(on, off), `the track when on (${on}) against off (${off})`).toBeGreaterThanOrEqual(3);
   });
 });
+
+/** Two colors, "#rrggbb" → 1 to 21. */
+function contrast(a, b) {
+  const lum = (hex) => {
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+  return (x + 0.05) / (y + 0.05);
+}
