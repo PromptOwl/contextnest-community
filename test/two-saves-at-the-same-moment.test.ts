@@ -289,6 +289,23 @@ for (const db of ["sqlite", "postgres"] as const) {
       });
     });
 
+    describe("an archived document, which a writer can't open", () => {
+      for (const [action, body] of [["discard", undefined], ["revert", { targetVersion: 1 }]] as const) {
+        for (const kind of ["open", "reviewed"] as const) {
+          it(`${kind} nest: ${action} says it is archived, whatever version is named, and never who changed it or its version`, async () => {
+            const nest = nests[kind];
+            const { id, version } = await published(nest);
+            expect((await call(owner, "POST", at(nest, id, "/archive"), {})).status).toBe(200);
+            expect((await call(ana, "GET", at(nest, id))).status).toBe(404);
+            for (const base of [undefined, version, version + 7]) {
+              const r = await call(ana, "POST", at(nest, id, `/${action}`), body, base);
+              expect(r, `base ${base}`).toEqual({ status: 400, data: { error: "This document is archived. Restore it first." } });
+            }
+          });
+        }
+      }
+    });
+
     describe("POST …/approve-with-edits with baseVersion", () => {
       it("a save by the author that waits just before the reviewer's edit stays", async () => {
         const nest = nests.reviewed;

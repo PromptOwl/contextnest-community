@@ -1560,7 +1560,7 @@ Restore an earlier version by writing its content as a **new** version (history 
 ```
 Response: `{ "ok": true, "version": <new>, "node": { ... } }`. `400` without a valid `targetVersion`; `404` if that version doesn't exist. Only **sealed** versions can be reverted to — a draft revision is not in the version chain (see below).
 
-Header (optional): `X-Base-Version: 5`, the version you read. If the document has changed since, nothing is written and the answer is the same `409` as for `PATCH`. Without the header the restore goes on top of whatever is there.
+Header (optional): `X-Base-Version: 5`, the version you read. If the document has changed since, nothing is written and the answer is the same `409` as for `PATCH` (its limit on reused version numbers applies here too). Without the header the restore goes on top of whatever is there.
 
 ### POST `/nests/:nestId/nodes/:nodeId/archive`
 
@@ -1591,7 +1591,7 @@ Response: `{ made: [{ id, title, version, source, link }], version, content, sta
 
 Throw away the unreviewed work on a document. No body.
 
-Header (optional): `X-Base-Version: 5`, the version of the draft you read. If someone changed the draft since, nothing is discarded and the answer is the same `409` as for `PATCH`. Send it: a discarded draft cannot be brought back. Without the header, whatever draft is there is discarded.
+Header (optional): `X-Base-Version: 5`, the version of the draft you read. If someone changed the draft since, nothing is discarded and the answer is the same `409` as for `PATCH` (its limit on reused version numbers applies here too). Send it: a discarded draft cannot be brought back. Without the header, whatever draft is there is discarded.
 
 Response: `{ "ok": true, "deleted": <bool>, "version": <sealed|null> }`.
 
@@ -1604,7 +1604,7 @@ Costs no version either way. A draft save is never appended to the engine's hist
 `423` while a review is pending — discarding would pull the document out from under the reviewer. Reject the review first. `400` if the sealed version can no longer be reconstructed from the chain (delete the document instead).
 
 ### PATCH `/nests/:nestId/nodes/:nodeId`
-Headers (optional): `X-Base-Version: 3` — the version you read. If the document is no longer at that version, nothing is written and the answer is `409` `{ "error": "Version conflict", "message": "…", "your_version": 3, "current_version": 4, "updated_by": "…", "updated_at": "…", "rejected_content": "…" }`. The version is compared inside the document's write lock, so of two saves sent at the same moment with the same version, one is accepted and the other gets the `409`. `POST …/discard` and `POST …/revert` take the same header and give the same answer, without `rejected_content`. A header that is not a whole number is a `400`.
+Headers (optional): `X-Base-Version: 3` — the version you read. If the document is no longer at that version, nothing is written and the answer is `409` `{ "error": "Version conflict", "message": "…", "your_version": 3, "current_version": 4, "updated_by": "…", "updated_at": "…", "rejected_content": "…" }`. The version is compared inside the document's write lock, so of two saves sent at the same moment with the same version, one is accepted and the other gets the `409`. `POST …/discard` and `POST …/revert` take the same header and give the same answer, without `rejected_content`. A header that is not a whole number is a `400`. One limit, for all three: a discard frees its version number, so a new draft written after it can have the number you read, and is then not seen as a change.
 
 Body (optional, Tracker 0): `base_version` — the same check (header or body, one check, made inside the write lock): 409 `{ error: "Version conflict", current_version }` if the head moved (400 `base_version mismatch` when it disagrees with `X-Base-Version`). `stage` — move a task to that stage (its stage tag is replaced where it sits; 400 `this nest has no stage column` when the nest has none). `submit_review: true` — when the write leaves a draft on a reviewed nest, send it to review; the answer then has `state: "draft"` and `review_id` (`state` is `"published"` otherwise). A task's `parent` must be a document the writer can read: anything else is 400 `parent not found`. A prime document stays prime for the edit that un-primes it: that edit is a draft for review.
 ```json
