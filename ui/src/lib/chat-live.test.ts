@@ -38,9 +38,10 @@ describe("AC-C3-12 containers", () => {
 
 describe("AC-C3-12 live events", () => {
   const ctx = { me: "me@x", openKey: "ops" };
-  it("a new message: pull the open container, bump another, ignore my own elsewhere", () => {
+  it("a new message: pull the open container and count it, so that it is marked read; bump another, ignore my own elsewhere", () => {
     const msg = (conversation: string, author: string) => ({ event: "message.new" as const, data: { conversation, thread_id: "t", message_id: "m", reply: false, author, author_name: "A", agent: null } });
-    expect(chatEffects(msg("nodes/channels/ops", "a@x"), ctx)).toEqual([{ kind: "pull" }]);
+    expect(chatEffects(msg("nodes/channels/ops", "a@x"), ctx)).toEqual([{ kind: "pull" }, { kind: "bump", key: "ops" }]);
+    expect(chatEffects(msg("nodes/channels/ops", "ME@x"), ctx)).toEqual([{ kind: "pull" }]);
     expect(chatEffects(msg("nodes/channels/launch", "a@x"), ctx)).toEqual([{ kind: "bump", key: "launch" }]);
     expect(chatEffects(msg("nodes/channels/launch", "ME@x"), ctx)).toEqual([{ kind: "none" }]);
     expect(chatEffects(msg("nodes/conversations/abc", "a@x"), ctx)).toEqual([{ kind: "bump", key: "~abc" }]);

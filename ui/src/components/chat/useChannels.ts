@@ -159,7 +159,8 @@ export function useChannels(nestId: string, selected: string | null, threadId: s
             void pullRef.current();
             break;
           case "bump":
-            patchRows(e.key, (n) => n + 1, true);
+            // The open one is pulled already: a newer activity time would pull it again.
+            patchRows(e.key, (n) => n + 1, e.key !== selected);
             break;
           case "zero":
             patchRows(e.key, () => 0, false);
