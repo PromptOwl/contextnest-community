@@ -37,8 +37,8 @@ test.describe('Table quoted values with leading space (po-2051)', { tag: ['@regr
       await expect(page.getByTestId('document-editor-save')).toBeEnabled(UI);
       await page.getByTestId('document-editor-save').click();
       const saved = async () => (await api.findDocument(nest.id, node.id))?.content ?? '';
-      await expect.poll(saved, WRITE).toContain('Red,tiny, 3');
-      expect(await saved()).toContain('Blue,"Big, quiet", 2');
+      // One read holds both rows: the edit is in, and the other row is as it was.
+      await expect.poll(saved, WRITE).toMatch(/Blue,"Big, quiet", 2\s+Red,tiny, 3/);
     } finally {
       await api.deleteCreatedNests().catch(() => {});
     }
