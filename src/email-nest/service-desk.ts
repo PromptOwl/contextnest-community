@@ -695,26 +695,26 @@ async function createRequest(nestId: string, row: DeskRow, address: string, mail
       throw err;
     }
     await recordAssets(nestId, number, atts);
-    // The node and its row go together: a row that can't be saved takes the node back out.
+    // The node, its row and the mail go together: one that can't be saved takes the node back out.
     try {
       await getDb().run(
         `INSERT INTO service_requests (nest_id, number, node_id, requester_email, requester_name, subject, created_at, updated_at, last_customer_at, sla_kind, sla_due_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'first', ?)`,
         [nestId, number, nodeId, mail.from, mail.fromName, mail.subject, at, at, at, due],
       );
+      await addMessage(nestId, number, {
+        kind: "in",
+        author: mail.from,
+        body: Number(row.store_text) === 1 ? mail.text : null,
+        meta: { name: mail.fromName, subject: mail.subject, cut: mail.cut, attachments: atts },
+        messageId: mail.messageId,
+        at,
+      });
     } catch (err) {
       const { deleteNode } = await import("../nodes/service.js");
       await deleteNode(nestId, nodeId, writer, { client: { agent: "service-desk" } }).catch(() => undefined);
       throw err;
     }
-    await addMessage(nestId, number, {
-      kind: "in",
-      author: mail.from,
-      body: Number(row.store_text) === 1 ? mail.text : null,
-      meta: { name: mail.fromName, subject: mail.subject, cut: mail.cut, attachments: atts },
-      messageId: mail.messageId,
-      at,
-    });
     if (Number(row.auto_ack) === 1 && PLAIN_ADDRESS.test(mail.from)) await sendAck(nestId, row, address, number, mail);
     return number;
   }
@@ -730,8 +730,9 @@ async function threadCustomerMail(nestId: string, row: DeskRow, req: RequestRow,
   const at = now();
   const atts = await keepAttachments(nestId, row, mail);
   await recordAssets(nestId, req.number, atts);
-  await appendToNode(nestId, req.node_id, customerSection(row, mail, at, atts), await nestOwnerEmail(nestId), false);
-  await addMessage(nestId, req.number, {
+  // The message first, taken back when the document refuses it: a mail that
+  // fails is held whole, so accepting it later never adds its text twice.
+  const saved = await addMessage(nestId, req.number, {
     kind: "in",
     author: mail.from,
     body: Number(row.store_text) === 1 ? mail.text : null,
@@ -739,6 +740,12 @@ async function threadCustomerMail(nestId: string, row: DeskRow, req: RequestRow,
     messageId: mail.messageId,
     at,
   });
+  try {
+    await appendToNode(nestId, req.node_id, customerSection(row, mail, at, atts), await nestOwnerEmail(nestId), false);
+  } catch (err) {
+    await getDb().run("DELETE FROM service_request_messages WHERE id = ?", [saved]);
+    throw err;
+  }
   // The customer wrote: a reply is owed again. Resolved or waiting reopens (EX-2).
   // A reply already owed keeps its due time: writing again never moves it later.
   const bits = await readNodeBits(nestId, req.node_id);

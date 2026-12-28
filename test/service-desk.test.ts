@@ -1118,3 +1118,52 @@ describe("PR847 review 2: H2 a customer never gets the same reply twice", () => 
     expect(r.data.sla.due_at).toBeNull();
   });
 });
+
+describe("PR847 review 2: mail that fails halfway is held whole", () => {
+  /** The next save of a thread message fails once. */
+  async function failNextMessage() {
+    const { getDb } = await import("../src/db/client.js");
+    const db = getDb();
+    const run = db.run.bind(db);
+    const spy = vi.spyOn(db, "run").mockImplementation((sql: string, params?: any) => {
+      if (!sql.includes("INSERT INTO service_request_messages")) return run(sql, params);
+      spy.mockRestore();
+      return Promise.reject(new Error("database is busy"));
+    });
+    return spy;
+  }
+  const acceptOnly = async (nestId: string) => {
+    const held = (await jsonRequest(app, "GET", `/nests/${nestId}/service-desk/held`, undefined, agent.apiKey)).data.held;
+    expect(held).toHaveLength(1);
+    const ok = await jsonRequest(app, "POST", `/nests/${nestId}/service-desk/held/${held[0].id}/accept`, {}, agent.apiKey);
+    expect(ok.status, JSON.stringify(ok.data)).toBe(201);
+    return ok.data.request;
+  };
+
+  it("a follow-up's text is in the document once after accept", async () => {
+    const { nestId, address } = await deskNest();
+    await email(address, { text: "Broken" });
+    const spy = await failNextMessage();
+    try {
+      expect((await email(address, { subject: "Again [SR-1]", text: "Halfway text" })).outcome).toBe("desk_held|failed");
+    } finally {
+      spy.mockRestore();
+    }
+    const request = await acceptOnly(nestId);
+    expect(request.id).toBe("SR-1");
+    const node = await jsonRequest(app, "GET", `/nests/${nestId}/nodes/${encodeURIComponent("nodes/requests/sr-1")}`, undefined, owner.apiKey);
+    expect(String((node.data.node ?? node.data).content).split("Halfway text")).toHaveLength(2);
+  });
+
+  it("a new mail makes one request after accept", async () => {
+    const { nestId, address } = await deskNest();
+    const spy = await failNextMessage();
+    try {
+      expect((await email(address, { text: "First contact" })).outcome).toBe("desk_held|failed");
+    } finally {
+      spy.mockRestore();
+    }
+    await acceptOnly(nestId);
+    expect((await list(nestId, owner.apiKey)).data.requests).toHaveLength(1);
+  });
+});
