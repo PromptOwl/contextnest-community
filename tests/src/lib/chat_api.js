@@ -18,6 +18,7 @@
  *   POST /nests/:id/nodes/:node/annotations              { body } → { thread, comment_id }
  *   POST /nests/:id/nodes/:node/annotations/:t/comments  { body } → { comment_id }
  *   POST /nests/:id/conversations                        { members } → { conversation }
+ *   GET  /me/chat/unread                                 → { nests } (kept by the server for 30 s)
  */
 
 import CollaboratorsApi from './collaborators_api.js';
@@ -76,6 +77,11 @@ class ChatApi extends CollaboratorsApi {
   /** Start (or find) a dm / group with these people → its node id. */
   async conversation(nestId, members) {
     return (await this.expectOk('POST', `/nests/${nestId}/conversations`, { members })).conversation.id;
+  }
+
+  /** The ids of the nests that Chat across nests lists for this person. */
+  async chatNests() {
+    return (await this.expectOk('GET', '/me/chat/unread')).nests.map((n) => n.nest_id);
   }
 }
 

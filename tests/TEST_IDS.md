@@ -281,3 +281,13 @@ To be added with the feature. The suites `link-embeds` and `make-tasks` use them
 | `wiki-embed-status` | The line under the body ("Saved to the task", …) |
 
 The selection menu's "Make N tasks" / "Make document" buttons, the toasts and the embed's messages ("Opening…", "Couldn't open this item", "1 item you can't open", "Read only · you can view this task", "Your draft · In review", "Published · version N", "This item was deleted") are found by their words, as the tickets give them.
+
+## Everyday chat (PO-1540; `ui/src/components/chat/Conversation.tsx`, `InlineThread.tsx`)
+
+`chat-unsent` is to be added with the feature. The suites `chat-everyday-messages` and `chat-inline-replies` use them.
+
+| Test ID | Element |
+|---|---|
+| `chat-unsent` | A message that is on its way or did not go: a row at the end of the list, or of its thread, with the words, what happened ("Not sent" and the reason), and the buttons `Retry` and `Delete`. Gone once the message is in the list |
+| `chat-lag` | The line over the list while there is no connection |
+| `message-edit` | A message that is being edited in its place |

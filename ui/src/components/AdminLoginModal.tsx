@@ -92,6 +92,7 @@ export function AdminLoginModal({
           loginSuccess(
             exchange.user
               ? {
+                id: exchange.user.id,
                 email: exchange.user.email,
                 name: exchange.user.name,
                 is_admin: !!exchange.user.is_admin,
@@ -150,6 +151,7 @@ export function AdminLoginModal({
       loginSuccess(
         res.user
           ? {
+            id: res.user.id,
             email: res.user.email,
             name: res.user.name,
             is_admin: !!res.user.is_admin,

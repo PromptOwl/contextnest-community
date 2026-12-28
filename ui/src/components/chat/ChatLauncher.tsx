@@ -27,7 +27,7 @@ import { ChannelNavProvider } from "./channel-nav";
 import { UnreadBadge } from "./ChatSidebar";
 import { ConversationIcon } from "./Presence";
 import { Conversation } from "./Conversation";
-import { noticeMentions, useMessageExtras } from "./MessageExtras";
+import { useMessageExtras } from "./MessageExtras";
 import { PromoteDialog } from "./PromoteDialog";
 import { ConversationSkeleton, ErrorState } from "./States";
 import { EmptyState } from "../EmptyState";
@@ -109,7 +109,6 @@ export function ChatSlideOver(p: { nestId: string; nestName: string; onClose: ()
   const { list, channel, timeline, actions } = data;
   const { adminStatus } = useAuth();
   const me = adminStatus?.me?.email ?? null;
-  const [draft, setDraft] = useState("");
   const [promoting, setPromoting] = useState<ChannelPost | null>(null);
   const openNode = useRef(p.onOpenNode);
   openNode.current = p.onOpenNode;
@@ -151,7 +150,6 @@ export function ChatSlideOver(p: { nestId: string; nestName: string; onClose: ()
     return () => window.removeEventListener("keydown", on);
   }, []);
 
-  const notify = noticeMentions;
   const meta = useQuery(reads.nest(p.nestId));
   const extras = useMessageExtras({ channel, actions, permission: (meta.data as { permission?: string } | undefined)?.permission ?? null, nestId: p.nestId ?? undefined });
   const openPost = timeline.state?.posts.find((x) => x.id === thread) ?? data.thread.data?.post ?? null;
@@ -262,8 +260,10 @@ export function ChatSlideOver(p: { nestId: string; nestName: string; onClose: ()
             <Conversation
               key={channel.name}
               compact
+              nestId={p.nestId}
               channel={channel}
               state={timeline.state}
+              read={timeline.read}
               me={me}
               unreadAtOpen={0}
               canManage={false}
@@ -272,24 +272,6 @@ export function ChatSlideOver(p: { nestId: string; nestName: string; onClose: ()
               expanded={thread}
               thread={data.thread}
               highlightThread={null}
-              draft={draft}
-              onDraft={setDraft}
-              onPost={async (body) => {
-                try {
-                  notify(await actions.post(body));
-                } catch (e) {
-                  fail("Could not post the message")(e);
-                  throw e;
-                }
-              }}
-              onReply={async (post, body) => {
-                try {
-                  notify(await actions.reply(post, body));
-                } catch (e) {
-                  fail("Could not post the reply")(e);
-                  throw e;
-                }
-              }}
               onExpand={(post) => setThread(post?.id ?? null)}
               onSetResolved={(post, to) => void actions.setResolved(post.id, to).catch(fail("Could not update the thread"))}
               onPromote={setPromoting}

@@ -13,7 +13,10 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { AgentHandle, ChannelMessage, ChannelPost, ChannelSummary } from "../../lib/api";
-import { channelLabel, type TimelineState } from "../../lib/channels";
+import { channelLabel, holdsMessage, isOwnMessage, type TimelineState } from "../../lib/channels";
+import { useAnnouncements } from "../../lib/chat-announce";
+import { useChatDraft } from "../../lib/chat-drafts";
+import { sendMessage, useOnScreen, useOutgoing } from "../../lib/chat-send";
 import { buildConversation, newLineAnchor, sortChronological } from "../../lib/chat-grouping";
 import { messageFeatures } from "../../lib/chat-harness";
 import { jumpPill } from "../../lib/chat-layout";
@@ -22,17 +25,22 @@ import type { MentionMember } from "../MarkdownEditor/picker-match";
 import { COARSE_POINTER } from "../../lib/composer-keys";
 import { useMediaQuery } from "../../lib/use-media-query";
 import { ChatComposer, MENTION_EXTRAS, PostRefusal } from "./ChatComposer";
+import { noticeMentions } from "./MessageExtras";
 import { MessageRow, messageActions, type MessageAction, type MessageRowProps } from "./MessageRow";
 import { ConversationIcon } from "./Presence";
 import { InlineThread, type ThreadRead } from "./InlineThread";
+import { UnsentMessage } from "./UnsentMessage";
 
 const NO_ONE: ReadonlySet<string> = new Set();
 import { EmptyState } from "../EmptyState";
 import { ChannelIcon } from "./ChannelIcon";
 
 export interface ConversationProps {
+  nestId: string;
   channel: ChannelSummary;
   state: TimelineState;
+  /** The state was read since the conversation was opened. */
+  read?: boolean;
   /** The signed-in person, for the "New" line. */
   me: string | null;
   /** Unread when the channel was opened: where the "New" line goes. */
@@ -48,10 +56,6 @@ export interface ConversationProps {
   highlightThread: string | null;
   /** The reply a link named: scrolled to and flashed once its thread shows. */
   highlightMessage?: string | null;
-  draft: string;
-  onDraft: (next: string) => void;
-  onPost: (body: string) => Promise<void>;
-  onReply: (post: ChannelPost, body: string) => Promise<void>;
   /** Show a thread in full where it is; null shows it collapsed again. */
   onExpand: (post: ChannelPost | null) => void;
   onSetResolved: (post: ChannelPost, resolved: boolean) => void;
@@ -114,9 +118,34 @@ export function Conversation(p: ConversationProps) {
     [posts],
   );
   const canReply = channel.can_post && !channel.archived;
-  // One reply box open at a time; drafts are kept per post.
+  // What is written here, and what was sent and is not in the list yet.
+  const place = { me: p.me ?? "", nestId: p.nestId, container: channel.name };
+  const [draft, setDraft] = useChatDraft(place);
+  useOnScreen(place);
+  const sending = useOutgoing(place);
+  const outgoing = sending.filter((m) => !m.id || !holdsMessage(m.id, posts, p.thread.data?.replies));
+  // A reply stands under its post; when that post is not on screen, at the end.
+  const atTheEnd = outgoing.filter((m) => !m.thread || !posts.some((x) => x.id === m.thread));
+  const messages = useMemo(() => [...posts.flatMap((x) => [x, ...(x.latest_replies ?? [])]), ...(p.thread.data?.replies ?? [])], [posts, p.thread.data]);
+  const announced = useAnnouncements(messages, p.me, p.read !== false);
+  const edit = (m: ChannelMessage | undefined) => m && p.extraActions?.(m, false).find((a) => a.id === "edit")?.onSelect();
+  // Up right after sending: that message, once it is there (its nonce).
+  const editNext = useRef<string | null>(null);
+  /** Edit the newest of these that the person wrote, as its own Edit does. */
+  const editLast = (among: ChannelMessage[], thread?: string) => {
+    const going = outgoing.filter((m) => (m.thread ?? undefined) === thread).pop();
+    if (going) editNext.current = going.state === "waiting" || going.state === "sent" ? going.nonce : null;
+    else edit(among.filter((m) => !m.deleted && isOwnMessage(m, p.me)).sort((a, b) => a.created_at.localeCompare(b.created_at)).pop());
+  };
+  useEffect(() => {
+    const m = sending.find((x) => x.nonce === editNext.current);
+    if (m && (m.state === "waiting" || (m.state === "sent" && outgoing.includes(m)))) return;
+    editNext.current = null;
+    // Not over words typed meanwhile.
+    if (m?.state === "sent" && !(document.activeElement as HTMLTextAreaElement | null)?.value) edit(messages.find((x) => x.id === m.id));
+  });
+  // One reply box open at a time.
   const [replying, setReplying] = useState<string | null>(null);
-  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const startReply = (post: ChannelPost) => {
     setReplying(post.id);
     requestAnimationFrame(() =>
@@ -163,8 +192,9 @@ export function Conversation(p: ConversationProps) {
     if (atEnd.current) toEnd();
     else setArrived((n) => n + added);
   }, [count, toEnd]);
-  // A reply grows its post in place: stay at the end when already there.
-  const replyTotal = state.posts.reduce((n, x) => n + x.reply_count, 0);
+  // A reply grows its post in place, and so does a message on its way: stay
+  // at the end when already there.
+  const replyTotal = state.posts.reduce((n, x) => n + x.reply_count, outgoing.length);
   const lastReplies = useRef(replyTotal);
   useLayoutEffect(() => {
     const grew = replyTotal > lastReplies.current;
@@ -253,12 +283,22 @@ export function Conversation(p: ConversationProps) {
 
       {p.banner}
 
-      {p.lag.stale && (
-        <div className="flex shrink-0 items-center gap-2 border-b bg-muted/60 px-4 py-1.5 text-xs text-muted-foreground" role="status" data-testid="chat-lag">
-          <WifiOff className="h-3.5 w-3.5" aria-hidden />
-          Reconnecting… {p.lag.lastSuccessAt ? `last updated ${relTime(new Date(p.lag.lastSuccessAt).toISOString())}` : "nothing updated yet"}
-        </div>
-      )}
+      {/* Both regions stand here before there is anything to say: a screen
+          reader is told what changes inside them. */}
+      <div role="status" className="shrink-0">
+        {p.lag.stale && (
+          <div className="flex items-center gap-2 border-b bg-muted/60 px-4 py-1.5 text-xs text-muted-foreground" data-testid="chat-lag">
+            <WifiOff className="h-3.5 w-3.5" aria-hidden />
+            No connection to the server. Reconnecting…
+            <span aria-live="off">{p.lag.lastSuccessAt ? `Last updated ${relTime(new Date(p.lag.lastSuccessAt).toISOString())}` : "Nothing updated yet"}</span>
+          </div>
+        )}
+      </div>
+      <div role="log" aria-label="New messages" className="sr-only">
+        {announced.map((a) => (
+          <p key={a.id}>{a.text}</p>
+        ))}
+      </div>
 
       <div className="relative min-h-0 flex-1">
         <div ref={listRef} onScroll={onScroll} className="h-full overflow-y-auto pb-3" data-testid="chat-list">
@@ -273,7 +313,7 @@ export function Conversation(p: ConversationProps) {
               </span>
             </div>
           )}
-          {rows.length === 0 ? (
+          {rows.length === 0 && !outgoing.length ? (
             <EmptyState
               icon={MessagesSquare}
               title="No messages yet"
@@ -334,9 +374,10 @@ export function Conversation(p: ConversationProps) {
                     canReply={canReply}
                     replying={replying === row.message.id}
                     onReplying={(open) => (open ? startReply(row.message) : setReplying(null))}
-                    draft={replyDrafts[row.message.id] ?? ""}
-                    onDraft={(next) => setReplyDrafts((d) => ({ ...d, [row.message.id]: next }))}
-                    onReply={(body) => p.onReply(row.message, body)}
+                    place={{ ...place, thread: row.message.id }}
+                    onReply={(body) => sendMessage({ ...place, thread: row.message.id }, body, noticeMentions)}
+                    onEditLast={(replies) => editLast(replies, row.message.id)}
+                    outgoing={outgoing.filter((m) => m.thread === row.message.id)}
                     people={p.people}
                     agents={p.agents}
                     extras={features.broadcast ? MENTION_EXTRAS : undefined}
@@ -351,6 +392,9 @@ export function Conversation(p: ConversationProps) {
               ),
             )
           )}
+          {atTheEnd.map((m) => (
+            <UnsentMessage key={m.nonce} message={m} people={p.people} />
+          ))}
         </div>
         {pill.shown && (
           <button
@@ -370,12 +414,16 @@ export function Conversation(p: ConversationProps) {
           <ChatComposer
             key={channel.name}
             compact={p.compact}
-            value={p.draft}
+            value={draft}
             onChange={(next) => {
-              p.onDraft(next);
+              setDraft(next);
               if (next) p.onType?.();
             }}
-            onSend={p.onPost}
+            onSend={(body) => {
+              atEnd.current = true;
+              sendMessage(place, body, noticeMentions);
+            }}
+            onEditLast={() => editLast(posts)}
             people={p.people}
             agents={p.agents}
             extras={features.broadcast ? MENTION_EXTRAS : undefined}

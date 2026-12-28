@@ -818,7 +818,7 @@ export async function getAdminStatus() {
   return request<{
     claimed: boolean;
     admin: { email: string; name: string | null } | null;
-    me: { email: string; name: string | null; is_admin: boolean } | null;
+    me: { id?: string; email: string; name: string | null; is_admin: boolean } | null;
   }>("/auth/admin-status");
 }
 
@@ -3251,6 +3251,21 @@ export interface AnnotationAnchor {
   after: string;
 }
 
+/** What this page says about a message it sends. */
+export interface MessageClient {
+  /** The page's own name for it: sending it again under the same one makes no
+   *  second message. Only its author gets it back. */
+  nonce: string;
+}
+
+/** How a message is sent. `sentBy`: the writer's user id; the server refuses
+ *  it (409 `other_person`) when somebody else is signed in by now. */
+export interface SendOptions {
+  signal: AbortSignal;
+  sentBy?: string;
+}
+const sending = ({ signal, sentBy }: Partial<SendOptions> = {}) => ({ signal, headers: sentBy ? { "X-CN-Sent-By": sentBy } : undefined });
+
 export interface AnnotationComment {
   id: string;
   author: string;
@@ -3260,6 +3275,7 @@ export interface AnnotationComment {
   runId?: string;
   /** When its author last edited it. */
   editedAt?: string;
+  client?: Partial<MessageClient>;
 }
 
 export interface AnnotationThread {
@@ -3369,11 +3385,13 @@ export async function createAnnotation(
     body: string;
     anchor?: AnnotationAnchor | null;
     snapshotVersion?: number | null;
+    client?: MessageClient;
   },
+  options?: SendOptions,
 ) {
   return request<{ thread: AnnotationThread; comment_id?: string; mentions?: PostedMention[] }>(
     `/nests/${nestId}/nodes/${nodeId}/annotations`,
-    { method: "POST", body: JSON.stringify(input) },
+    { method: "POST", body: JSON.stringify(input), ...sending(options) },
   );
 }
 
@@ -3404,10 +3422,12 @@ export async function replyAnnotation(
   nodeId: string,
   threadId: string,
   body: string,
+  client?: MessageClient,
+  options?: SendOptions,
 ) {
   return request<{ thread: AnnotationThread; comment_id?: string; mentions?: PostedMention[] }>(
     `/nests/${nestId}/nodes/${nodeId}/annotations/${threadId}/comments`,
-    { method: "POST", body: JSON.stringify({ body }) },
+    { method: "POST", body: JSON.stringify({ body, client }), ...sending(options) },
   );
 }
 

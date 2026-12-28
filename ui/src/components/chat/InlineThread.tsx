@@ -12,7 +12,10 @@ import { authorOf } from "../../lib/channels";
 import { buildConversation, dateLabel, inlineThread } from "../../lib/chat-grouping";
 import { parseServerDate } from "../../lib/dates";
 import type { MentionMember } from "../MarkdownEditor/picker-match";
+import type { OutgoingMessage } from "../../lib/chat-send";
+import { useChatDraft, type ChatDraftPlace } from "../../lib/chat-drafts";
 import { ChatComposer } from "./ChatComposer";
+import { UnsentMessage } from "./UnsentMessage";
 import { MessageRow, type MessageAction, type MessageRowProps } from "./MessageRow";
 
 export interface ThreadRead {
@@ -33,9 +36,12 @@ export interface InlineThreadProps {
   /** The reply box is open under this post. */
   replying: boolean;
   onReplying: (open: boolean) => void;
-  draft: string;
-  onDraft: (next: string) => void;
-  onReply: (body: string) => Promise<void>;
+  /** This thread, for its draft. */
+  place: ChatDraftPlace;
+  onReply: (body: string) => void;
+  onEditLast: (replies: ChannelMessage[]) => void;
+  /** Replies the list does not have yet. */
+  outgoing: OutgoingMessage[];
   people: MentionMember[];
   agents: AgentHandle[];
   /** `@channel` and `@here` in the picker, where the container has them. */
@@ -50,6 +56,7 @@ export interface InlineThreadProps {
 }
 
 export function InlineThread(p: InlineThreadProps) {
+  const [draft, setDraft] = useChatDraft(p.place);
   const replyButton = useRef<HTMLButtonElement>(null);
   const full = p.expanded ? (p.read?.data?.replies ?? null) : null;
   const { replies, hidden } = inlineThread(p.post, full);
@@ -67,7 +74,7 @@ export function InlineThread(p: InlineThreadProps) {
     requestAnimationFrame(() => replyButton.current?.focus());
   };
 
-  if (!toggle && replies.length === 0 && !p.canReply) return null;
+  if (!toggle && replies.length === 0 && !p.canReply && !p.outgoing.length) return null;
   return (
     <div className="mb-1 ml-[3.75rem] mr-4" data-testid="inline-thread" data-thread={p.post.id}>
       {toggle && (
@@ -126,6 +133,13 @@ export function InlineThread(p: InlineThreadProps) {
           </div>
         )
       )}
+      {p.outgoing.length > 0 && (
+        <div className="-ml-4 border-l">
+          {p.outgoing.map((m) => (
+            <UnsentMessage key={m.nonce} message={m} people={p.people} />
+          ))}
+        </div>
+      )}
       {p.canReply &&
         (p.replying ? (
           <div
@@ -141,9 +155,10 @@ export function InlineThread(p: InlineThreadProps) {
             <ChatComposer
               compact
               autoFocus
-              value={p.draft}
-              onChange={p.onDraft}
+              value={draft}
+              onChange={setDraft}
               onSend={p.onReply}
+              onEditLast={() => p.onEditLast(replies)}
               people={p.people}
               agents={p.agents}
               extras={p.extras}

@@ -20,6 +20,7 @@ import { createChannelWithMembers, messageFeatures } from "../../lib/chat-harnes
 import { keyOfConversationId } from "../../lib/chat-live";
 import { channelThreadLink, readChannelDeepLink } from "../../lib/channel-deep-link";
 import { channelLabel, initialChannel } from "../../lib/channels";
+import { setChatDraft } from "../../lib/chat-drafts";
 import { paneLayout } from "../../lib/chat-layout";
 import { mentionsForNest, unreadElsewhere } from "../../lib/chat-sidebar";
 import { copyTextWithToast } from "../../lib/clipboard";
@@ -36,7 +37,7 @@ import { ChatSidebar, UnreadBadge } from "./ChatSidebar";
 import { Conversation } from "./Conversation";
 import { NewChannelDialog } from "./NewChannelDialog";
 import { PromoteDialog } from "./PromoteDialog";
-import { noticeMentions, useMessageExtras } from "./MessageExtras";
+import { useMessageExtras } from "./MessageExtras";
 import { PinsButton } from "./PinsPanel";
 import { SavedPane } from "./SavedPane";
 import { SearchPane } from "./SearchPane";
@@ -149,7 +150,7 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
       ask: (text: string) => {
         const name = openChannel.current;
         if (!name) return;
-        setDrafts((d) => ({ ...d, [name]: text }));
+        setChatDraft({ me: me?.email ?? "", nestId, container: name }, text);
         requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('[data-testid="chat-page"] main textarea')?.focus());
       },
       retryOpener: async (messageId: string) => {
@@ -174,10 +175,9 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
         }
       },
     }),
-    [nestId],
+    [nestId, me?.email],
   );
 
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [creating, setCreating] = useState(false);
   const [promoting, setPromoting] = useState<ChannelPost | null>(null);
   const [archiving, setArchiving] = useState<ChannelSummary | null>(null);
@@ -244,23 +244,6 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
     data.live.clearClosed();
   }, [data.live, selected, list.data]);
 
-  const notify = noticeMentions;
-  const post = async (body: string) => {
-    try {
-      notify(await actions.post(body));
-    } catch (e) {
-      fail("Could not post the message")(e);
-      throw e;
-    }
-  };
-  const reply = async (to: ChannelPost, body: string) => {
-    try {
-      notify(await actions.reply(to, body));
-    } catch (e) {
-      fail("Could not post the reply")(e);
-      throw e;
-    }
-  };
   const promote = async (p: ChannelPost, input: { kind: "decision" | "task"; title: string; summary: string }) => {
     const r = await actions.promote(p.id, { kind: input.kind, title: input.title, ...(input.summary ? { summary: input.summary } : {}) });
     const open = { label: "Open", onClick: () => onOpenNode(r.node.id) };
@@ -405,8 +388,10 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
   ) : (
     <Conversation
       key={channel.name}
+      nestId={nestId}
       channel={channel}
       state={timeline.state}
+      read={timeline.read}
       me={me?.email ?? null}
       unreadAtOpen={unreadAtOpen.current?.channel === channel.name ? unreadAtOpen.current.unread : 0}
       canManage={list.canManage}
@@ -416,10 +401,6 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
       thread={data.thread}
       highlightThread={arrived}
       highlightMessage={message}
-      draft={drafts[channel.name] ?? ""}
-      onDraft={(next) => setDrafts((d) => ({ ...d, [channel.name]: next }))}
-      onPost={post}
-      onReply={reply}
       onExpand={expand}
       onSetResolved={(p, to) => void actions.setResolved(p.id, to).catch(fail("Could not update the thread"))}
       onPromote={setPromoting}

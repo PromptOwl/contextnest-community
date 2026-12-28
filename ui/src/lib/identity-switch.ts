@@ -11,6 +11,8 @@
  * Signing in again as the same person (an expired session) does not reload, so
  * an editor's unsaved text survives that case.
  */
+import { clearOutbox } from "./chat-send";
+
 const norm = (email: string | null | undefined) => (email ? email.trim().toLowerCase() : null);
 
 export function createIdentityTracker() {
@@ -40,7 +42,9 @@ export function createIdentityTracker() {
   };
 }
 
-/** A full page load to `to`: every stream, timer and state of this page ends. */
+/** What waits to be sent was the last person's, so it goes.
+ *  A full page load to `to`: every stream, timer and state of this page ends. */
 export function hardReset(win: Window = window, to = "/"): void {
+  clearOutbox();
   win.location.assign(to);
 }

@@ -4,7 +4,7 @@
  * under its body (reactions). One hook, used by the page and the slide-over,
  * so a post in the conversation and a reply in the thread behave the same.
  */
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bookmark, BookmarkCheck, Pencil, Pin, PinOff, SmilePlus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
@@ -40,6 +40,13 @@ export function useMessageExtras(input: { channel: ChannelSummary | null; action
   const { adminStatus } = useAuth();
   const me = adminStatus?.me?.email ?? null;
   const [editing, setEditing] = useState<string | null>(null);
+  // Where the person was when they started to edit: they go back there.
+  const editFrom = useRef<HTMLElement | null>(null);
+  const edit = useCallback((id: string | null) => {
+    if (id) editFrom.current = document.activeElement as HTMLElement | null;
+    setEditing(id);
+    if (!id) editFrom.current?.focus();
+  }, []);
   const [deleting, setDeleting] = useState<AnyMessage | null>(null);
   const [pickerFor, setPickerFor] = useState<string | null>(null);
   const { channel, actions, permission } = input;
@@ -76,11 +83,11 @@ export function useMessageExtras(input: { channel: ChannelSummary | null; action
           ? { id: "unsave", label: "Unsave", icon: BookmarkCheck, active: true, onSelect: () => void actions.setSaved(m, false).catch(fail("Could not unsave the message")) }
           : { id: "save", label: "Save for later", icon: Bookmark, onSelect: () => void actions.setSaved(m, true).catch(fail("Could not save the message")) },
       );
-      if (canWrite && canEdit(m, me)) out.push({ id: "edit", label: "Edit", icon: Pencil, onSelect: () => setEditing(m.id) });
+      if (canWrite && canEdit(m, me)) out.push({ id: "edit", label: "Edit", icon: Pencil, onSelect: () => edit(m.id) });
       if (canWrite && canDelete(m, me, permission)) out.push({ id: "delete", label: "Delete", icon: Trash2, destructive: true, onSelect: () => setDeleting(m) });
       return out;
     },
-    [channel, on, canWrite, me, permission, actions],
+    [channel, on, canWrite, me, permission, actions, edit],
   );
 
   const renderUnder = useCallback(
@@ -128,14 +135,14 @@ export function useMessageExtras(input: { channel: ChannelSummary | null; action
       onSaveEdit: async (body: string) => {
         try {
           noticeMentions(await actions.edit(m, body));
-          setEditing(null);
+          edit(null);
         } catch (e) {
           fail("Could not save the edit")(e);
         }
       },
-      onCancelEdit: () => setEditing(null),
+      onCancelEdit: () => edit(null),
     }),
-    [editing, actions],
+    [editing, edit, actions],
   );
 
   const dialogs = useMemo(

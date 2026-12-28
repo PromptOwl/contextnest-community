@@ -11,6 +11,8 @@ Two methods, evaluated in order:
 
 Anonymous open mode (`AUTH_MODE=open`) bypasses auth on most read endpoints.
 
+**Whose request it is (optional).** A browser page may send `X-CN-Sent-By: <user id>` with a request that uses the session cookie (its own id is `me.id` in `GET /auth/admin-status`). When somebody else is signed in by then, or nobody in open mode, the answer is `409 { "error", "code": "other_person" }` and nothing is done; it does not say who is signed in. The header can only refuse: it is no credential, and a request without it is as before. It is ignored with a Bearer API key or an OAuth token. The team chat sends it with every message.
+
 ### Nest-scoped API keys
 
 A key minted with `nest_id` reaches **that one nest and nothing else**. It is deny-by-default: a request outside the list below answers **403** `{ "error": "This API key is scoped to one nest and can't …", "code": "nest_scoped_key" }`, before the route's own checks run, so a route added later is closed to nest keys until it is allowed on purpose.
@@ -260,7 +262,7 @@ Removes a user — revokes api_keys, sessions, steward rows, and collaborator gr
 SSO via PromptOwl. Used by web UI; not typically called from Postman. Subject to `PROMPTOWL_SIGN_IN_GATE` — when `admin-only`/`disabled`, non-admins (or everyone) get `403` here.
 
 ### GET `/auth/admin-status`
-Returns whether the caller is the license admin + license metadata.
+Returns whether the server has an admin, and who the caller is: `me` is `{ id, email, name, is_admin }`, or `null` when nobody is signed in.
 
 ### POST `/auth/device` / POST `/auth/device/poll`
 Device-flow login. Also gated by `PROMPTOWL_SIGN_IN_GATE`. `POST /auth/device` returns `deviceCode` and `clientSecret`. Poll with `POST /auth/device/poll` and body `{ "code": "<deviceCode>", "client_secret": "<clientSecret>" }`; the response is `{ "status": "pending" | "approved" | ..., "token"? }`. Missing or non-string fields → `400`. **Deprecated:** `GET /auth/device/poll?code=...&client_secret=...` still works for older CLIs, but it puts the secret in the URL where access logs can record it.
@@ -4543,6 +4545,7 @@ The server validates its key with PromptOwl (`POST {PROMPTOWL_API_URL}/api/licen
 | 402 | Plan limit: a role grant would pass the plan's cap. `{ "error", "code": "plan_limit", "limit": "users" \| "account_owners", "max" }` (`users` is the seat limit). Only raises are checked; demotions and viewers always go through. `error` tells a server admin to upgrade and anyone else to ask their admin |
 | 409 | Conflict (e.g., key already exists, version conflict) |
 | 409 | Billing confirmation: a grant gives someone a seat (editor, reviewer, admin or owner) and wasn't confirmed. `{ "error", "code": "billing_confirm", "changes": [{ "email", "from", "to" }] }`, classes `viewer` / `user` (a seat). `email` is the address the caller named, or one the caller can already see on this nest, team or request (a collaborator row, a team roster, the requester); a grant that names only a `user_id` gets `email: null`, so a user id never turns into an address (PO-1816); `from` is this grant's own starting level (`viewer` for a new grant, the current level on this nest, grant, team or steward row for a role change), never the person's seat elsewhere; there is no user id. Resend with `X-Confirm-Billing: true` |
+| 409 | `other_person`: the request says it is somebody else's than who is signed in (`X-CN-Sent-By`, see Authentication) |
 | 429 | Rate limit |
 | 503 | License missing |
 
