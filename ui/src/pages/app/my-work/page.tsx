@@ -195,6 +195,10 @@ export default function MyWorkPage() {
   useEffect(() => {
     if (!liveWork) return;
     setWork((prev) => mergeLiveWork(prev, liveWork));
+    // Ensure a resolved live query clears loading/error state so the Tasks tab
+    // never stays blank after a cold load or deep-link (po-1611).
+    setWorkLoading(false);
+    setWorkError(false);
     const live = new Set(liveWork.items.map((w) => `${w.nest_id}:${w.node_id}`));
     for (const k of workSelected) {
       if (!live.has(k)) leftSelection.current.set(k, work.items.find((w) => `${w.nest_id}:${w.node_id}` === k)?.title ?? "One document");
@@ -336,16 +340,23 @@ export default function MyWorkPage() {
   // First page on mount, and again whenever the signed-in user changes (in
   // open mode the page stays mounted across login). A failed read shows an
   // error with Retry, not the empty inbox.
+  // Sequence guard prevents a pre-bootstrap request from clobbering a newer
+  // load when `currentUserEmail` settles after a hard reload (po-1611).
+  const loadSeqRef = useRef(0);
   const loadWork = () => {
-    setWorkLoading(true);
+    const seq = ++loadSeqRef.current;
+    // Keep existing data visible while re-fetching if liveWork already loaded.
+    if (!liveWork) setWorkLoading(true);
     setWorkError(false);
     qc
       .fetchQuery(reads.myWork())
       .then((w) => {
+        if (seq !== loadSeqRef.current) return;
         setWork(w);
         setWorkLoading(false);
       })
       .catch(() => {
+        if (seq !== loadSeqRef.current) return;
         // Error and end of loading in one update: in between, the inbox would
         // read as loaded and empty (PO-1839).
         setWork({ items: [], waiting: [], notifications: [] });
@@ -1298,7 +1309,16 @@ export default function MyWorkPage() {
         </div>
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto px-8 py-6">
-          {tab === "tasks" && !workLoading && (
+          {tab === "tasks" && (workLoading ? (
+            <div className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground" data-testid="my-work-tasks-loading">
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Loading tasks…
+            </div>
+          ) : workError ? (
+            <div className="flex flex-col items-center gap-2 py-12 text-sm text-muted-foreground" data-testid="my-work-tasks-error">
+              <p>Couldn&apos;t load your tasks.</p>
+              <Button variant="outline" size="sm" onClick={loadWork}>Retry</Button>
+            </div>
+          ) : (
               <AssignedTasks
                 items={work.assigned ?? []}
                 today={localToday()}
@@ -1309,7 +1329,7 @@ export default function MyWorkPage() {
                 onMarkDone={(a) => void markTaskDone(a)}
                 markingDone={markingDone}
               />
-          )}
+          ))}
           {tab === "mentions" && (mentionCount > 0 ? (
             <MentionRows
               mentions={work.mentions ?? []}
