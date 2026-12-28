@@ -116,6 +116,39 @@ describe("PO-2078 EX-2: a burst of changes is one re-read per tab", () => {
     expect(flushes).toHaveLength(2);
   });
 
+  it("EX-2 changes during a slow re-read wait for it, then get one of their own", async () => {
+    const t = clock();
+    const flushes: string[][] = [];
+    let finish = () => {};
+    const run = coalesce((signals) => {
+      flushes.push(signals);
+      return new Promise<void>((r) => (finish = r));
+    }, COALESCE_MS, t);
+    run("work.changed");
+    t.advance(COALESCE_MS);
+    for (let i = 0; i < 5; i++) {
+      run("work.changed");
+      t.advance(COALESCE_MS);
+    }
+    expect(flushes).toHaveLength(1);
+    finish();
+    await new Promise((r) => setTimeout(r, 0));
+    t.advance(COALESCE_MS);
+    expect(flushes).toHaveLength(2);
+  });
+
+  it("EX-2 after cancel (sign-out) nothing re-reads", () => {
+    const t = clock();
+    const flushes: string[][] = [];
+    const run = coalesce((signals) => flushes.push(signals), COALESCE_MS, t);
+    run("work.changed");
+    run.cancel();
+    t.advance(COALESCE_MS);
+    run("work.changed");
+    t.advance(COALESCE_MS);
+    expect(flushes).toEqual([]);
+  });
+
   it("EX-2 never two in flight: a re-read aborts the read it replaces (the count passes the query's signal)", async () => {
     const seen: Array<AbortSignal | null | undefined> = [];
     const realFetch = globalThis.fetch;

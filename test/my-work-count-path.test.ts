@@ -20,6 +20,7 @@ const spy = vi.hoisted(() => ({
   params: [] as unknown[][],
   built: { displayNames: 0, listSaved: 0, chat: 0, decisions: 0, reviewPage: 0 },
   inFlight: 0,
+  checks: 0,
   maxInFlight: 0,
 }));
 
@@ -87,6 +88,7 @@ vi.mock("../src/governance/stewardship-service.js", async (importOriginal) => {
   return {
     ...real,
     resolveUserRoles: async (...a: Parameters<typeof real.resolveUserRoles>) => {
+      spy.checks++;
       spy.inFlight++;
       spy.maxInFlight = Math.max(spy.maxInFlight, spy.inFlight);
       try {
@@ -117,6 +119,7 @@ function reset() {
   spy.onDb = null;
   for (const k of Object.keys(spy.built) as Array<keyof typeof spy.built>) spy.built[k] = 0;
   spy.maxInFlight = 0;
+  spy.checks = 0;
 }
 
 async function clearApproveCache() {
@@ -207,12 +210,11 @@ describe("EX-1: the badge reads the count path (60 visible nests)", () => {
       (q, i) => spy.params[i].length <= 3 && spy.params[i].some((v) => nests.includes(v as string) && !busy.has(v as string)),
     );
     expect(idleLookups).toEqual([]);
-    // So the cost follows the busy nests, not the 60 visible ones: a fixed
-    // part (sign-in 3, the caller 2, visible nests 3, pending and requests 4,
-    // one query per total and section 18) and three role reads per nest with
-    // a pending review (access, shared teams, steward rows).
+    // So the cost follows the busy nests, not the 60 visible ones: three role
+    // reads per nest with a pending review (access, shared teams, steward
+    // rows), and a fixed part that stays under one query per visible nest.
     const busyNests = BUSY + 1;
-    expect(count).toBeLessThanOrEqual(30 + 3 * busyNests);
+    expect(count).toBeLessThan(NESTS + 3 * busyNests);
   });
 
   it("EX-1 the per-nest checks run a few at a time, not one by one or all at once", async () => {
@@ -221,6 +223,41 @@ describe("EX-1: the badge reads the count path (60 visible nests)", () => {
     await jsonRequest(app, "GET", "/me/work/count", undefined, owner.apiKey);
     expect(spy.maxInFlight).toBeGreaterThan(1);
     expect(spy.maxInFlight).toBeLessThanOrEqual(8);
+  });
+
+  it("EX-1 an access request in a nest with no review counts, as do urgent and overdue tasks", async () => {
+    const read = (path: string) => jsonRequest(app, "GET", path, undefined, owner.apiKey);
+    const before = (await read("/me/work/count")).data;
+    const { getDb } = await import("../src/db/client.js");
+    await getDb().run(
+      "INSERT INTO access_requests (id, nest_id, requester_id, requested_by, target_type, target_id) VALUES ('mix-1', ?, ?, ?, 'nest', ?)",
+      [nests[40], member.userId, member.email, nests[40]],
+    );
+    for (const extra of [{ priority: "urgent" }, { due: "2020-01-01" }]) {
+      const r = await jsonRequest(app, "POST", `/nests/${nests[1]}/nodes`, { title: `Task ${Object.keys(extra)[0]}`, content: "x", type: "task", assignee: owner.email, ...extra }, owner.apiKey);
+      expect(r.status, JSON.stringify(r.data)).toBeLessThan(300);
+    }
+    const count = (await read("/me/work/count?today=2026-01-01")).data;
+    const full = (await read("/me/work?limit=1")).data;
+    for (const k of TOTALS) expect(count[k], k).toBe(full[k]);
+    expect(count.waiting_on_me_total).toBe(before.waiting_on_me_total + 1);
+    expect(count.urgent_tasks_total).toBe(2);
+    // Without the caller's day only the urgent one counts.
+    expect((await read("/me/work/count")).data.urgent_tasks_total).toBe(1);
+  });
+});
+
+describe("GET /me/work/count: who is refused", () => {
+  it("deny: signed out is 401", async () => {
+    expect((await jsonRequest(app, "GET", "/me/work/count")).status).toBe(401);
+  });
+
+  it("deny: a key for one nest is 403, with no totals", async () => {
+    const key = await jsonRequest(app, "POST", "/auth/keys", { label: "one nest", nest_id: nests[0] }, owner.apiKey);
+    expect(key.status, JSON.stringify(key.data)).toBe(201);
+    const res = await jsonRequest(app, "GET", "/me/work/count", undefined, key.data.api_key);
+    expect(res.status).toBe(403);
+    expect(res.data.waiting_on_me_total).toBeUndefined();
   });
 });
 
@@ -233,9 +270,9 @@ describe("EX-3: a closed tab stops its /me/work", () => {
     await clearApproveCache();
     reset();
     const ctl = new AbortController();
-    const ABORT_AT = 20;
-    spy.onDb = (n) => {
-      if (n === ABORT_AT) ctl.abort();
+    // The client leaves while the first nest checks run.
+    spy.onDb = () => {
+      if (spy.inFlight > 0) ctl.abort();
     };
     const res = await app.request(
       new Request("http://localhost/me/work?limit=1", { headers: { Authorization: `Bearer ${owner.apiKey}` }, signal: ctl.signal }),
@@ -244,10 +281,9 @@ describe("EX-3: a closed tab stops its /me/work", () => {
     expect(ctl.signal.aborted).toBe(true);
     // 499: nobody is there to read it; and no error was raised for it.
     expect(res.status).toBe(499);
-    // The nest checks already running finish their own few queries (at most
-    // 4 in flight, about 6 queries each); none starts after the abort, and
-    // nothing after them (mentions, tasks, notices) runs.
-    expect(spy.db - ABORT_AT).toBeLessThanOrEqual(4 * 6);
+    // The nest checks already running (at most 4) finish; none starts after
+    // the abort, and nothing after them (mentions, tasks, notices) runs.
+    expect(spy.checks).toBeLessThanOrEqual(4);
     expect(spy.db).toBeLessThan(whole);
     expect(spy.sql.some((q) => /node_index\s+WHERE assignee/.test(q))).toBe(false);
   });

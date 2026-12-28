@@ -642,6 +642,8 @@ async function userIdForEmail(email: string): Promise<string | undefined> {
     return row?.id;
   })();
   memo?.set(key, fresh);
+  // A failed lookup is not remembered.
+  fresh.catch(() => { if (memo?.get(key) === fresh) memo.delete(key); });
   return fresh;
 }
 

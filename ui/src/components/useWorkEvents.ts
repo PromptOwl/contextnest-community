@@ -19,12 +19,12 @@ export function useWorkEvents(active: boolean, me: string | null | undefined): v
   const qc = useQueryClient();
   useEffect(() => {
     if (!active) return;
-    // One re-read per burst; a re-read cancels the one it replaces, and the
-    // reads pass the abort on to the server (PO-2078), so a tab never has two
-    // of the same read in flight.
-    const apply = coalesce((signals) => {
-      for (const filter of filtersForAll(signals)) void qc.invalidateQueries(filter);
-    }, COALESCE_MS);
+    // One re-read per burst, and the next waits for it to finish (PO-2078):
+    // steady changes never cancel a slow read before it can answer.
+    const apply = coalesce(
+      (signals) => Promise.all(filtersForAll(signals).map((filter) => qc.invalidateQueries(filter))),
+      COALESCE_MS,
+    );
     const channel = me && typeof BroadcastChannel !== "undefined" ? new BroadcastChannel(`cn-work-events:${me.toLowerCase()}`) : null;
     const chatHearers = new Set<(m: LiveChatMessage) => void>();
     if (channel) {
@@ -59,6 +59,7 @@ export function useWorkEvents(active: boolean, me: string | null | undefined): v
     });
     return () => {
       stop();
+      apply.cancel();
       channel?.close();
     };
   }, [active, me, qc]);

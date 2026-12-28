@@ -29,11 +29,13 @@ export function MyWorkPreview({
   // Same read as the rail's My Work badge (meta.badge), so one cached fetch.
   const { data: counts } = useQuery(reads.myWorkCount());
   // The rows only while the preview is open (PO-2078): no page pays for them.
-  const { data } = useQuery({ ...reads.myWork({ limit: PREVIEW }), enabled: open });
-  const count = waitingOnMeCount(counts);
+  const { data, isError } = useQuery({ ...reads.myWork({ limit: PREVIEW }), enabled: open });
+  // The rows' answer has the totals too, should the count read fail.
+  const totals = counts ?? data;
+  const count = waitingOnMeCount(totals);
   const notes = data?.notifications ?? [];
   const assigned = data?.assigned ?? [];
-  const queued = counts?.waiting_on_me_total ?? 0;
+  const queued = totals?.waiting_on_me_total ?? 0;
   const go = (fn: () => void) => {
     setOpen(false);
     fn();
@@ -45,7 +47,12 @@ export function MyWorkPreview({
       <PopoverTrigger asChild>{trigger}</PopoverTrigger>
       <PopoverContent align="start" className="w-80 p-0" data-testid="inbox-preview">
         <div className="max-h-96 overflow-y-auto divide-y">
-          {count === 0 && <p className="px-3 py-4 text-sm text-muted-foreground">Nothing waiting on you.</p>}
+          {totals && count === 0 && <p className="px-3 py-4 text-sm text-muted-foreground">Nothing waiting on you.</p>}
+          {!data && !(totals && count === 0) && (
+            <p role="status" className="px-3 py-4 text-sm text-muted-foreground">
+              {isError ? "Could not load your work. Open My Work to try again." : "Loading…"}
+            </p>
+          )}
           {notes.slice(0, PREVIEW).map((n) => (
             <button
               key={n.id}

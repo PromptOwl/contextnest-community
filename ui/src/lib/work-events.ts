@@ -40,7 +40,7 @@ export function isNestReviewKey(key: readonly unknown[]): boolean {
 /**
  * The queries one signal re-reads (#767 walk-through W-1 to W-3: one live
  * source, so Home, My Work, the nest Stream, the review pane and the
- * author's Sent back and Drafts agree within a second). `resync` (a stream
+ * author's Sent back and Drafts agree within a few seconds). `resync` (a stream
  * opened, or the slow timer: events may have been missed) re-reads them all.
  * A chat change also re-reads which nests show Chat: it is the same query.
  */
@@ -202,22 +202,38 @@ export const COALESCE_MS = 2_000;
  * Gather every signal for `ms` after the first, then run `fn` once with all
  * of them (PO-2078 EX-2): a burst of changes (ten edits in two seconds, a
  * resync on top) costs one re-read per tab, not one now and one at the end.
+ * When `fn` returns a promise, later signals wait for it, so steady changes
+ * never cancel a slow read before it can answer. `cancel` drops what waits.
  */
 export function coalesce(
-  fn: (signals: string[]) => void,
+  fn: (signals: string[]) => unknown,
   ms: number,
   timers: { set: (f: () => void, ms: number) => unknown } = { set: (f, t) => setTimeout(f, t) },
-): (signal: string) => void {
-  let pending: Set<string> | null = null;
-  return (signal) => {
-    if (pending) return void pending.add(signal);
-    pending = new Set([signal]);
+): ((signal: string) => void) & { cancel: () => void } {
+  const pending = new Set<string>();
+  let busy = false; // a timer is set, or a re-read is running
+  let cancelled = false;
+  const arm = () => {
+    if (busy || cancelled || !pending.size) return;
+    busy = true;
     timers.set(() => {
-      const signals = [...pending!];
-      pending = null;
-      fn(signals);
+      if (cancelled) return;
+      const signals = [...pending];
+      pending.clear();
+      const done = () => {
+        busy = false;
+        arm();
+      };
+      const running = fn(signals);
+      if (running instanceof Promise) running.then(done, done);
+      else done();
     }, ms);
   };
+  const run = (signal: string) => {
+    pending.add(signal);
+    arm();
+  };
+  return Object.assign(run, { cancel: () => void (cancelled = true) });
 }
 
 /** The queries some signals re-read, each once (one key family is one re-read). */
