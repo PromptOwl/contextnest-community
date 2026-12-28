@@ -150,8 +150,7 @@ function expectReadIndex(p: string) {
 }
 
 // Copies of the list's three reads (version-service getDisplayState and
-// getLatestVersionAttributions, nodes/service resolveAuthorship). The change
-// keeps their text; the plan is what moves.
+// getLatestVersionAttributions, nodes/service resolveAuthorship).
 describe("PO-2058 the list reads use idx_versions_read", () => {
   it("EX-1 the display-status, last-editor and authorship reads use the covering index idx_versions_read", async () => {
     const nest = fx.nestId;
@@ -170,19 +169,17 @@ describe("PO-2058 the list reads use idx_versions_read", () => {
     // getLatestVersionAttributions: the latest real edit per node
     expectReadIndex(
       await plan(
-        `SELECT nv.node_id, nv.version, nv.author, nv.created_at, nv.change_note, nv.status,
+        `WITH wanted(id) AS (VALUES (?),(?),(?))
+         SELECT nv.node_id, nv.version, nv.author, nv.created_at, nv.change_note, nv.status,
                 nv.client_json, sa.name AS system_name
-           FROM node_versions nv
-           JOIN (SELECT node_id, MAX(version) AS v
-                   FROM node_versions
-                  WHERE nest_id = ? AND node_id IN (?, ?, ?)
-                    AND author NOT LIKE ? ESCAPE '\\'
-                  GROUP BY node_id) latest
-             ON latest.node_id = nv.node_id AND latest.v = nv.version
+           FROM wanted w
+           JOIN node_versions nv
+             ON nv.id = (SELECT v.id FROM node_versions v
+                               WHERE v.nest_id = ? AND v.node_id = w.id AND v.author NOT LIKE ? ESCAPE '\\'
+                               ORDER BY v.version DESC LIMIT 1)
            LEFT JOIN users u ON u.email = nv.author
-           LEFT JOIN system_accounts sa ON sa.user_id = u.id
-          WHERE nv.nest_id = ?`,
-        [nest, DOC_A, DOC_B, DOC_C, "system:auto-publish:%", nest],
+           LEFT JOIN system_accounts sa ON sa.user_id = u.id`,
+        [DOC_A, DOC_B, DOC_C, nest, "system:auto-publish:%"],
       ),
     );
     // resolveAuthorship: the list path and the single-node path
