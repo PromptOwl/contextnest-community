@@ -135,7 +135,7 @@ import {
 import { readIndexedNodes } from "../nodes/node-index.js";
 import { AppError, BillingConfirmError, PlanLimitError, VersionConflictError } from "../shared/errors.js";
 import { billingConfirmed, confirmBillingToolField, BILLING_CONFIRM_TOOLS } from "../auth/seats.js";
-import { listThreads } from "../annotations/service.js";
+import { listCommentThreads } from "../governance/comment-service.js";
 import { withNodeWriteLock, nodeWriteKey } from "../shared/node-write-lock.js";
 import {
   parseTaskFieldsFilter,
@@ -3903,16 +3903,21 @@ async function runTool(
       // Which view an app comment came through: for people added to the nest.
       const viaView = await isNestMember(nestId, ctx.userId);
       if (oneThread) {
-        const t = (await listThreads(nestId, node.id, { viaView })).find((x) => x.id === oneThread);
+        const t = (await listCommentThreads(nestId, node.id, { viaView })).find((x) => x.id === oneThread);
         if (!t) return toolError("Thread not found", "DOCUMENT_NOT_FOUND");
         const lines = t.comments.map((c) => `- **${c.author}** (${c.createdAt}): ${c.body}`).join("\n");
         const quote = t.anchor?.quote ? `> ${t.anchor.quote.replace(/\n/g, " ")}\n\n` : "";
+        // context_comment replies to annotation threads only, not flat REST comments.
+        const reply = (await getThread(t.id))
+          ? `Reply with context_comment { thread: "${t.id}", body }.`
+          : `Posted over REST: reply with POST …/comments { parentId: "${t.id}", body }.`;
         return {
-          text: `# Thread ${t.id} on "${node.frontmatter.title}" [${t.status}]\n\n${quote}${lines}\n\nReply with context_comment { thread: "${t.id}", body }.`,
+          text: `# Thread ${t.id} on "${node.frontmatter.title}" [${t.status}]\n\n${quote}${lines}\n\n${reply}`,
           data: { node_id: node.id, title: node.frontmatter.title, thread: t },
         };
       }
-      const threads = await listThreads(nestId, node.id, { viaView });
+      // Both stores: annotation threads and the flat REST comments.
+      const threads = await listCommentThreads(nestId, node.id, { viaView });
       if (!threads.length)
         return `No comments on "${node.frontmatter.title}".`;
       const openCount = threads.filter((t) => t.status === "open").length;
