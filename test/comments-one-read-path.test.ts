@@ -190,8 +190,7 @@ describe("comments: REST and MCP read the same comments", () => {
     const one = await callTool(app, mcp, "context_comments", { id: "nodes/story-s01", thread: top.id }, reader.apiKey);
     expect(one).toContain(`Thread ${top.id}`);
     expect(one).toContain("Developer picked it up.");
-    expect(one).toContain(`parentId: "${top.id}"`);
-    expect(one).not.toContain("Reply with context_comment");
+    expect(one).toContain(`Reply with context_comment { thread: "${top.id}"`);
   });
 
   it("a channel's threads still show in context_comments, and stay out of REST /comments", async () => {
