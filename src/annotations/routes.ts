@@ -207,7 +207,8 @@ for (const action of ["edit", "delete"] as const) {
 // POST /nests/:nestId/nodes/:nodeId/annotations/:threadId/comments/:commentId/reactions/remove
 // React or unreact on a document annotation comment (po-1223, AC-RX-01).
 // POST (not DELETE) so commenting/reacting stays at read tier like edit/delete.
-// No access answers 404 from the helper, so a stranger can't tell the document exists.
+// Someone who can't open the document gets 404, so a stranger can't tell it exists; an
+// org or public reader gets 403. A chat message is 404: channels have their own route.
 for (const [path, act] of [
   ["reactions", addDocumentCommentReaction],
   ["reactions/remove", removeDocumentCommentReaction],

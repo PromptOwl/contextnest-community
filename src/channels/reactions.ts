@@ -20,6 +20,8 @@ import { isPublicReader } from "../shared/access.js";
 import { engineCache } from "../nodes/engine.js";
 import { isArchivedForCaller } from "../nodes/service.js";
 import { REACTION_LIMIT, assertMayAct, assertNotDeleted, locateMessage, memberOrRefuse, takeOrRefuse, type ActingCaller } from "./message-access.js";
+import { isChannelNode } from "./channel-node.js";
+import { isConversationId } from "../chat/containers.js";
 import { reactionsFor, streamReactionsFor, type ReactionView } from "./message-extras.js";
 
 /** Shortcodes a client (or an agent) may send instead of the character. */
@@ -167,8 +169,13 @@ const PUBLIC_READER_REFUSAL = "Only people added to this nest can react.";
 const mayOpen = async (c: ActingCaller, nodeId: string) =>
   (await canOpenNode(c.nestId, nodeId, c.userId, c.userEmail)) && (await canReadNode(c.nestId, nodeId, c.userId, c.userEmail));
 
+/** Chat messages are comment rows too: they take reactions by the chat rules (addReaction) only. */
+export async function isChatNode(nestId: string, nodeId: string): Promise<boolean> {
+  return isConversationId(nodeId) || (await isChannelNode(nestId, nodeId));
+}
+
 async function assertCanReactToDocument(caller: ActingCaller, nodeId: string): Promise<void> {
-  if (!(await mayOpen(caller, nodeId))) throw new NotFoundError("Comment not found");
+  if ((await isChatNode(caller.nestId, nodeId)) || !(await mayOpen(caller, nodeId))) throw new NotFoundError("Comment not found");
   if (await isArchivedForCaller(caller.nestId, nodeId, caller.userEmail)) {
     throw new NotFoundError("Node not found");
   }

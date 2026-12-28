@@ -29,6 +29,7 @@ import { messageClient } from "../channels/message-meta.js";
 import { RateLimitedError, type ActingCaller } from "../channels/message-access.js";
 import {
   addDocumentCommentReaction,
+  isChatNode,
   addReaction,
   addStreamPostReaction,
   parseStreamItemId,
@@ -36,7 +37,6 @@ import {
   removeReaction,
   removeStreamPostReaction,
 } from "../channels/reactions.js";
-import { isChannelNode } from "../channels/channel-node.js";
 import { deleteMessage, editMessage, messageHistory, type MessageHistory } from "../channels/message-edits.js";
 import { pinMessage, unpinMessage } from "../channels/pins.js";
 import { saveMessage, unsaveMessage } from "../channels/saved.js";
@@ -225,7 +225,7 @@ export async function runMessageTool(toolName: string, args: Record<string, any>
               [rawTarget, ctx.nestId],
             )) as { id: string; thread_id: string; node_id: string } | undefined)
           : undefined;
-        if (docComment && !(await isChannelNode(ctx.nestId, docComment.node_id))) {
+        if (docComment && !(await isChatNode(ctx.nestId, docComment.node_id))) {
           const data = adding
             ? await addDocumentCommentReaction(caller, docComment.node_id, docComment.thread_id, docComment.id, args.emoji)
             : await removeDocumentCommentReaction(caller, docComment.node_id, docComment.thread_id, docComment.id, args.emoji);

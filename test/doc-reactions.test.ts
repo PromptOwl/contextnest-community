@@ -272,6 +272,42 @@ describe("po-1223 document comment and stream post reactions", () => {
     });
   }
 
+  it("a chat message takes reactions by the chat rules only, never through the document route", async () => {
+    process.env.TEAM_CHAT_ENABLED = "true";
+    try {
+      const ctx = { nestId, userId: alice.userId, userEmail: alice.email, capability: "write" as const, crossNest: false };
+      const act = (action: string, message: string) => runMessageTool("context_message", { action, message, emoji: "👍" }, ctx);
+      const rows = async (id: string) =>
+        Number(((await getDb().get("SELECT COUNT(*) AS n FROM message_reactions WHERE comment_id = ?", [id])) as any).n);
+      expect((await post(`/nests/${nestId}/channels`, { name: "ops", purpose: "Ops" }, alice)).status).toBe(201);
+      const dm = await post(`/nests/${nestId}/conversations`, { members: [bob.email] }, alice);
+      expect(dm.status, JSON.stringify(dm.data)).toBeLessThan(300);
+
+      for (const node of ["nodes/channels/ops", dm.data.conversation.id]) {
+        const base = `/nests/${nestId}/nodes/${node}/annotations`;
+        const sent = await post(base, { body: "hello" }, alice);
+        expect(sent.status).toBe(201);
+        const id = sent.data.comment_id;
+        const url = `${base}/${sent.data.thread.id}/comments/${id}/reactions`;
+
+        // Chat takes a reaction on a channel message only, not on a direct message.
+        const inChannel = node === "nodes/channels/ops";
+        const reacted = await act("react", id);
+        expect(!reacted.isError, `${node}: ${reacted.text}`).toBe(inChannel);
+        expect((await post(`${url}/remove`, { emoji: "👍" }, alice)).status).toBe(404);
+        expect((await post(url, { emoji: "🎉" }, alice)).status).toBe(404);
+        expect(await rows(id)).toBe(inChannel ? 1 : 0);
+
+        if (!inChannel) continue;
+        expect((await post(`/nests/${nestId}/channels/ops/archive`, {}, alice)).status).toBe(200);
+        expect((await post(url, { emoji: "🚀" }, alice)).status).toBe(404);
+        expect(await rows(id)).toBe(1);
+      }
+    } finally {
+      delete process.env.TEAM_CHAT_ENABLED;
+    }
+  });
+
   it("MCP refuses a reaction on a stream post while the stream is off, and still takes one on a comment", async () => {
     const ctx = { nestId, userId: alice.userId, userEmail: alice.email, capability: "write" as const, crossNest: false };
     const act = (action: string, message: string) => runMessageTool("context_message", { action, message, emoji: "👀" }, ctx);
