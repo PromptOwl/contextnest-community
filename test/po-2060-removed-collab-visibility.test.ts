@@ -1,0 +1,94 @@
+/**
+ * po-2060: Removing a collaborator while a nest is org- or public-visible must
+ * revoke their chat membership rows immediately, so switching the nest back
+ * to private never lets them regain visibility of the nest or #general.
+ */
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createTestApp, jsonRequest, registerUser, setupTestEnv } from "./helpers.js";
+import { getDb } from "../src/db/client.js";
+
+describe("po-2060 removed collaborator does not regain access after visibility change", () => {
+  const env = setupTestEnv();
+  let app: any;
+  let priya: any;
+  let dana: any;
+
+  const post = (path: string, body: unknown, who: any) => jsonRequest(app, "POST", path, body, who.apiKey);
+  const patch = (path: string, body: unknown, who: any) => jsonRequest(app, "PATCH", path, body, who.apiKey);
+  const get = (path: string, who: any) => jsonRequest(app, "GET", path, undefined, who.apiKey);
+  const del = (path: string, who: any) => jsonRequest(app, "DELETE", path, undefined, who.apiKey);
+
+  beforeAll(async () => {
+    app = await createTestApp("key");
+    priya = await registerUser(app, "priya@fernhill.test", "Priya");
+    dana = await registerUser(app, "dana@fernhill.test", "Dana");
+  });
+  afterAll(() => env.cleanup());
+
+  for (const vis of ["org", "public"] as const) {
+    it(`removing a collaborator on a ${vis} nest and switching back to private revokes all visibility`, async () => {
+      const nestRes = await post("/nests", { name: `PO2060-${vis}` }, priya);
+      expect(nestRes.status).toBe(201);
+      const nestId = nestRes.data.nest.id;
+
+      // Widen visibility to org or public.
+      const widen = await patch(
+        `/nests/${nestId}/visibility`,
+        { visibility: vis, ...(vis === "public" ? { acknowledge_public: true } : {}) },
+        priya,
+      );
+      expect(widen.status).toBe(200);
+
+      // Invite Dana (joins #general automatically via settleGainedAccess).
+      const add = await post(
+        `/nests/${nestId}/collaborators`,
+        { email: dana.email, permission: "read" },
+        priya,
+      );
+      expect(add.status).toBe(201);
+      const collabId = add.data.collaborator?.id ?? add.data.id;
+      expect(collabId).toBeTruthy();
+
+      // Remove Dana while nest is still org/public.
+      const rem = await del(`/nests/${nestId}/collaborators/${collabId}`, priya);
+      expect(rem.status).toBe(200);
+
+      // Her chat membership rows must already be gone.
+      const left = await getDb().all(
+        `SELECT id, target FROM grants WHERE nest_id = ? AND user_id = ? AND (target LIKE 'nodes/channels/%' OR target LIKE 'nodes/conversations/%')`,
+        [nestId, dana.userId],
+      );
+      expect(left).toEqual([]);
+
+      // Switch nest back to private.
+      const narrow = await patch(`/nests/${nestId}/visibility`, { visibility: "private" }, priya);
+      expect(narrow.status).toBe(200);
+
+      // Dana must be a complete stranger: absent from /nests, 404 on nest & nodes.
+      const list = await get("/nests", dana);
+      expect((list.data.nests ?? []).find((n: any) => n.id === nestId)).toBeUndefined();
+      expect((await get(`/nests/${nestId}`, dana)).status).toBe(404);
+      expect((await get(`/nests/${nestId}/nodes`, dana)).status).toBe(404);
+    });
+  }
+
+  it("sweeps pre-existing orphan chat grants when narrowing a nest to private", async () => {
+    const nestRes = await post("/nests", { name: "PO2060-sweep" }, priya);
+    const nestId = nestRes.data.nest.id;
+    await patch(`/nests/${nestId}/visibility`, { visibility: "org" }, priya);
+
+    // Simulate a legacy orphan grant left behind before this fix.
+    const now = new Date().toISOString();
+    await getDb().run(
+      `INSERT INTO grants (id, nest_id, user_id, target_type, target, role, granted_by, created_at, updated_at)
+       VALUES (?, ?, ?, 'document', 'nodes/channels/general.md', 'read', ?, ?, ?)`,
+      [`orphan-${Date.now()}`, nestId, dana.userId, priya.email, now, now],
+    );
+
+    const narrow = await patch(`/nests/${nestId}/visibility`, { visibility: "private" }, priya);
+    expect(narrow.status).toBe(200);
+
+    expect((await get(`/nests/${nestId}`, dana)).status).toBe(404);
+    expect((await get(`/nests/${nestId}/nodes`, dana)).status).toBe(404);
+  });
+});

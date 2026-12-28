@@ -28,12 +28,14 @@
 import type { Querier } from "../db/adapter.js";
 
 /** The orphan rows' ids. Team rosters are JSON text on the team row, so the
- *  team check is a containment match on the ids (UUIDs: no false hits). */
-const orphanIds = (targets: string) => `
+ *  team check is a containment match on the ids (UUIDs: no false hits).
+ *  `privateOnly` keeps migration 120 conservative on org/public nests, while
+ *  explicit removals (settleLostAccess) drop the person's chat rows regardless
+ *  of the nest's current visibility (po-2060). */
+const orphanIds = (targets: string, privateOnly = true) => `
   SELECT g.id FROM grants g JOIN nests n ON n.id = g.nest_id
    WHERE g.target_type = 'document'
-     AND ${targets}
-     AND COALESCE(n.visibility, 'private') = 'private'
+     AND ${targets}${privateOnly ? "\n     AND COALESCE(n.visibility, 'private') = 'private'" : ""}
      AND n.user_id <> g.user_id
      AND NOT EXISTS (SELECT 1 FROM nest_collaborators nc WHERE nc.nest_id = g.nest_id AND nc.user_id = g.user_id)
      AND NOT EXISTS (
@@ -54,11 +56,14 @@ const BACKFILL_CHAT = `(g.target LIKE 'nodes/conversations/%' OR (g.target LIKE 
        SELECT 1 FROM node_tag_index ti WHERE ti.nest_id = g.nest_id AND ti.node_id = g.target AND ti.tag_name = 'private')
      OR EXISTS (SELECT 1 FROM users WHERE id = g.user_id AND LOWER(email) = LOWER(g.granted_by)))))`;
 
-/** Migration 120: every orphan in BACKFILL_CHAT, on every nest. */
-export const ORPHAN_CHAT_MEMBERSHIPS_BACKFILL = `DELETE FROM grants WHERE id IN (${orphanIds(BACKFILL_CHAT)});`;
+/** Migration 120: every orphan in BACKFILL_CHAT, on every private nest. */
+export const ORPHAN_CHAT_MEMBERSHIPS_BACKFILL = `DELETE FROM grants WHERE id IN (${orphanIds(BACKFILL_CHAT, true)});`;
 
-/** One person's orphans in one nest. Params: (nestId, userId). */
-const ORPHAN_CHAT_MEMBERSHIPS_OF = `DELETE FROM grants WHERE id IN (${orphanIds(ANY_CHAT)} AND g.nest_id = ? AND g.user_id = ?)`;
+/** One person's orphans in one nest, regardless of visibility (po-2060). Params: (nestId, userId). */
+const ORPHAN_CHAT_MEMBERSHIPS_OF = `DELETE FROM grants WHERE id IN (${orphanIds(ANY_CHAT, false)} AND g.nest_id = ? AND g.user_id = ?)`;
+
+/** Every orphan chat row in one private nest (po-2060 sweep on narrowing to private). Params: (nestId). */
+const ORPHAN_CHAT_MEMBERSHIPS_IN_NEST = `DELETE FROM grants WHERE id IN (${orphanIds(ANY_CHAT, true)} AND g.nest_id = ?)`;
 
 /** Drop one person's orphaned membership rows in a nest. Called only by
  *  settleLostAccess (nests/lost-access.ts), after the access change. */
@@ -67,4 +72,12 @@ export async function dropOrphanChatMemberships(
   who: { nestId: string; userId: string },
 ): Promise<void> {
   await q.run(ORPHAN_CHAT_MEMBERSHIPS_OF, [who.nestId, who.userId]);
+}
+
+/** Sweep any orphaned chat membership rows when a nest becomes private (po-2060). */
+export async function dropOrphanChatMembershipsInNest(
+  q: Pick<Querier, "run">,
+  nestId: string,
+): Promise<void> {
+  await q.run(ORPHAN_CHAT_MEMBERSHIPS_IN_NEST, [nestId]);
 }

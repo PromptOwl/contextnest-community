@@ -4,6 +4,7 @@ import { isServerAdminUserId } from "../shared/access.js";
 import { isNestHeadless } from "../auth/headless.js";
 import { invalidateSiteNests } from "../site/invalidate.js";
 import { claimSiteKeyIfLive } from "../site/settings.js";
+import { dropOrphanChatMembershipsInNest } from "../chat/orphan-memberships.js";
 import type { NestVisibility } from "../shared/types.js";
 
 /**
@@ -142,7 +143,14 @@ export async function setNestVisibility(
     visibility === "private" ? [visibility, nestId] : [visibility, nestId, nest.visibility],
   );
   invalidateSiteNests();
-  if (result.changes > 0) await claimSiteKeyIfLive(nestId);
+  if (result.changes > 0) {
+    await claimSiteKeyIfLive(nestId);
+    // po-2060: sweep any orphan chat membership rows left behind when a
+    // collaborator was removed while the nest was org/public.
+    if (visibility === "private") {
+      await dropOrphanChatMembershipsInNest(db, nestId);
+    }
+  }
   if (result.changes === 0 && visibility !== "private" && (await isNestHeadless(nestId))) {
     return { ok: false, status: 409, error: headlessRefusal };
   }
