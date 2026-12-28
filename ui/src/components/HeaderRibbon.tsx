@@ -36,7 +36,7 @@ export function HeaderRibbon({
   onGo: (key: RibbonKey) => void;
 }) {
   // The same reads as the sidebar's badges, so these are one cached fetch each.
-  const { data: work } = useQuery(reads.myWork({ limit: 1 }));
+  const { data: work } = useQuery(reads.myWorkCount());
   const { data: drafts } = useQuery(reads.myDrafts({ limit: 1 }));
   const nestId = view.nestId;
   const { data: nestMeta } = useQuery({ ...reads.nest(nestId ?? ""), enabled: !!nestId });

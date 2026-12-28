@@ -83,8 +83,8 @@ export async function createComment(params: {
 // A node's comments live in two stores: these flat rows (REST POST
 // …/comments) and the annotation threads (the UI panel, MCP context_comment).
 // Both reads below return both kinds, so a comment posted on one surface is
-// read on the other. Channels and conversations are left to their own routes
-// and rules; the flat store takes nothing for them either.
+// read on the other. Only the flat (REST) shape leaves out channel and
+// conversation threads: they have their own routes there.
 
 async function listFlatComments(
   nestId: string,
@@ -141,7 +141,11 @@ export async function listComments(
 
 /** Every comment on a node as threads: the annotation threads plus the flat
  *  rows, one whole-document thread per top-level comment with its replies. */
-export async function listCommentThreads(nestId: string, nodeId: string): Promise<AnnotationThread[]> {
+export async function listCommentThreads(
+  nestId: string,
+  nodeId: string,
+  opts: { viaView?: boolean } = {},
+): Promise<AnnotationThread[]> {
   const flat = await listFlatComments(nestId, nodeId);
   const byId = new Map(flat.map((c) => [c.id, c]));
   const rootOf = (c: Comment): Comment => {
@@ -169,7 +173,7 @@ export async function listCommentThreads(nestId: string, nodeId: string): Promis
         .filter((c) => rootOf(c).id === top.id)
         .map((c) => ({ id: c.id, author: c.author, body: c.body, createdAt: c.createdAt })),
     }));
-  return [...(await documentThreads(nestId, nodeId)), ...fromFlat].sort(byCreatedAt);
+  return [...(await listThreads(nestId, nodeId, opts)), ...fromFlat].sort(byCreatedAt);
 }
 
 export async function getComment(id: string): Promise<Comment | null> {

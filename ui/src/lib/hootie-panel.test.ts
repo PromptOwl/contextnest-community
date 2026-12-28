@@ -113,6 +113,17 @@ describe("opening Hootie with a question in the box (PO-1615 EX-3)", () => {
   });
 });
 
+describe("Setup › Memory's Set up with Hootie names its starter", () => {
+  it("the open event carries the starter id beside the draft; others carry none", async () => {
+    const { hootieOpenEvent, draftOfOpenEvent, starterOfOpenEvent } = await import("./hootie-panel");
+    const e = hootieOpenEvent("Set up with Hootie: Watch expired review_by dates", "expired-review-by");
+    expect(draftOfOpenEvent(e)).toBe("Set up with Hootie: Watch expired review_by dates");
+    expect(starterOfOpenEvent(e)).toBe("expired-review-by");
+    expect(starterOfOpenEvent(hootieOpenEvent("Just a question"))).toBeNull();
+    expect(starterOfOpenEvent(new Event("hootie:open"))).toBeNull();
+  });
+});
+
 describe("an open event never overwrites what the person typed (#681 review)", () => {
   it("the question goes in only when the box is empty", async () => {
     const { draftAfterOpen } = await import("./hootie-panel");

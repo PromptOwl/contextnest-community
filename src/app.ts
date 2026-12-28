@@ -26,8 +26,9 @@ import { agentWebhookRoutes } from "./stream/agent-webhook-routes.js";
 import { hireRoutes, recommendationRoutes } from "./hire/routes.js";
 import { promoteRoutes } from "./stream/promote-routes.js";
 import { approveAlwaysRoutes, decisionRoutes, memoryChannelRoutes, memoryThreadRoutes, nestAgentRoutes } from "./memory/routes.js";
+import { mountMemoryRuleRoutes } from "./memory/rule-routes.js";
 import { agentRoutes } from "./agents/routes.js";
-import { buildMyWork, parseMyWorkPaging, parseMyWorkSections } from "./me/my-work.js";
+import { buildMyWork, clientGone, countMyWork, parseMyWorkPaging, parseMyWorkSections } from "./me/my-work.js";
 import { actingAgentHandle, markMentionDone } from "./mentions/mention-index.js";
 import { readClient } from "./shared/client-metadata.js";
 import { DOC_PINS_OFF, listHomePins } from "./nodes/doc-pins.js";
@@ -74,6 +75,7 @@ import { resolveNodeGrant } from "./governance/grants-service.js";
 import { nodeRoutes } from "./nodes/routes.js";
 import { annotationRoutes } from "./annotations/routes.js";
 import { viewRoutes } from "./views/routes.js";
+import { viewWriteGuard } from "./views/guard.js";
 import { tableRowRoutes } from "./tables/row-routes.js";
 import { queryRoutes } from "./nodes/query-routes.js";
 import { pushRoutes } from "./nests/push-routes.js";
@@ -404,6 +406,8 @@ const SYSTEM_DENIED_RESOURCES = new Set([
   "pins",
 ]);
 
+/** A live view's page or one of its block frames; group 1 is the nest id. */
+const VIEW_PAGE_PATH = /^\/nests\/([^/]+)\/nodes\/.+\/view\/(?:hosted|blocks\/[^/]+\/hosted)$/;
 /** What an app signed in with OAuth (PO-1969) may read but never change —
  *  each one steers the nest's agents or runs them, and would outlive
  *  disconnecting the app: the standing instructions every agent loads, the
@@ -642,6 +646,16 @@ const flexAuthMiddleware = createMiddleware<AuthEnv>(async (c, next) => {
 
   if (isPublicReadEligiblePath(c.req.method, c.req.path)) {
     const anonId = await ensureAnonymousUser();
+    // A live view's page and frames, on a nest that isn't public, ask an
+    // anonymous caller to sign in (Tracker 0 EX-70) instead of the not-found
+    // the nest gate would give. A public nest's views stay open to everyone.
+    const viewNest = VIEW_PAGE_PATH.exec(c.req.path)?.[1];
+    if (viewNest && (await resolveNestAccess(viewNest, anonId)).visibility !== "public") {
+      return c.json(
+        { error: "Authentication required — sign in or provide an API key.", code: "missing_credentials" },
+        401,
+      );
+    }
     c.set("userId", anonId);
     c.set("nestScope", null);
     c.set("keyCapability", "write");
@@ -2839,16 +2853,39 @@ export function createApp(): Hono<AuthEnv> {
       mentions_limit: c.req.query("mentions_limit"),
       mentions_offset: c.req.query("mentions_offset"),
     });
-    return c.json(
-      await buildMyWork({
-        userId: c.get("userId"),
-        ...paging,
-        sections: parseMyWorkSections(c.req.query("sections")),
-        actingAs: actingAgentHandle(readClient(c)),
-        // ?assigned_done=1 — My Work's "Done" / "All" task filter.
-        includeDoneTasks: c.req.query("assigned_done") === "1",
-      }),
-    );
+    const signal = c.req.raw.signal;
+    try {
+      return c.json(
+        await buildMyWork({
+          userId: c.get("userId"),
+          ...paging,
+          sections: parseMyWorkSections(c.req.query("sections")),
+          actingAs: actingAgentHandle(readClient(c)),
+          // ?assigned_done=1 — My Work's "Done" / "All" task filter.
+          includeDoneTasks: c.req.query("assigned_done") === "1",
+          signal,
+        }),
+      );
+    } catch (err) {
+      return clientGone(signal, err);
+    }
+  });
+  // GET /me/work/count?today=YYYY-MM-DD — the badge's read (PO-2078): the
+  // totals /me/work sends, from the same code, without building its lists.
+  app.get("/me/work/count", async (c) => {
+    const signal = c.req.raw.signal;
+    try {
+      return c.json(
+        await countMyWork({
+          userId: c.get("userId"),
+          actingAs: actingAgentHandle(readClient(c)),
+          today: c.req.query("today") ?? null,
+          signal,
+        }),
+      );
+    } catch (err) {
+      return clientGone(signal, err);
+    }
   });
 
   // POST /me/work/mentions/:threadId/done { for_agent? } — "mark done"
@@ -3304,6 +3341,12 @@ export function createApp(): Hono<AuthEnv> {
   nestsApp.get("/:nestId/mcp", nestPageRedirect);
   nestsApp.get("/:nestId/context", nestPageRedirect);
 
+  // Memory (Setup › Memory, its digests' decide, the Control room tab) answers
+  // every principal with its own access codes, so it sits ahead of the
+  // generic auth and access gate below (src/memory/rule-routes.ts).
+  // readOnlyDenial is defined below; it is only called once a request arrives.
+  mountMemoryRuleRoutes(nestsApp, app, flexAuthMiddleware, (userId) => readOnlyDenial(userId));
+
   // Use flexible auth: open mode = no key needed, key mode = key required.
   // Three per-nest paths additionally honor PromptOwl service tickets —
   // POST :id/context (deterministic retrieval for prompt data sources),
@@ -3570,10 +3613,18 @@ export function createApp(): Hono<AuthEnv> {
       // body-reading strategy upstream ever changes, id echoing degrades to
       // null — never a thrown error.
       let id: string | number | null = null;
+      let tool: unknown;
       try {
-        id = (await c.req.json())?.id ?? null;
+        const body = await c.req.json();
+        id = body?.id ?? null;
+        tool = body?.params?.name;
       } catch {
         /* unparseable body — id stays null */
+      }
+      // context_memory_rules answers no access, and another nest's key, as a
+      // missing nest with its own code (Memory access table §7.3).
+      if (tool === "context_memory_rules" && (status === 404 || (nestScope && nestScope !== nestId))) {
+        return c.json({ jsonrpc: "2.0", id, error: { code: -32000, message: "not_found: Nest not found." } }, 404);
       }
       // Fold the human-facing `reason` into the message — the envelope's
       // `message` string is all most MCP clients display.
@@ -4340,7 +4391,8 @@ export function createApp(): Hono<AuthEnv> {
       return deny(
         403,
         hint
-          ? `You don't have edit access here. Your permission: '${permission}'. You can request write access from the nest owner or an admin (POST /nests/${nestId}/access-requests).`
+          ? // Words a person reads: how to ask, not the route (the hint fields carry that for agents).
+            `You don't have edit access here. Your permission: '${permission}'. You can ask the nest owner or an admin for write access.`
           : resource === "settings" && required === "admin"
             ? // The settings route's own refusal (nests/routes.ts), said here
               // since this tier check answers first (Email a nest §11).
@@ -4350,6 +4402,8 @@ export function createApp(): Hono<AuthEnv> {
           required_permission: required,
           your_permission: permission,
           ...hint,
+          // For agents and scripts: where the ask goes (people get the words above).
+          ...(hint ? { request_access: `POST /nests/${nestId}/access-requests` } : {}),
         },
       );
     }
@@ -4391,6 +4445,10 @@ export function createApp(): Hono<AuthEnv> {
     assertSafeNodeId(c.req.param("nodeId")!);
     return next();
   });
+
+  // A write a live view's bridge sent (X-CN-Via-View): re-checked here, after
+  // the access gate, so the header only ever narrows what the caller may do.
+  nestsApp.use("*", viewWriteGuard);
 
   // A browser opening a node's API URL (a pasted or agent-written link) gets
   // the app's document page, not raw JSON. Such links often drop the `nodes/`

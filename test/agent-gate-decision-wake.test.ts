@@ -394,6 +394,48 @@ describe("A6: a decision that beats the card still wakes the agent, once", () =>
   });
 });
 
+describe("PO-2061: a card approves only the version it was made for", () => {
+  /** The card's proposal as the chat UI receives it: read back from the thread. */
+  async function cardOf(thread: string, messageId: string) {
+    const r = await jsonRequest(app, "GET", `/nests/${nestId}/channels/ops?thread=${thread}`, undefined, alice.apiKey);
+    expect(r.status, JSON.stringify(r.data)).toBe(200);
+    const card = r.data.thread.replies.find((m: { id: string }) => m.id === messageId)?.proposal;
+    expect(card?.version, "the card carries its version").toEqual(expect.any(Number));
+    return card as { node_id: string; review_id: string; version: number };
+  }
+  const approve = (card: { node_id: string; version: number }) =>
+    jsonRequest(app, "POST", `/nests/${nestId}/nodes/${card.node_id}/approve`, { baseVersion: card.version }, alice.apiKey);
+  const read = (u: User, id: string) => jsonRequest(app, "GET", `/nests/${nestId}/nodes/${id}`, undefined, u.apiKey);
+  const pendingQueue = async () =>
+    JSON.stringify((await jsonRequest(app, "GET", `/nests/${nestId}/review-queue?status=pending`, undefined, owner.apiKey)).data);
+
+  it("EX-1 (PO-2061) an unchanged document is published when approved with the card's version", async () => {
+    captureWakes();
+    const t = await open(alice, "@builder unchanged plan");
+    const card = await cardOf(t.id, (await propose(t.id, "Plan: unchanged")).message_id);
+    const a = await approve(card);
+    expect(a.status, JSON.stringify(a.data)).toBe(200);
+    // Published: a read-only member now gets the text, and nothing waits.
+    expect(JSON.stringify((await read(reader, card.node_id)).data)).toContain("Add GET /healthz");
+    expect(await pendingQueue()).not.toContain(card.review_id);
+  });
+
+  it("EX-2 (PO-2061) a document edited after the card is refused with version_changed, stays pending and is not published", async () => {
+    captureWakes();
+    const t = await open(alice, "@builder edited plan");
+    const card = await cardOf(t.id, (await propose(t.id, "Plan: edited")).message_id);
+    const e = await jsonRequest(app, "PATCH", `/nests/${nestId}/nodes/${card.node_id}`, { content: "EDITED-AFTER-CARD" }, builder.apiKey);
+    expect(e.status, JSON.stringify(e.data)).toBe(200);
+    const a = await approve(card);
+    expect(a.status, JSON.stringify(a.data)).toBe(409);
+    expect(a.data.code).toBe("version_changed");
+    expect(await pendingQueue()).toContain(card.review_id);
+    // The edit is stored, but a read-only member is not served it.
+    expect(JSON.stringify((await read(alice, card.node_id)).data)).toContain("EDITED-AFTER-CARD");
+    expect(JSON.stringify((await read(reader, card.node_id)).data)).not.toContain("EDITED-AFTER-CARD");
+  });
+});
+
 describe("the private-network transport is for operator-named hosts only", () => {
   it("every other URL takes the guarded transport", () => {
     process.env.AGENT_WEBHOOK_INTERNAL_HOSTS = "runner";

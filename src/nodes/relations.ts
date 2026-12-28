@@ -41,7 +41,7 @@ import {
 import { assertSafeNodeId } from "../shared/node-id.js";
 import { canReadNode, filterAccessible } from "../governance/access-guard.js";
 import { nestDoneTagSet, nestTaskRules } from "../nests/service.js";
-import { bareTag, tagNamespace } from "./task-rules.js";
+import { bareTag, stageNamespaceOf, tagNamespace } from "./task-rules.js";
 import { canUserEdit } from "../governance/stewardship-service.js";
 import { ensureNodeIndex } from "./node-index.js";
 
@@ -190,7 +190,7 @@ async function indexedMeta(
   await ensureNodeIndex(nestId);
   const [done, rules] = await Promise.all([nestDoneTagSet(nestId), nestTaskRules(nestId)]);
   // Same stage group as the board: the default stage's namespace, else the first exclusive one.
-  const stageNs = tagNamespace(rules.default_stage_tag) ?? rules.exclusive_namespaces[0] ?? "stage";
+  const stageNs = stageNamespaceOf(rules) ?? "stage";
   const unique = [...new Set(ids)];
   // Chunked: SQLite caps bound parameters per statement.
   for (let i = 0; i < unique.length; i += 500) {

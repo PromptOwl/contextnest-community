@@ -468,6 +468,7 @@ const GROUP_OF: Record<string, Group> = {
   agent_notify: "agent",
   agent_cost_limit: "agent",
   surfaces_notice: "agent",
+  memory_notice: "agent",
 };
 
 interface Item {
@@ -804,6 +805,9 @@ function linesFor(g: Group, items: Item[], c: LineCtx): Line[] {
         break;
       case "agent_cost_limit":
         text = n === 1 ? `${q(first.title)} reached its cost limit` : `${n} agents reached their cost limit`;
+        break;
+      case "memory_notice":
+        text = n === 1 ? `Memory: ${c.inertEmailText(first.row.message.replace(/[\r\n]+/g, " "), 200)}` : `${n} notices from Memory`;
         break;
       case "surfaces_notice":
         text = n === 1 ? "ContextNest Surfaces sent a notice for admins" : `ContextNest Surfaces sent ${n} notices for admins`;

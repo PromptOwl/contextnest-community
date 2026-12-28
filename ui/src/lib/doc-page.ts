@@ -77,9 +77,23 @@ export interface DocPagePrefs {
   closedGroups: string[];
   /** A table document opens on its grid or on its raw CSV (PO-1755). */
   tableView: "table" | "csv";
+  /** Width of the comments rail in px, set by dragging its left edge. */
+  commentsWidth: number;
 }
 
 export const DOC_PAGE_PREFS_KEY = "contextnest:doc-page";
+
+export const COMMENTS_RAIL_DEFAULT = 320;
+const COMMENTS_RAIL_MIN = 280;
+const COMMENTS_RAIL_MAX = 720;
+
+/** Keep the comments rail between its min and max, and leave at least 640px
+ *  of the window for the sidebar and the document. */
+export function clampCommentsWidth(w: number, viewport: number): number {
+  if (!Number.isFinite(w)) return COMMENTS_RAIL_DEFAULT;
+  const max = Math.max(COMMENTS_RAIL_MIN, Math.min(COMMENTS_RAIL_MAX, viewport - 640));
+  return Math.round(Math.min(max, Math.max(COMMENTS_RAIL_MIN, w)));
+}
 
 const DEFAULT_PREFS: DocPagePrefs = {
   sidebarCollapsed: false,
@@ -87,6 +101,7 @@ const DEFAULT_PREFS: DocPagePrefs = {
   viewsOpen: false,
   closedGroups: [],
   tableView: "table",
+  commentsWidth: COMMENTS_RAIL_DEFAULT,
 };
 
 type StorageLike = {
@@ -118,6 +133,10 @@ export function readDocPagePrefs(storage: StorageLike): DocPagePrefs {
         ? parsed.closedGroups.filter((g: unknown) => typeof g === "string")
         : [...DEFAULT_PREFS.closedGroups],
       tableView: parsed?.tableView === "csv" ? "csv" : DEFAULT_PREFS.tableView,
+      commentsWidth:
+        typeof parsed?.commentsWidth === "number" && Number.isFinite(parsed.commentsWidth)
+          ? parsed.commentsWidth
+          : DEFAULT_PREFS.commentsWidth,
     };
   } catch {
     return { ...DEFAULT_PREFS };

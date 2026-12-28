@@ -8,7 +8,7 @@
  * never showed in REST GET …/comments. Both reads now return both kinds;
  * the access checks are the ones each surface already had.
  */
-import { describe, it, expect, beforeAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { setupTestEnv, createTestApp, registerUser, jsonRequest } from "./helpers.js";
 
 const MCP_HEADERS = {
@@ -48,8 +48,13 @@ describe("comments: REST and MCP read the same comments", () => {
   let mcp: string;
   const rest = (nodeId: string) => `/nests/${nestId}/nodes/${nodeId}/comments`;
 
+  afterAll(() => {
+    delete process.env.EXPERIMENTAL_AGENT_STREAM;
+  });
+
   beforeAll(async () => {
     setupTestEnv();
+    process.env.EXPERIMENTAL_AGENT_STREAM = "true";
     app = await createTestApp("key", { superAdmins: ["owner@acme.com"] });
     owner = await registerUser(app, "owner@acme.com", "Owner");
     reader = await registerUser(app, "reader@acme.com", "Reader");
@@ -64,7 +69,7 @@ describe("comments: REST and MCP read the same comments", () => {
       { email: "reader@acme.com", permission: "read" },
       owner.apiKey,
     );
-    for (const title of ["Story S01", "Story S02", "Story S03"]) {
+    for (const title of ["Story S01", "Story S02", "Story S03", "Story S04"]) {
       const r = await jsonRequest(
         app,
         "POST",
@@ -102,8 +107,18 @@ describe("comments: REST and MCP read the same comments", () => {
   });
 
   it("EX-1: a caller who cannot read the node still gets nothing", async () => {
-    const text = await callTool(app, mcp, "context_comments", { id: "nodes/story-s01" }, stranger.apiKey);
-    expect(text).not.toContain("Gate: test-writer passed.");
+    const res = await app.request(mcp, {
+      method: "POST",
+      headers: { ...MCP_HEADERS, Authorization: `Bearer ${stranger.apiKey}` },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "context_comments", arguments: { id: "nodes/story-s01" } },
+      }),
+    });
+    expect(res.status).toBe(404);
+    expect(await res.text()).not.toContain("Gate: test-writer passed.");
   });
 
   it("EX-2: a comment posted with MCP context_comment shows in REST GET /comments", async () => {
@@ -167,5 +182,49 @@ describe("comments: REST and MCP read the same comments", () => {
     const one = await callTool(app, mcp, "context_comments", { id: "nodes/story-s03", thread: threadId }, reader.apiKey);
     expect(one).toContain(`Thread ${threadId}`);
     expect(one).toContain("[resolved]");
+  });
+
+  it("EX-1: a flat comment listed over MCP also opens by its id, and says how to reply", async () => {
+    const list = await jsonRequest(app, "GET", rest("nodes/story-s01"), undefined, reader.apiKey);
+    const top = list.data.comments.find((c: any) => !c.parentId);
+    const one = await callTool(app, mcp, "context_comments", { id: "nodes/story-s01", thread: top.id }, reader.apiKey);
+    expect(one).toContain(`Thread ${top.id}`);
+    expect(one).toContain("Developer picked it up.");
+    expect(one).toContain(`parentId: "${top.id}"`);
+    expect(one).not.toContain("Reply with context_comment");
+  });
+
+  it("a channel's threads still show in context_comments, and stay out of REST /comments", async () => {
+    const ch = await jsonRequest(app, "POST", `/nests/${nestId}/channels`, { name: "ops" }, owner.apiKey);
+    expect(ch.status).toBeLessThan(300);
+    const posted = await jsonRequest(
+      app,
+      "POST",
+      `/nests/${nestId}/nodes/nodes/channels/ops/annotations`,
+      { body: "Deploy is green." },
+      owner.apiKey,
+    );
+    expect(posted.status).toBe(201);
+
+    const text = await callTool(app, mcp, "context_comments", { id: "nodes/channels/ops" }, owner.apiKey);
+    expect(text).toContain("Deploy is green.");
+
+    const flat = await jsonRequest(app, "GET", rest("nodes/channels/ops"), undefined, owner.apiKey);
+    expect(flat.status).toBe(200);
+    expect(flat.data.comments).toEqual([]);
+  });
+
+  it("an archived document's comments are not found for a reader on either surface", async () => {
+    const node = "nodes/story-s04";
+    expect((await jsonRequest(app, "POST", rest(node), { body: "Flat note." }, owner.apiKey)).status).toBe(201);
+    await callTool(app, mcp, "context_comment", { id: node, body: "Thread note." }, owner.apiKey);
+    const before = await callTool(app, mcp, "context_comments", { id: node }, reader.apiKey);
+    expect(before).toContain("Flat note.");
+    expect(before).toContain("Thread note.");
+
+    const archived = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${node}/archive`, {}, owner.apiKey);
+    expect(archived.status).toBe(200);
+    expect((await jsonRequest(app, "GET", rest(node), undefined, reader.apiKey)).status).toBe(404);
+    expect(await callTool(app, mcp, "context_comments", { id: node }, reader.apiKey)).toBe(`Node not found: ${node}`);
   });
 });
