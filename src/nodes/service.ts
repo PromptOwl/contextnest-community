@@ -4056,6 +4056,9 @@ export const NODE_KEYED_TABLES = [
   // channel node; a channel can't be moved or deleted through the document
   // routes today (archive is the way), but the rule is the same as the pins'.
   ["message_reactions", "node_id"],
+  // A service request's mail side (migration 131): a move carries SR-n along,
+  // a delete ends it (its number is never handed out again).
+  ["service_requests", "node_id"],
 ] as const;
 
 /** Drop every row keyed to a node id. Caller supplies the transaction. */
@@ -4075,6 +4078,14 @@ async function purgeNodeKeyedRows(
              OR subject_id IN (SELECT id FROM review_requests WHERE nest_id = ? AND node_id = ?)
              OR subject_id IN (SELECT id FROM deletion_requests WHERE nest_id = ? AND node_id = ?))`,
     [nestId, nodeId, nestId, nodeId, nestId, nodeId],
+  );
+  // A service request's thread (customer email, replies, notes) is keyed by
+  // its number, so it is found through the request before that row goes below.
+  // (service_request_assets stays: the image file outlives the node, and the
+  // row is what keeps it to the nest's members.)
+  await tx.run(
+    "DELETE FROM service_request_messages WHERE nest_id = ? AND number IN (SELECT number FROM service_requests WHERE nest_id = ? AND node_id = ?)",
+    [nestId, nestId, nodeId],
   );
   for (const [table, column] of NODE_KEYED_TABLES) {
     await tx.run(`DELETE FROM ${table} WHERE nest_id = ? AND ${column} = ?`, [

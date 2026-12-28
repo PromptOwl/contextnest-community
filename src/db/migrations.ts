@@ -6,7 +6,7 @@ import { surfacesS2bDdl, surfacesS2bAlterSqlite } from "../surfaces/schema-ddl-s
 import { surfacesS3Ddl, surfacesS3AlterSqlite, seedItemKindsRebuildSqlite, SEED_ITEM_NEWEST_KIND } from "../surfaces/schema-ddl-s3.js";
 import { identityLinksRebuildSqlite, IDENTITY_LINK_NEWEST_METHOD, CONNECT_SLACK_SQLITE_COLUMNS, ensureActiveLinkPerUserIndexSqlite } from "../surfaces/schema-ddl-connect.js";
 import { approvalDmsDdl, APPROVAL_DM_SETTINGS_COLUMN } from "../surfaces/schema-ddl-approvals.js";
-import { emailNestDdl, emailNestR2Ddl, emailNestR2Data, EMAIL_NEST_R2_COLUMNS } from "../email-nest/schema-ddl.js";
+import { emailNestDdl, emailNestR2Ddl, emailNestR2Data, EMAIL_NEST_R2_COLUMNS, serviceDeskDdl } from "../email-nest/schema-ddl.js";
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
 import { DISTILL_JOB_COLUMNS, DISTILL_JOB_SCHEDULE_COLUMNS, DISTILL_JOB_SCHEDULE_INDEX, DISTILL_SCHEDULE_COLUMNS, DISTILL_SCHEDULES_DDL } from "../distill/schema-ddl.js";
 import { CONNECTIONS_DDL } from "../connections/schema-ddl.js";
@@ -3296,6 +3296,13 @@ export function runMigrations(db: Database.Database): void {
   if (!hasMigration("130_node_versions_author_index")) {
     db.exec("CREATE INDEX IF NOT EXISTS idx_versions_author_lower ON node_versions(LOWER(author), nest_id, node_id)");
     recordMigration("130_node_versions_author_index");
+  }
+
+  // 131: Service desk (email to a nest's help address becomes a request).
+  //   Shared DDL with Postgres (src/email-nest/schema-ddl.ts).
+  if (!hasMigration("131_service_desk")) {
+    db.exec(serviceDeskDdl());
+    recordMigration("131_service_desk");
   }
 }
 

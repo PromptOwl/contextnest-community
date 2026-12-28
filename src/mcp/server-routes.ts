@@ -97,6 +97,8 @@ import { TEMPLATE_READ_TOOL_NAMES, TEMPLATE_TOOL_DEFINITIONS, TEMPLATE_TOOL_NAME
 import { isInitializeRequest, nestConnectInstructions, peekJsonRpc, serverConnectInstructions } from "./connect-instructions.js";
 import { ASK_NEST_TOOL, ASK_NEST_TOOL_DEFINITION, askReadOnlyRefusal } from "./nest-agent-tools.js";
 import { MY_WORK_TOOL_DEFINITIONS, isMyWorkTool, runMyWorkTool } from "./my-work-tools.js";
+import { SERVICE_DESK_READ_TOOL_NAMES, SERVICE_DESK_TOOLS, SERVICE_DESK_TOOL_DEFINITIONS, isServiceDeskTool } from "./service-desk-tools.js";
+import { settingsPatchGiven } from "../email-nest/service-desk.js";
 import { EMAIL_SETTINGS_TOOL, EMAIL_SETTINGS_TOOL_DEFINITION, NEST_EMAIL_TOOL, NEST_EMAIL_TOOL_DEFINITION, emailToolWrites, runEmailSettingsTool } from "./nest-email-tool.js";
 import { effectiveHootieBrand } from "../hootie/brand.js";
 import { nestWebUrl } from "../shared/web-links.js";
@@ -124,6 +126,12 @@ export const SERVER_WRITE_TOOLS = new Set([
   "context_task_log",
   "context_bulk_update",
   "context_board_rank",
+  // Service desk writes (settings is per call: see serverCallNeedsWrite).
+  SERVICE_DESK_TOOLS.set,
+  SERVICE_DESK_TOOLS.reply,
+  SERVICE_DESK_TOOLS.note,
+  SERVICE_DESK_TOOLS.heldAccept,
+  SERVICE_DESK_TOOLS.heldDrop,
 ]);
 
 // Server-level reads REST licenses even on GET (the nestsApp gate's
@@ -385,6 +393,9 @@ const SERVER_NEST_TOOLS = [
   "context_init",
   ASK_NEST_TOOL,
   NEST_EMAIL_TOOL,
+  // Service desk (offered while SERVICE_DESK_ENABLED): `nest` required; the
+  // per-nest handler does the same access checks as /nests/:id/mcp.
+  ...Object.values(SERVICE_DESK_TOOLS),
 ];
 
 /** Where a SERVER_NEST_TOOLS entry's per-nest definition lives. */
@@ -393,6 +404,7 @@ const PER_NEST_DEFINITIONS: Array<{ name: string; description: string; inputSche
   ...DISTILL_TOOL_DEFINITIONS,
   ASK_NEST_TOOL_DEFINITION,
   NEST_EMAIL_TOOL_DEFINITION,
+  ...SERVICE_DESK_TOOL_DEFINITIONS,
 ];
 
 /** `nest` on a nest deep link (/mcp/nests/<id>): optional, the path's nest. */
@@ -516,6 +528,7 @@ const READ_ONLY_SERVER_TOOLS = new Set([
   "context_pull_log",
   "context_boards",
   "context_board_items",
+  ...SERVICE_DESK_READ_TOOL_NAMES.filter((n) => n !== SERVICE_DESK_TOOLS.settings),
   STREAM_TOOL,
   APP_PINS_TOOL,
   ...MY_WORK_TOOL_DEFINITIONS.map((t) => t.name),
@@ -548,6 +561,8 @@ export function scopeAllows(granted: string[], toolName: string, args?: Record<s
  */
 function serverCallNeedsWrite(toolName: string, args?: Record<string, unknown>): boolean {
   if (toolName === NEST_EMAIL_TOOL || toolName === EMAIL_SETTINGS_TOOL) return emailToolWrites(toolName, args);
+  // Desk settings: reading them is a read, changing any of them a write.
+  if (toolName === SERVICE_DESK_TOOLS.settings) return settingsPatchGiven(args ?? {});
   return serverToolNeedsWrite(toolName, args);
 }
 
@@ -919,6 +934,7 @@ function createServerMcp(
     if (listed.name === STREAM_TOOL && !streamToolEnabled()) continue;
     if (isAgentOrgTool(listed.name) && !config.FEATURE_WORKFLOW_PLANE) continue;
     if (listed.name === ASK_NEST_TOOL && !config.HOOTIE_ENABLED) continue;
+    if (isServiceDeskTool(listed.name) && !config.SERVICE_DESK_ENABLED) continue;
     if (scoped && listed.name === "nest_create") continue;
     // A read-only key sees a dual tool's read part (routes.ts readKeyToolView).
     // Account tools such as email settings and schedules keep their optional `nest`.

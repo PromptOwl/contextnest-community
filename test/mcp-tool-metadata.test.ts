@@ -56,6 +56,7 @@ beforeAll(async () => {
   process.env.EXPERIMENTAL_DOC_STREAM = "true";
   // context_ask_nest is offered whenever Hootie is on (Email a nest §5.8).
   process.env.HOOTIE_ENABLED = "true";
+  process.env.SERVICE_DESK_ENABLED = "true";
   env = setupTestEnv();
   app = await createTestApp("key");
   const owner = await registerUser(app, "owner@metadata.test", "Owner");
@@ -77,6 +78,7 @@ afterAll(async () => {
   delete process.env.EXPERIMENTAL_AGENT_STREAM;
   delete process.env.EXPERIMENTAL_DOC_STREAM;
   delete process.env.HOOTIE_ENABLED;
+  delete process.env.SERVICE_DESK_ENABLED;
   await env.cleanup();
 });
 

@@ -393,6 +393,9 @@ export interface RenderedNestEmail {
   text: string;
   html: string;
   fromName: string;
+  /** The From address, when not NOTIFY_EMAIL_FROM's: a service desk replies
+   *  from the nest's help address. */
+  fromAddress?: string;
   headers?: Record<string, string>;
   messageId?: string;
   /** Reply-To: the person's reply address (Email a nest, rollup 2). */
@@ -482,7 +485,7 @@ export async function sendEmailToRecipient(
     const { subject, text, html } = nestEmail ?? renderEmail(details);
     rendered = { subject, text };
     const info = await sendMailWithRetry(transporter, {
-      from: nestEmail ? { name: headerSafe(nestEmail.fromName), address: fromAddress(from) } : from,
+      from: nestEmail ? { name: headerSafe(nestEmail.fromName), address: headerSafe(nestEmail.fromAddress ?? fromAddress(from)) } : from,
       ...recipientEnvelope(to, from),
       subject: headerSafe(subject),
       text,

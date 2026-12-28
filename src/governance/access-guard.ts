@@ -15,6 +15,28 @@ import { hiddenSurfaceDrafts, seesSurfaceDrafts, isHidden, anyHidden, approvedOn
  */
 const MEMORY_RULE_DOC = /^nodes\/agents\/memory\//;
 export const isMemoryRuleDoc = (nodeId: string) => MEMORY_RULE_DOC.test(nodeId);
+
+/**
+ * A service request's document (src/email-nest/service-desk.ts) holds a
+ * customer's email, name and the team's notes: only people added to the nest
+ * read it — never a visibility-only reader or a server admin who wasn't added,
+ * even after the desk is turned off and the nest opened. Matched on the last
+ * segment, which a move keeps, with its comments node; the table decides.
+ */
+const SERVICE_REQUEST_DOC = /\/sr-\d+(--annotations)?$/;
+const requestDocOf = (id: string) => id.replace(/--annotations$/, "");
+export async function serviceRequestDocs(nestId: string, ids: string[]): Promise<Set<string>> {
+  const candidates = ids.filter((id) => SERVICE_REQUEST_DOC.test(id));
+  if (!candidates.length) return new Set();
+  const rows = (await getDb().all(
+    `SELECT node_id FROM service_requests WHERE nest_id = ? AND node_id IN (${candidates.map(() => "?").join(", ")})`,
+    [nestId, ...candidates.map(requestDocOf)],
+  )) as Array<{ node_id: string }>;
+  const requests = new Set(rows.map((r) => r.node_id));
+  return new Set(candidates.filter((id) => requests.has(requestDocOf(id))));
+}
+/** A person added to the nest (owner, collaborator, steward, team) — not a visibility-only reader or an unadded server admin. */
+export const isNestMember = async (nestId: string, userId: string) => isChatMember(await resolveNestAccess(nestId, userId));
 import { getDb } from "../db/client.js";
 import { isStewardshipEnabled } from "../nests/service.js";
 import {
@@ -89,6 +111,7 @@ export async function canReadNode(
   // until approved, except by the nest's editors and admins (AC-JDG-13).
   if (isHidden(await hiddenSurfaceDrafts(nestId), nodeId) && !(await seesSurfaceDrafts(nestId, userId))) return false;
   if (isMemoryRuleDoc(nodeId) && !(await seesSurfaceDrafts(nestId, userId))) return false;
+  if ((await serviceRequestDocs(nestId, [nodeId])).size && !(await isNestMember(nestId, userId))) return false;
   // A conversation or a private channel (C2): the node's own shares decide
   // (its grants rows are its member list) — and the reader must still be a
   // person added to the nest, so a share outliving their access opens
@@ -455,6 +478,9 @@ export async function wholeNestRead(
   userEmail: string,
 ): Promise<WholeNestRead | null> {
   if (!(await readsEveryDocument(nestId, userId, userEmail))) return null;
+  // Service requests are for people added to the nest: anyone else is narrowed.
+  const hasRequests = await getDb().get("SELECT 1 AS x FROM service_requests WHERE nest_id = ? LIMIT 1", [nestId]);
+  if (hasRequests && !(await isNestMember(nestId, userId))) return null;
   // Only the chat containers are run past the guard, and nothing more in a
   // nest that has no chat.
   const chat = (await chatContainerIds(nestId)).map((id) => ({ id }));
@@ -498,10 +524,12 @@ export async function filterAccessible<T extends { id: string }>(
     anyHidden(hidden) && nodes.some((n) => isHidden(hidden, n.id)) && !(await seesSurfaceDrafts(nestId, userId))
       ? nodes.filter((n) => !isHidden(hidden, n.id))
       : nodes;
-  const visible =
+  const memoryVisible =
     surfaceVisible.some((n) => isMemoryRuleDoc(n.id)) && !(await seesSurfaceDrafts(nestId, userId))
       ? surfaceVisible.filter((n) => !isMemoryRuleDoc(n.id))
       : surfaceVisible;
+  const requests = await serviceRequestDocs(nestId, memoryVisible.map((n) => n.id));
+  const visible = requests.size && !(await isNestMember(nestId, userId)) ? memoryVisible.filter((n) => !requests.has(n.id)) : memoryVisible;
   // Private channels and conversations this caller is not a member of are
   // not listed (C2): the node's shares are its member list.
   const hiddenChat = await hiddenContainersFor(nestId, userId, visible.map((n) => n.id));
