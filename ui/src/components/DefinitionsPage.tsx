@@ -15,6 +15,16 @@ import { useCallback, useEffect, useState, type KeyboardEvent as ReactKeyboardEv
 import { Loader2, Plus, Trash2, Pencil, AlertTriangle } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { NestPageHeader } from "./NestPageHeader";
 import { deriveNestCaps, isNestArchived } from "../lib/nest-caps";
 import * as api from "../lib/api";
@@ -169,13 +179,20 @@ export function DefinitionsPage({ nestId, nestName, isArchived, onBack }: Props)
     }
   };
 
+  const [deleteTarget, setDeleteTarget] = useState<Definition | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
   const remove = async (d: Definition) => {
+    setDeleting(true);
     try {
       await api.deleteDefinition(nestId, d.id);
       toast.success(`Removed "${d.term}"`);
+      setDeleteTarget(null);
       await load();
     } catch (e: any) {
       toast.error(e?.message || "Delete failed");
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -365,9 +382,10 @@ export function DefinitionsPage({ nestId, nestName, isArchived, onBack }: Props)
                           aria-label={`Delete ${d.term}`}
                           onClick={(e) => {
                             e.stopPropagation();
-                            void remove(d);
+                            setDeleteTarget(d);
                           }}
                           className="p-1 rounded hover:bg-accent text-red-600"
+                          data-testid="definitions-delete"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -455,6 +473,38 @@ export function DefinitionsPage({ nestId, nestName, isArchived, onBack }: Props)
           <p>Omit the query to get the whole glossary.</p>
         </div>
       </details>
+
+      {/* Confirm before permanently deleting a term (po-2080). */}
+      <AlertDialog
+        open={!!deleteTarget}
+        onOpenChange={(o) => {
+          if (!o && !deleting) setDeleteTarget(null);
+        }}
+      >
+        <AlertDialogContent data-testid="definitions-delete-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete term &ldquo;{deleteTarget?.term}&rdquo;?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This permanently removes this term and its definition from {nestName}. This action cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleting}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={deleting}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              data-testid="definitions-delete-confirm"
+              onClick={(e) => {
+                e.preventDefault();
+                if (deleteTarget) void remove(deleteTarget);
+              }}
+            >
+              {deleting && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
