@@ -28,6 +28,16 @@ import {
 import { DISTILL_JOBS_KEY, DISTILL_SCHEDULES_KEY, nextRunText } from "./DistillForm";
 import { ScheduleFields } from "./ScheduleFields";
 import { Badge } from "@/components/ui/badge";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
@@ -63,6 +73,7 @@ export function DistillSchedules({
   const [filter, setFilter] = useState<ScheduleFilter>("active");
   const [open, setOpen] = useState<string | null>(null);
   const [editing, setEditing] = useState<api.DistillScheduleView | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<api.DistillScheduleView | null>(null);
   const schedules = useQuery({ queryKey: DISTILL_SCHEDULES_KEY, queryFn: () => api.listDistillSchedules() });
   const all = schedules.data?.schedules ?? [];
   const counts = scheduleCounts(all);
@@ -96,8 +107,7 @@ export function DistillSchedules({
         toast.success(`"${s.name}" is in Deleted. You can restore it there.`);
       }),
     removeForGood: (s: api.DistillScheduleView) => {
-      if (!window.confirm(`Delete "${s.name}" for good? You cannot undo this. Its drafts stay in the nest.`)) return;
-      void act(s.id, () => api.deleteDistillSchedule(s.id));
+      setDeleteTarget(s);
     },
     restore: (s: api.DistillScheduleView) =>
       act(s.id, async () => {
@@ -168,6 +178,43 @@ export function DistillSchedules({
       )}
 
       {editing && <EditScheduleDialog s={editing} onClose={() => setEditing(null)} onSaved={() => void qc.invalidateQueries({ queryKey: DISTILL_SCHEDULES_KEY })} />}
+
+      {/* Confirm permanent deletion using the app dialog instead of window.confirm (po-2083). */}
+      <AlertDialog
+        open={!!deleteTarget}
+        onOpenChange={(o) => {
+          if (!o && !acting) setDeleteTarget(null);
+        }}
+      >
+        <AlertDialogContent data-testid="distill-schedule-delete-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete &ldquo;{deleteTarget?.name}&rdquo; for good?</AlertDialogTitle>
+            <AlertDialogDescription>
+              You cannot undo this. Its drafts stay in the nest.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={!!acting}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={!!acting}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              data-testid="distill-schedule-delete-confirm"
+              onClick={(e) => {
+                e.preventDefault();
+                if (!deleteTarget) return;
+                const target = deleteTarget;
+                void act(target.id, async () => {
+                  await api.deleteDistillSchedule(target.id);
+                  setDeleteTarget(null);
+                });
+              }}
+            >
+              {acting === deleteTarget?.id && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+              Delete for good
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
