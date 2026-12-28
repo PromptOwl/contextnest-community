@@ -15,10 +15,10 @@ import { samples } from '../../src/lib/roles.js';
 const primaryRole = samples.primary_user ?? null;
 const secondaryRole = samples.secondary_user ?? null;
 
-test.describe('Removed collaborator stays revoked after visibility changes (po-2060)', { tag: ['@regression', '@area-collaborators'] }, () => {
+test.describe('Removed collaborator stays revoked after visibility changes (po-2060)', { tag: ['@regression', '@area-sharing-visibility-and-access'] }, () => {
   test.skip(!primaryRole || !secondaryRole, 'primary_user and secondary_user must be configured. See tests/env.template.');
 
-  test('CN-COLLAB-VIS-001: removing collaborator on org nest then switching to private returns 404', async ({ primary_user, secondary_user }) => {
+  test('CN-COLLAB-VIS-001: removing collaborator on org nest then switching to private returns 404', { tag: ['@po-2060'] }, async ({ primary_user, secondary_user }) => {
     await primary_user.initialize();
     await secondary_user.initialize();
 

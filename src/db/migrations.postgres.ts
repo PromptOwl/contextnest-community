@@ -170,6 +170,7 @@ export const HISTORICAL_MIGRATIONS = [
   "130_node_versions_author_index",
   "131_service_desk",
   "132_message_reactions_doc_targets",
+  "133_orphan_chat_memberships_again",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -180,6 +181,7 @@ const ONE_TIME_BACKFILLS = [
   "117_nest_slack_link_access",
   "120_orphan_chat_memberships",
   "121_account_notices",
+  "133_orphan_chat_memberships_again",
 ];
 
 /**
@@ -1868,8 +1870,9 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
     CREATE INDEX IF NOT EXISTS idx_hootie_batches_user ON hootie_batches(user_id, expires_at);
   `);
   // Migration 120 parity: chat membership rows left behind by people removed
-  // from a private nest (rollup 4 walk-through W-2). Once.
-  if (pendingOnce.has("120_orphan_chat_memberships")) await db.exec(ORPHAN_CHAT_MEMBERSHIPS_BACKFILL);
+  // from a private nest (rollup 4 walk-through W-2). Once, and once more as
+  // 133 for people removed while the nest was org or public (po-2060).
+  if (pendingOnce.has("120_orphan_chat_memberships") || pendingOnce.has("133_orphan_chat_memberships_again")) await db.exec(ORPHAN_CHAT_MEMBERSHIPS_BACKFILL);
   // Migration 121 parity: account-level inbox notices have no nest (W-1). Once.
   if (pendingOnce.has("121_account_notices")) await db.exec("ALTER TABLE notifications ALTER COLUMN nest_id DROP NOT NULL");
 

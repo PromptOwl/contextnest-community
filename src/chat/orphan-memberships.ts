@@ -56,14 +56,15 @@ const BACKFILL_CHAT = `(g.target LIKE 'nodes/conversations/%' OR (g.target LIKE 
        SELECT 1 FROM node_tag_index ti WHERE ti.nest_id = g.nest_id AND ti.node_id = g.target AND ti.tag_name = 'private')
      OR EXISTS (SELECT 1 FROM users WHERE id = g.user_id AND LOWER(email) = LOWER(g.granted_by)))))`;
 
-/** Migration 120: every orphan in BACKFILL_CHAT, on every private nest. */
+/** Migrations 120 and 133: every orphan in BACKFILL_CHAT, on every private nest. */
 export const ORPHAN_CHAT_MEMBERSHIPS_BACKFILL = `DELETE FROM grants WHERE id IN (${orphanIds(BACKFILL_CHAT, true)});`;
 
 /** One person's orphans in one nest, regardless of visibility (po-2060). Params: (nestId, userId). */
 const ORPHAN_CHAT_MEMBERSHIPS_OF = `DELETE FROM grants WHERE id IN (${orphanIds(ANY_CHAT, false)} AND g.nest_id = ? AND g.user_id = ?)`;
 
-/** Every orphan chat row in one private nest (po-2060 sweep on narrowing to private). Params: (nestId). */
-const ORPHAN_CHAT_MEMBERSHIPS_IN_NEST = `DELETE FROM grants WHERE id IN (${orphanIds(ANY_CHAT, true)} AND g.nest_id = ?)`;
+/** The orphans in one private nest that are never a guest share: BACKFILL_CHAT,
+ *  as in migration 120 (po-2060). Params: (nestId). */
+const ORPHAN_CHAT_MEMBERSHIPS_IN_NEST = `DELETE FROM grants WHERE id IN (${orphanIds(BACKFILL_CHAT, true)} AND g.nest_id = ?)`;
 
 /** Drop one person's orphaned membership rows in a nest. Called only by
  *  settleLostAccess (nests/lost-access.ts), after the access change. */
@@ -74,7 +75,8 @@ export async function dropOrphanChatMemberships(
   await q.run(ORPHAN_CHAT_MEMBERSHIPS_OF, [who.nestId, who.userId]);
 }
 
-/** Sweep any orphaned chat membership rows when a nest becomes private (po-2060). */
+/** Sweep the orphaned chat membership rows when a nest becomes private; an
+ *  owner's guest share on a public channel stays (po-2060). */
 export async function dropOrphanChatMembershipsInNest(
   q: Pick<Querier, "run">,
   nestId: string,

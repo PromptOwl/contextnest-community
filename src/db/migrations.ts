@@ -3345,6 +3345,13 @@ export function runMigrations(db: Database.Database): void {
     `);
     recordMigration("132_message_reactions_doc_targets");
   }
+
+  // 133: po-2060 — 120 again. People removed while a nest was org or public
+  //   kept their chat rows, and see the nest again once it is private.
+  if (!hasMigration("133_orphan_chat_memberships_again")) {
+    db.exec(ORPHAN_CHAT_MEMBERSHIPS_BACKFILL);
+    recordMigration("133_orphan_chat_memberships_again");
+  }
 }
 
 /**
