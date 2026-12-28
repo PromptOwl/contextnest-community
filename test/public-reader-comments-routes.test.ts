@@ -299,6 +299,50 @@ describe("PO-26 public reader comments", () => {
     expect(await seenBy(owner)).toContain("HOOTIE_POST");
   });
 
+  it("access table: what a public reader and a signed-out visitor may see and decide, switch on or off", async () => {
+    const signedOut = async (method: string, path: string, body?: unknown) => {
+      const res = await app.request(path, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      return { status: res.status, text: await res.text() };
+    };
+    await byKey(owner, "POST", base, { body: "INTERNAL_NOTE" });
+    const shown = await comment("SHOWN_TEXT");
+    await moderate(shown, "approved", "SHOWN_TEXT");
+    const no = await comment("REJECTED_TEXT");
+    await moderate(no, "rejected");
+    const waiting = await comment("WAITING_TEXT");
+
+    for (const mode of ["moderated", "off"] as const) {
+      await setMode(mode);
+      // A rejected comment: only the people who decide still see it.
+      for (const who of [reader, other, grantee, member]) expect(await seenBy(who), `${mode} ${who.email}`).not.toContain("REJECTED_TEXT");
+      for (const who of [owner, steward]) expect(await seenBy(who), `${mode} ${who.email}`).toContain("REJECTED_TEXT");
+
+      const visitor = await signedOut("GET", base);
+      expect(visitor.status, visitor.text).toBe(200);
+      for (const text of [visitor.text, await seenBy(other)]) {
+        expect(text, mode).toContain("SHOWN_TEXT");
+        expect(text, mode).not.toMatch(/REJECTED_TEXT|WAITING_TEXT|INTERNAL_NOTE|@else\.test|@acme\.com/);
+      }
+
+      for (const action of ["resolve", "reopen"]) {
+        expect((await browser(reader, "POST", `${shown.at}/${action}`, {})).status, `${mode} ${action}`).toBe(403);
+        expect([401, 403], `${mode} ${action}`).toContain((await signedOut("POST", `${shown.at}/${action}`, {})).status);
+      }
+      const decide = `${waiting.at}/comments/${waiting.id}/moderate`;
+      const approve = { decision: "approved", body: "WAITING_TEXT" };
+      expect((await browser(reader, "POST", decide, approve)).status, mode).toBe(403);
+      expect([401, 403], mode).toContain((await signedOut("POST", decide, approve)).status);
+    }
+    // Nothing above changed anything.
+    const now = await seenBy(owner);
+    expect(now).toContain('"moderationStatus":"pending"');
+    expect(now).not.toContain('"status":"resolved"');
+  });
+
   it("a reader cannot resolve or reopen a thread", async () => {
     const c = await comment("mine");
     for (const action of ["resolve", "reopen"]) {
