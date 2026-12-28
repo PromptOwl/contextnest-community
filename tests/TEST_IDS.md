@@ -197,6 +197,7 @@ Many more test IDs already exist across `ui/src/` (governance dialogs, document 
 | `distill-schedule-edit-dialog` / `distill-schedule-edit-save` | The Edit dialog (name and timing) and its Save |
 | `distill-schedules` | The schedules that the filter shows |
 | `distill-schedule-{status}` | One schedule row: `active` and `inactive` (Run now, Pause or Resume, Delete), `deleted` (Restore, Delete for good) |
+| `distill-schedule-delete-dialog` / `distill-schedule-delete-confirm` | The dialog that Delete for good opens, and its confirm button |
 | `distill-schedules-empty` | Text when the filter shows no schedule |
 | `distill-schedule-nest` | The nest of a schedule card, as a link that opens the nest |
 | `nest-distill-schedules` | Nest header badge: "Scheduled (n)" or "Schedules paused"; shown to editors when schedules write into the nest |
