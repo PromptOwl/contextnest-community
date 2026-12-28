@@ -67,10 +67,10 @@ export async function editComment(
   const holdThread = reader && (await isOpeningComment(threadId, commentId));
   await db.transaction(async (tx) => {
     const updated = await tx.run(
-      `UPDATE annotation_comments SET body = ?, edited_at = ${nowMsExpr(db)} WHERE id = ? AND deleted_at IS NULL`,
+      `UPDATE annotation_comments SET body = ?, edited_at = ${nowMsExpr(db)} WHERE id = ? AND deleted_at IS NULL AND moderation_status <> 'rejected'`,
       [body, commentId],
     );
-    if (updated.changes === 0) throw new ConflictError("This comment was deleted.");
+    if (updated.changes === 0) throw new ConflictError("This comment was deleted or not approved, so it can't be edited.");
     if (reader) {
       await tx.run(
         "UPDATE annotation_comments SET moderation_status = 'pending', moderated_by = NULL, moderated_at = NULL WHERE id = ?",

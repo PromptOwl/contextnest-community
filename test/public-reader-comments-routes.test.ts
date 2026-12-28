@@ -160,6 +160,32 @@ describe("PO-26 public reader comments", () => {
     expect(await seenBy(other)).toContain("SWAPPED");
   });
 
+  it("a rejected comment stays rejected: its author cannot edit it back into the queue", async () => {
+    const c = await comment("spam");
+    expect((await moderate(c, "rejected")).status).toBe(200);
+    expect((await browser(reader, "POST", `${c.at}/comments/${c.id}/edit`, { body: "spam again" })).status).toBe(409);
+    expect((await byKey(owner, "GET", "/me/reader-comments")).data.comments).toEqual([]);
+  });
+
+  it("promote and remember copy approved comments only into a node", async () => {
+    const save = (thread: string, how: "promote" | "remember", title: string) =>
+      byKey(owner, "POST", `/nests/${nestId}/threads/${thread}/${how}`, { kind: "decision", title });
+    const c = await comment("GOOD_QUESTION");
+    const thread = c.at.split("/").pop()!;
+    // Nothing approved in it yet: there is no thread to save.
+    for (const how of ["promote", "remember"] as const) expect((await save(thread, how, `Early ${how}`)).status).toBe(404);
+
+    await moderate(c, "approved", "GOOD_QUESTION");
+    await browser(other, "POST", `${c.at}/comments`, { body: "HIDDEN_REPLY" });
+    for (const how of ["promote", "remember"] as const) {
+      const r = await save(thread, how, `Saved by ${how}`);
+      expect(r.status, JSON.stringify(r.data)).toBeLessThan(300);
+      const node = JSON.stringify((await byKey(owner, "GET", `/nests/${nestId}/nodes/${r.data.node.id}`)).data);
+      expect(node).toContain("GOOD_QUESTION");
+      expect(node).not.toContain("HIDDEN_REPLY");
+    }
+  });
+
   it("blocker 3: approving names the text that was read, and an edit since then refuses it", async () => {
     const c = await comment("first");
     await browser(reader, "POST", `${c.at}/comments/${c.id}/edit`, { body: "second" });
