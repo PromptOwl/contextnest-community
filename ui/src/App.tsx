@@ -1815,9 +1815,10 @@ export default function App() {
           data-reader-brand-header={readerHeaderStyle ? "" : undefined}
         >
         <div className={`${shellWidth} [container:topbar/inline-size] h-16 px-4 flex items-center justify-between gap-2`}>
-          {/* min-w-0 so the breadcrumb truncates on a phone instead of
-              pushing the account row past the window edge. */}
-          <div className="flex min-w-0 flex-1 items-center gap-1">
+          {/* Protect the brand block when the sidebar is collapsed so the
+              search box never overlaps the edition badge (po-1758). Only the
+              breadcrumb shrinks/truncates when space is tight. */}
+          <div className={`flex items-center gap-1${crumbs.length > 0 ? " min-w-0 flex-1" : " shrink-0"}`}>
           {/* The sidebar toggle lives in the app header so it exists on every
               page that has a sidebar: always on a phone (the rail is a drawer
               there), on a desktop only once the rail has been hidden. */}
@@ -1871,7 +1872,7 @@ export default function App() {
                 <span className="font-semibold">ContextNest</span>
                 {/* po-1758: a narrow bar has no room for the badge beside the
                     search box, so it goes rather than sit under it. */}
-                <Badge variant="secondary" className={`text-[10px] px-1.5 py-0${withSidebar ? " bar-max-md:hidden" : ""}`}>
+                <Badge variant="secondary" className={`shrink-0 text-[10px] px-1.5 py-0${withSidebar ? " bar-max-md:hidden" : ""}`}>
                   Community
                 </Badge>
               </>
@@ -1911,7 +1912,7 @@ export default function App() {
                   ? "Search nests and documents (⌘K)"
                   : "Search this nest (⌘K)"
               }
-              className={`flex shrink-0 items-center gap-2 h-9 w-9 justify-center ${withSidebar ? "bar-sm:w-44 bar-2xl:w-64 bar-sm:justify-start bar-sm:pl-3 bar-sm:pr-2" : "sm:w-44 lg:w-52 2xl:w-64 sm:justify-start sm:pl-3 sm:pr-2"} rounded-md border border-input bg-background text-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground transition-colors`}
+              className={`flex shrink-0 items-center gap-2 h-9 w-9 justify-center ${withSidebar ? "bar-sm:w-36 bar-xl:w-44 bar-2xl:w-64 bar-sm:justify-start bar-sm:pl-3 bar-sm:pr-2" : "sm:w-44 lg:w-52 2xl:w-64 sm:justify-start sm:pl-3 sm:pr-2"} rounded-md border border-input bg-background text-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground transition-colors`}
               aria-label="Search"
               data-testid="global-search-trigger"
             >
