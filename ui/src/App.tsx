@@ -1870,9 +1870,9 @@ export default function App() {
                 />
                 <span className="font-semibold">ContextNest</span>
                 {/* po-1758: a narrow bar has no room for the badge beside the
-                    search box, so it goes rather than sit under it. Up to lg:
-                    the buttons gain their labels at md and take that room. */}
-                <Badge variant="secondary" className={`shrink-0 text-[10px] px-1.5 py-0${withSidebar ? " bar-max-lg:hidden" : ""}`}>
+                    search box, so it goes rather than sit under it. 77rem, not
+                    lg: New document gains its label at lg, and Linux fonts run wider. */}
+                <Badge variant="secondary" className={`shrink-0 text-[10px] px-1.5 py-0${withSidebar ? " [@container_topbar_(max-width:76.99rem)]:hidden" : ""}`}>
                   Community
                 </Badge>
               </>

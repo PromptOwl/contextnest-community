@@ -25,7 +25,7 @@ test.describe('Header with the sidebar collapsed', { tag: ['@regression', '@area
 
     const badge = page.getByRole('banner').getByText('Community', { exact: true });
     const search = page.getByTestId('global-search-trigger');
-    for (const width of [1056, 1100, 1216, 1280, 1366, 1440]) {
+    for (const width of [1056, 1100, 1216, 1264, 1280, 1366, 1440]) {
       await page.setViewportSize({ width, height: 800 });
       await expect(async () => {
         const b = await badge.boundingBox();
