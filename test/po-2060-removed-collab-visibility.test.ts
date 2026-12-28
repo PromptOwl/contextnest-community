@@ -103,6 +103,23 @@ describe("po-2060 removed collaborator does not regain access after visibility c
     expect((await get(`/nests/${nestId}/nodes`, dana)).status).toBe(404);
   });
 
+  it("the nest does not become private when the sweep fails", async () => {
+    const nestId = (await post("/nests", { name: "PO2060-atomic" }, priya)).data.nest.id;
+    await patch(`/nests/${nestId}/visibility`, { visibility: "org" }, priya);
+    await getDb().run(
+      `INSERT INTO grants (id, nest_id, user_id, target_type, target, role, granted_by, created_at, updated_at)
+       VALUES ('orphan-atomic', ?, ?, 'document', 'nodes/channels/general', 'read', ?, '2026-12-01', '2026-12-01')`,
+      [nestId, dana.userId, dana.email],
+    );
+    await getDb().run("CREATE TRIGGER no_sweep BEFORE DELETE ON grants BEGIN SELECT RAISE(ABORT, 'no sweep'); END", []);
+    try {
+      expect((await patch(`/nests/${nestId}/visibility`, { visibility: "private" }, priya)).status).toBe(500);
+    } finally {
+      await getDb().run("DROP TRIGGER no_sweep", []);
+    }
+    expect(await getDb().get("SELECT visibility FROM nests WHERE id = ?", [nestId])).toEqual({ visibility: "org" });
+  });
+
   it("keeps a channel the owner shared with a guest when the nest becomes private", async () => {
     const nestId = (await post("/nests", { name: "PO2060-guest" }, priya)).data.nest.id;
     await patch(`/nests/${nestId}/visibility`, { visibility: "org" }, priya);
