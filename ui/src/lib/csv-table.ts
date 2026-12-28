@@ -64,9 +64,11 @@ export function parseDelimited(
       i++;
       continue;
     }
-    if (ch === '"' && field === "") {
-      // Opening quote only counts at the start of a field; a quote in the
-      // middle of an unquoted field is treated as a literal character.
+    if (ch === '"' && (field === "" || (delimiter !== "\t" && field.trim() === ""))) {
+      // Opening quote counts at the start of a field, including after leading
+      // whitespace in comma/semicolon CSV (e.g. `Blue, "Big, quiet", 2`, po-2051).
+      // A quote in the middle of an unquoted field is still treated literally.
+      field = "";
       inQuotes = true;
       i++;
       continue;
