@@ -1184,6 +1184,14 @@ export interface ListNodesFilters {
   approvedFields?: boolean;
   /** List the archived documents instead of the live ones. */
   archived?: boolean;
+  /**
+   * For GET /changes: keep only the documents this returns true for, before
+   * any access or governance work is done for them. The rows then carry no
+   * people (`collaborators`, `last_edit`, the first version's author) and no
+   * blocker counts, and `content` only with `withContent`: that feed reports
+   * none of them, and working them out reads every version in the nest.
+   */
+  onlyChanged?: (doc: { id: string; frontmatter: ContextNode["frontmatter"] }) => boolean;
 }
 
 /**
@@ -1377,6 +1385,11 @@ export async function listNodesForCaller(
   }
   // Archived documents are out of every list but the one that asks for them.
   documents = documents.filter((d) => Boolean(d.frontmatter.archived) === Boolean(filters.archived));
+  const forChanges = filters.onlyChanged !== undefined;
+  if (filters.onlyChanged) {
+    documents = documents.filter(filters.onlyChanged);
+    if (documents.length === 0) return [];
+  }
   // Narrow BEFORE the access gate and enrichment below — that is the whole
   // saving, since both cost per surviving document. Still applied even when
   // the engine already scoped the crawl: it is the correctness guarantee, and
@@ -1512,7 +1525,7 @@ export async function listNodesForCaller(
   const [displayState, driftedDocs] = approvedVersions && !own.size
     ? [null, null]
     : await Promise.all([
-        versions.getDisplayState(nestId),
+        versions.getDisplayState(nestId, forChanges ? accessible.map((d) => d.id) : undefined),
         // From the DB, not a vault walk. The disk truth behind it is
         // reconciled by the index rebuild and kept current by the stage /
         // approve / reject paths.
@@ -1524,7 +1537,7 @@ export async function listNodesForCaller(
   // Withheld from public readers: the roster is the nest's people, not its
   // published content, so it stays behind the same gate as the body. They
   // keep the frontmatter-only `author` toNodeResponse already set.
-  const authorship = publicReader
+  const authorship = publicReader || forChanges
     ? null
     : await resolveAuthorship(
       nestId,
@@ -1542,7 +1555,7 @@ export async function listNodesForCaller(
   // A caller served approved content (an agent under stewardship, or
   // ?approved_only) gets the approved version's writers, as context_get
   // names them: a hidden draft's author and agent stay behind the gate.
-  const lastEdits = (await canSeeEditors(nestId, userId, { publicReader }))
+  const lastEdits = !forChanges && (await canSeeEditors(nestId, userId, { publicReader }))
     ? await latestEditsServed(
         nestId,
         accessible.map((d) => d.id),
@@ -1572,7 +1585,8 @@ export async function listNodesForCaller(
 
       // Field values from the approved version, never the live draft.
       const isOwn = own.has(doc.id);
-      const servedApproved = (approvedFields && !isOwn) || withheld.has(doc.id);
+      const servedApproved =
+        ((approvedFields && !isOwn) || withheld.has(doc.id)) && (!forChanges || filters.withContent === true);
       const approved = servedApproved ? await loadApproved(doc.id) : null;
       if (servedApproved) {
         setStoredFields(r, approved ? fieldsOfRaw(doc.id, approved.raw) : {});
@@ -1613,7 +1627,7 @@ export async function listNodesForCaller(
   // Task relations: stamp how many open blockers each listed node has, so the
   // board can badge blocked cards. One edges query for the nest (none when the
   // nest has no blocking relations at all).
-  if (enriched.length) {
+  if (enriched.length && !forChanges) {
     const blockers = await openBlockerCounts(nestId, enriched.map((r) => r.id));
     if (blockers.size) {
       for (const r of enriched) {

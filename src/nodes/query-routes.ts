@@ -77,11 +77,6 @@ queryRoutes.get("/changes", async (c) => {
     c.req.query("include_content") || "",
   );
 
-  // Bodies only when the caller asked to mirror them — otherwise this is a
-  // metadata diff and the DB index answers it without touching the vault.
-  const all = await listNodesForCaller(nestId, userId, {
-    ...(includeContent ? { withContent: true } : {}),
-  });
   const db = getDb();
   // Public readers only ever see the approved version's body — their change
   // signal must be approval time, not the raw frontmatter timestamps (see loop).
@@ -106,6 +101,30 @@ queryRoutes.get("/changes", async (c) => {
       .filter((r) => parseDbTs(r.approved_at) > sinceMs)
       .map((r) => r.node_id),
   );
+  // Tombstones newer than `since`. An id that is live again must be looked at
+  // too, whatever its dates say: it is not a deletion to whoever can read it.
+  const readTombstones = async () =>
+    (await db.all(
+      "SELECT node_id, deleted_by, deleted_at FROM node_deletions WHERE nest_id = ? AND deleted_at > ?",
+      [nestId, new Date(sinceMs).toISOString()],
+    )) as Array<{ node_id: string; deleted_by: string | null; deleted_at: string }>;
+  const tombstoned = new Set((await readTombstones()).map((r) => r.node_id));
+
+  // The documents that can appear in this answer, picked by their dates alone.
+  // The dates are compared here, not in SQL: imported frontmatter holds them in
+  // any form Date.parse reads. Access and governance work is then done for
+  // these only, so a feed with nothing new does not cost the whole nest.
+  const after = (t: unknown) => Date.parse((t as string) || "") > sinceMs; // NaN is never after
+  // Bodies only when the caller asked to mirror them — otherwise this is a
+  // metadata diff and the DB index answers it without touching the vault.
+  const all = await listNodesForCaller(nestId, userId, {
+    ...(includeContent ? { withContent: true } : {}),
+    onlyChanged: (d) =>
+      after(d.frontmatter.created_at) ||
+      (!publicReader && after(d.frontmatter.updated_at)) ||
+      publishedSince.has(d.id) ||
+      tombstoned.has(d.id),
+  });
 
   // `updatedOverride` lets the public-reader path report the approval time as
   // updated_at (the only moment their visible content actually changed) instead
@@ -163,10 +182,8 @@ queryRoutes.get("/changes", async (c) => {
   if (canSeeDeleted) {
     // Tombstones newer than `since`, minus anything that now exists again
     // (delete → recreate lands in created[], not deleted[]).
-    const rows = (await db.all(
-      "SELECT node_id, deleted_by, deleted_at FROM node_deletions WHERE nest_id = ? AND deleted_at > ?",
-      [nestId, new Date(sinceMs).toISOString()],
-    )) as Array<{ node_id: string; deleted_by: string | null; deleted_at: string }>;
+    // Read again after the listing, so a deletion in between is not lost.
+    const rows = await readTombstones();
     const liveIds = new Set(all.map((n) => n.id));
     deleted = rows
       .filter((r) => !liveIds.has(r.node_id))

@@ -783,17 +783,26 @@ export async function getDisplayStatuses(
   return (await getDisplayState(nestId)).statuses;
 }
 
+/** Ids getDisplayState names in one query: well under SQLite's bind limit. */
+const DISPLAY_STATE_MAX_IDS = 500;
+
 /** getDisplayStatuses plus the live (approved) version per node, which the same
  *  queries already read — a row whose newer version is in review or sent back
  *  is still serving this one. */
 export async function getDisplayState(
   nestId: string,
+  /** The documents asked about. Left out, or for a long list, the whole nest
+   *  is read: then the answer holds more documents than these. */
+  ids?: string[],
 ): Promise<{ statuses: Map<string, DisplayStatus>; approved: Map<string, number> }> {
   const db = getDb();
+  const few = ids && ids.length <= DISPLAY_STATE_MAX_IDS ? ids : null;
+  const only = few ? ` AND node_id IN (${few.map(() => "?").join(",") || "NULL"})` : "";
+  const args = [nestId, ...(few ?? [])];
   const [pendingRows, currentRows, approvedRows, forGoodRows] = await Promise.all([
     db.all(
-      "SELECT DISTINCT node_id FROM review_requests WHERE nest_id = ? AND status = 'pending'",
-      [nestId],
+      `SELECT DISTINCT node_id FROM review_requests WHERE nest_id = ? AND status = 'pending'${only}`,
+      args,
     ) as Promise<Array<{ node_id: string }>>,
     // The latest version per node, via a grouped self-join — portable across
     // the SQLite and Postgres adapters (no window functions, no row values).
@@ -801,18 +810,18 @@ export async function getDisplayState(
       `SELECT nv.node_id, nv.version, nv.status
          FROM node_versions nv
          JOIN (SELECT node_id, MAX(version) AS max_version
-                 FROM node_versions WHERE nest_id = ? GROUP BY node_id) latest
+                 FROM node_versions WHERE nest_id = ?${only} GROUP BY node_id) latest
            ON latest.node_id = nv.node_id AND latest.max_version = nv.version
         WHERE nv.nest_id = ?`,
-      [nestId, nestId],
+      [...args, nestId],
     ) as Promise<Array<{ node_id: string; version: number; status: string }>>,
     db.all(
-      "SELECT node_id, approved_version FROM approved_versions WHERE nest_id = ?",
-      [nestId],
+      `SELECT node_id, approved_version FROM approved_versions WHERE nest_id = ?${only}`,
+      args,
     ) as Promise<Array<{ node_id: string; approved_version: number }>>,
     db.all(
-      "SELECT node_id, version FROM review_requests WHERE nest_id = ? AND status = 'rejected' AND resolution_kind = 'reject'",
-      [nestId],
+      `SELECT node_id, version FROM review_requests WHERE nest_id = ? AND status = 'rejected' AND resolution_kind = 'reject'${only}`,
+      args,
     ) as Promise<Array<{ node_id: string; version: number }>>,
   ]);
   const forGood = new Set(forGoodRows.map((r) => `${r.node_id}@${Number(r.version)}`));
