@@ -359,10 +359,11 @@ interface NodeBits {
   assignee: string | null;
   priority: string | null;
   tags: string[];
+  archived: boolean;
 }
 
 function nodeBits(frontmatterJson: string | null | undefined): NodeBits {
-  let fm: { tags?: unknown; metadata?: Record<string, unknown> } = {};
+  let fm: { tags?: unknown; metadata?: Record<string, unknown>; archived?: unknown } = {};
   try {
     fm = JSON.parse(frontmatterJson ?? "{}");
   } catch {
@@ -378,6 +379,7 @@ function nodeBits(frontmatterJson: string | null | undefined): NodeBits {
     assignee: typeof meta.assignee === "string" ? meta.assignee : null,
     priority: typeof meta.priority === "string" ? meta.priority : null,
     tags,
+    archived: !!fm.archived,
   };
 }
 
@@ -718,6 +720,12 @@ async function createRequest(nestId: string, row: DeskRow, address: string, mail
   }
 }
 
+/** A fresh clock from now: the first reply when none went out yet, else the next one. */
+function freshClock(row: DeskRow, req: RequestRow) {
+  const minutes = Number(req.first_reply_at ? row.next_reply_minutes : row.first_reply_minutes);
+  return { sla_kind: req.first_reply_at ? "next" : "first", sla_due_at: new Date(addBusinessMinutes(Date.now(), minutes)).toISOString(), sla_paused_minutes: null };
+}
+
 async function threadCustomerMail(nestId: string, row: DeskRow, req: RequestRow, mail: DeskMail): Promise<void> {
   const at = now();
   const atts = await keepAttachments(nestId, row, mail);
@@ -732,10 +740,10 @@ async function threadCustomerMail(nestId: string, row: DeskRow, req: RequestRow,
     at,
   });
   // The customer wrote: a reply is owed again. Resolved or waiting reopens (EX-2).
+  // A reply already owed keeps its due time: writing again never moves it later.
   const bits = await readNodeBits(nestId, req.node_id);
-  const minutes = req.first_reply_at ? Number(row.next_reply_minutes) : Number(row.first_reply_minutes);
-  const due = new Date(addBusinessMinutes(Date.now(), minutes)).toISOString();
-  await setSla(nestId, req.number, { last_customer_at: at, sla_kind: req.first_reply_at ? "next" : "first", sla_due_at: due, sla_paused_minutes: null });
+  const owed = !!req.sla_due_at && bits.status !== "resolved" && bits.status !== "waiting";
+  await setSla(nestId, req.number, { last_customer_at: at, ...(owed ? {} : freshClock(row, req)) });
   if (bits.status === "resolved" || bits.status === "waiting") {
     const to: ServiceStatus = bits.status === "resolved" ? (bits.assignee ? "in_progress" : "new") : "in_progress";
     await writeStatus(nestId, req.node_id, bits, to, await nestOwnerEmail(nestId));
@@ -848,7 +856,7 @@ async function writeStatus(nestId: string, nodeId: string, bits: NodeBits, to: S
   await updateNode(nestId, nodeId, { tags, ...extra, client: { agent: "service-desk" } }, writer, { notifyMentions: false });
 }
 
-/** Move the SLA clock for a status change (waiting pauses it; leaving waiting resumes; resolved stops it). */
+/** Move the SLA clock for a status change (waiting pauses it; leaving waiting resumes; resolved stops it; reopening starts a new one). */
 async function slaForStatus(nestId: string, req: RequestRow, from: ServiceStatus, to: ServiceStatus): Promise<void> {
   if (from === to) return;
   const t = Date.now();
@@ -857,6 +865,11 @@ async function slaForStatus(nestId: string, req: RequestRow, from: ServiceStatus
     return setSla(nestId, req.number, { sla_due_at: null, sla_paused_minutes: left });
   }
   if (to === "resolved") return setSla(nestId, req.number, { sla_due_at: null, sla_paused_minutes: null });
+  if (from === "resolved") {
+    const row = await deskRow(nestId);
+    if (row) await setSla(nestId, req.number, freshClock(row, req));
+    return;
+  }
   if (from === "waiting" && req.sla_paused_minutes !== null && req.sla_paused_minutes !== undefined) {
     return setSla(nestId, req.number, { sla_due_at: new Date(addBusinessMinutes(t, Number(req.sla_paused_minutes))).toISOString(), sla_paused_minutes: null });
   }
@@ -944,6 +957,7 @@ export async function replyToRequest(nestId: string, caller: DeskCaller, ref: un
   if (!PLAIN_ADDRESS.test(req.requester_email)) {
     throw new ValidationError(`This request came from "${req.requester_email}", which isn't an address email can go to. Add a note instead.`);
   }
+  if ((await readNodeBits(nestId, req.node_id)).archived) throw new ConflictError("This request is archived. Restore it first. Nothing was sent.");
   const emailText = stripCitations(text);
   const address = intakeAddress(row.intake_slug);
   const subject = reSubject(req.number, req.subject);
@@ -961,16 +975,23 @@ export async function replyToRequest(nestId: string, caller: DeskCaller, ref: un
     messageId: sent.messageId,
     at,
   });
-  const byline = drafted ? `Drafted by Hootie, edited and sent by ${caller.email}` : `Sent by ${caller.email}`;
-  const srcLines = sources.length ? `\n\nSources: ${sources.map((s) => `[[${s.replace(/[[\]]/g, "")}]]`).join(", ")}` : "";
-  await appendToNode(nestId, req.node_id, `### Reply · ${byline} · ${stamp(at)}\n\nSent from ${address} to ${req.requester_email}.\n\n${quote(emailText)}${srcLines}`, caller.email, false);
   // First reply met (or late); nothing is owed until the customer writes again.
   await setSla(nestId, req.number, { ...(req.first_reply_at ? {} : { first_reply_at: at }), sla_kind: null, sla_due_at: null, sla_paused_minutes: null });
-  const bits = await readNodeBits(nestId, req.node_id);
-  const to = then ?? (bits.status === "new" ? "in_progress" : undefined);
-  if (to && to !== bits.status) {
-    await writeStatus(nestId, req.node_id, bits, to, caller.email, !bits.assignee && to === "in_progress" ? { assignee: lower(caller.email) } : {});
-    await addMessage(nestId, req.number, { kind: "event", author: lower(caller.email), body: `Set status ${STATUS_LABEL[to]}` });
+  const byline = drafted ? `Drafted by Hootie, edited and sent by ${caller.email}` : `Sent by ${caller.email}`;
+  const srcLines = sources.length ? `\n\nSources: ${sources.map((s) => `[[${s.replace(/[[\]]/g, "")}]]`).join(", ")}` : "";
+  // The customer has the email: a document that can't be written now (under
+  // review) must not fail the call, or a retry would email them twice.
+  try {
+    await appendToNode(nestId, req.node_id, `### Reply · ${byline} · ${stamp(at)}\n\nSent from ${address} to ${req.requester_email}.\n\n${quote(emailText)}${srcLines}`, caller.email, false);
+    const bits = await readNodeBits(nestId, req.node_id);
+    const to = then ?? (bits.status === "new" ? "in_progress" : undefined);
+    if (to && to !== bits.status) {
+      await writeStatus(nestId, req.node_id, bits, to, caller.email, !bits.assignee && to === "in_progress" ? { assignee: lower(caller.email) } : {});
+      await addMessage(nestId, req.number, { kind: "event", author: lower(caller.email), body: `Set status ${STATUS_LABEL[to]}` });
+    }
+  } catch (err) {
+    console.error("[service-desk] reply sent, document not updated", err instanceof Error ? err.name : "error");
+    await addMessage(nestId, req.number, { kind: "event", author: null, body: "The reply was sent, but the request's document or status couldn't be updated." });
   }
   return { ...(await getRequest(nestId, caller, req.number)), email: sent.outcome };
 }

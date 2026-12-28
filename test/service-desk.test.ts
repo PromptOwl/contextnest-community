@@ -1048,3 +1048,73 @@ describe("PR847 review 2: B5 the access table's other denied cells", () => {
     expect((await desk("GET", "held", undefined, agent.apiKey)).data.held).toHaveLength(1);
   });
 });
+
+describe("PR847 review 2: H1 writing again never moves the deadline later", () => {
+  const due = async (nestId: string) => (await dbGet("SELECT sla_due_at FROM service_requests WHERE nest_id = ? AND number = 1", [nestId])).sla_due_at;
+
+  it("keeps the due time while a reply is owed, and starts a new one after the team replied", async () => {
+    const { nestId, address } = await deskNest();
+    await email(address, { text: "Broken" });
+    // Already overdue: a nudge must not turn it on time.
+    const past = "2026-01-05T15:00:00.000Z";
+    const { getDb } = await import("../src/db/client.js");
+    await getDb().run("UPDATE service_requests SET sla_due_at = ? WHERE nest_id = ? AND number = 1", [past, nestId]);
+    expect((await email(address, { subject: "Any news? [SR-1]", text: "Hello?" })).outcome).toBe("desk_threaded|");
+    expect(await due(nestId)).toBe(past);
+    expect((await get(nestId, "SR-1")).data.sla).toMatchObject({ kind: "first", state: "over" });
+
+    expect((await jsonRequest(app, "POST", `/nests/${nestId}/service-desk/requests/SR-1/reply`, { text: "On it." }, agent.apiKey)).status).toBe(200);
+    expect(await due(nestId)).toBeNull();
+    await email(address, { subject: "Thanks [SR-1]", text: "One more thing" });
+    expect(Date.parse(await due(nestId))).toBeGreaterThan(Date.now());
+    expect((await get(nestId, "SR-1")).data.sla.kind).toBe("next");
+  });
+});
+
+describe("PR847 review 2: a request reopened by hand gets a clock", () => {
+  it("starts a first-reply clock when a Resolved request is set back to In progress", async () => {
+    const { nestId, address } = await deskNest();
+    await email(address, { text: "Broken" });
+    const set = (status: string) => jsonRequest(app, "PATCH", `/nests/${nestId}/service-desk/requests/SR-1`, { status }, agent.apiKey);
+    expect((await set("resolved")).data.sla.due_at).toBeNull();
+    const r = await set("in_progress");
+    expect(r.status, JSON.stringify(r.data)).toBe(200);
+    expect(r.data.sla.kind).toBe("first");
+    expect(Date.parse(r.data.sla.due_at)).toBeGreaterThan(Date.now());
+  });
+});
+
+describe("PR847 review 2: H2 a customer never gets the same reply twice", () => {
+  const reply = (nestId: string) => jsonRequest(app, "POST", `/nests/${nestId}/service-desk/requests/SR-1/reply`, { text: "Fixed now." }, agent.apiKey);
+  const replies = (since: number) => sentTo(since, "dana@globex.com").filter((m) => String(m.text).includes("Fixed now."));
+
+  it("refuses a reply to an archived request before anything is sent", async () => {
+    const { nestId, address } = await deskNest();
+    await email(address, { text: "Broken" });
+    expect((await jsonRequest(app, "POST", `/nests/${nestId}/nodes/nodes/requests/sr-1/archive`, {}, owner.apiKey)).status).toBe(200);
+    const since = sendMail.mock.calls.length;
+    const r = await reply(nestId);
+    expect(r.status).toBe(409);
+    expect(r.data.error).toMatch(/archived.*Nothing was sent/);
+    expect(replies(since)).toHaveLength(0);
+  });
+
+  it("a reply whose document is locked by a review still succeeds, once, and meets the SLA", async () => {
+    const { nestId, address } = await deskNest();
+    await email(address, { text: "Broken" });
+    const { getDb } = await import("../src/db/client.js");
+    // On a governed nest, someone else's open review locks the document.
+    expect((await jsonRequest(app, "PATCH", `/nests/${nestId}/settings`, { stewardship_enabled: true }, owner.apiKey)).status).toBe(200);
+    await getDb().run(
+      "INSERT INTO review_requests (id, nest_id, node_id, version, status, requested_by, requested_at) VALUES (?, ?, 'nodes/requests/sr-1', 1, 'pending', 'someone@acme-services.com', ?)",
+      [randomUUID(), nestId, new Date().toISOString()],
+    );
+    const since = sendMail.mock.calls.length;
+    const r = await reply(nestId);
+    expect(r.status, JSON.stringify(r.data)).toBe(200);
+    expect(replies(since)).toHaveLength(1);
+    expect(r.data.thread.filter((m: any) => m.kind === "reply")).toHaveLength(1);
+    expect(r.data.thread.some((m: any) => m.kind === "event" && /couldn't be updated/.test(m.body))).toBe(true);
+    expect(r.data.sla.due_at).toBeNull();
+  });
+});
