@@ -114,7 +114,8 @@ export interface StreamReactionTarget {
 /**
  * The reactions on each document stream post (`${nestId}:${nodeId}@${version}`),
  * as the reader sees them (po-1223). Reads from `message_reactions` where
- * `comment_id IS NULL AND version IS NOT NULL` — no parallel table.
+ * `comment_id IS NULL AND version IS NOT NULL` — no parallel table. No LIMIT, so
+ * no count stops short: the page size and MAX_REACTIONS_PER_MESSAGE bound it.
  */
 export async function streamReactionsFor(
   callerUserId: string,
@@ -128,8 +129,7 @@ export async function streamReactionsFor(
   const rows = (await getDb().all(
     `SELECT nest_id, node_id, version, emoji, user_id, author, client_json FROM message_reactions
       WHERE comment_id IS NULL AND version IS NOT NULL AND (${clauses})
-      ORDER BY created_at ASC, user_id ASC
-      LIMIT 10000`,
+      ORDER BY created_at ASC, user_id ASC`,
     params,
   )) as Array<{
     nest_id: string;

@@ -7,7 +7,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTestApp, jsonRequest, registerUser, setupTestEnv } from "./helpers.js";
 import { runMessageTool } from "../src/mcp/message-tools.js";
 import { streamToolResult } from "../src/mcp/stream-tool.js";
-import { MAX_REACTIONS_PER_PERSON, parseStreamItemId } from "../src/channels/reactions.js";
+import { getDb } from "../src/db/client.js";
+import { streamReactionsFor } from "../src/channels/message-extras.js";
+import { MAX_REACTIONS_PER_MESSAGE, MAX_REACTIONS_PER_PERSON, parseStreamItemId } from "../src/channels/reactions.js";
 
 describe("po-1223 document comment and stream post reactions", () => {
   const env = setupTestEnv();
@@ -269,6 +271,20 @@ describe("po-1223 document comment and stream post reactions", () => {
       }
     });
   }
+
+  it("counts every reaction on a page of stream posts, past 10,000 rows", async () => {
+    const posts = 60;
+    const each = MAX_REACTIONS_PER_MESSAGE;
+    await getDb().run(
+      `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ${posts * each - 1})
+       INSERT INTO message_reactions (nest_id, node_id, version, emoji, user_id, author, created_at)
+       SELECT ?, 'nodes/busy', i / ${each} + 1, '👍', 'u' || i, 'u' || (i % 5) || '@acme.com', '2026-12-01' FROM n`,
+      [nestId],
+    );
+    const targets = Array.from({ length: posts }, (_, i) => ({ nestId, nodeId: "nodes/busy", version: i + 1 }));
+    const seen = await streamReactionsFor(alice.userId, targets);
+    expect([...seen.values()].map((r) => r[0].count)).toEqual(Array(posts).fill(each));
+  });
 
   it("validates emoji format and enforces per-person reaction cap", async () => {
     const reactUrl = `${annotBase}/${threadId}/comments/${commentId}/reactions`;
