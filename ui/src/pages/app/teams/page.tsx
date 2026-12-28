@@ -280,34 +280,11 @@ function TeamCard({
 
   return (
     <Card className="flex flex-col">
-      <CardHeader className="space-y-1 pb-3">
-        <div className="flex items-start gap-2">
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <h3 className="font-semibold truncate">{team.name}</h3>
-              <Badge variant="secondary" className="shrink-0">
-                {team.members.length}
-              </Badge>
-              {team.source === "promptowl" && (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Badge variant="outline" className="shrink-0">
-                      PromptOwl
-                    </Badge>
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    Imported from PromptOwl. Re-syncing makes this roster match
-                    PromptOwl exactly.
-                  </TooltipContent>
-                </Tooltip>
-              )}
-            </div>
-            {team.owner_email && (
-              <p className="text-xs text-muted-foreground truncate">
-                Created by {team.owner_email}
-              </p>
-            )}
-          </div>
+      <CardHeader className="space-y-1.5 pb-3">
+        <div className="flex items-start justify-between gap-2">
+          <h3 className="min-w-0 flex-1 font-semibold truncate pt-0.5" title={team.name}>
+            {team.name}
+          </h3>
           <div className="flex items-center gap-0.5 shrink-0">
             {canEdit && (
               <Button size="icon" variant="ghost" className="h-7 w-7" onClick={onEdit} aria-label="Edit team">
@@ -321,6 +298,29 @@ function TeamCard({
             )}
           </div>
         </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Badge variant="secondary" className="shrink-0">
+            {team.members.length}
+          </Badge>
+          {team.source === "promptowl" && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Badge variant="outline" className="shrink-0">
+                  PromptOwl
+                </Badge>
+              </TooltipTrigger>
+              <TooltipContent>
+                Imported from PromptOwl. Re-syncing makes this roster match
+                PromptOwl exactly.
+              </TooltipContent>
+            </Tooltip>
+          )}
+        </div>
+        {team.owner_email && (
+          <p className="text-xs text-muted-foreground truncate">
+            Created by {team.owner_email}
+          </p>
+        )}
       </CardHeader>
       <CardContent className="space-y-1.5">
         {team.members.length === 0 ? (
