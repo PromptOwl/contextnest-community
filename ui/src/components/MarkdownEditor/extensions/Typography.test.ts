@@ -1,12 +1,14 @@
 import { describe, it, expect } from "vitest";
+import { getExtensionField } from "@tiptap/core";
 import { SmartTypography } from "./Typography";
 
 /** Does any of the editor's typography input rules fire on this typed text? */
 const rewrites = (typed: string) => {
-  const rules = SmartTypography.config.addInputRules!.call({
+  const rules = getExtensionField<() => { find: unknown }[]>(SmartTypography, "addInputRules", {
     name: SmartTypography.name,
     options: SmartTypography.options,
-  } as any);
+    editor: { options: {} },
+  })();
   return rules.some((r) => (r.find as RegExp).test(typed));
 };
 
