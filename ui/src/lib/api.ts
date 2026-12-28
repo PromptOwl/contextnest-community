@@ -4344,29 +4344,6 @@ export async function listAgentHandles(nestId: string) {
 
 // ─── Comments & activity (collaboration) ─────────────────────────────────
 
-export interface CommentAnchor {
-  // Document character offsets — optional. A client that only has the quoted
-  // text (plain selection, no editor offset mapping) sends just `text`.
-  start?: number;
-  end?: number;
-  text?: string;
-}
-
-export interface Comment {
-  id: string;
-  nestId: string;
-  nodeId: string;
-  version?: number;
-  anchor?: CommentAnchor;
-  parentId?: string;
-  author: string;
-  body: string;
-  status: "open" | "resolved";
-  createdAt: string;
-  resolvedBy?: string;
-  resolvedAt?: string;
-}
-
 export type ActivityType =
   | "comment"
   | "comment_resolved"
@@ -4393,44 +4370,6 @@ export interface ActivityEntry {
   key?: { label?: string; prefix?: string; scoped: boolean };
   /** task_activity only: the server's one-line description. */
   summary?: string;
-}
-
-export async function getNodeComments(
-  nestId: string,
-  nodeId: string,
-  status?: "open" | "resolved",
-) {
-  const qs = status ? `?status=${status}` : "";
-  return request<{ comments: Comment[] }>(
-    `/nests/${nestId}/nodes/${nodeId}/comments${qs}`,
-  );
-}
-
-export async function createComment(
-  nestId: string,
-  nodeId: string,
-  input: {
-    body: string;
-    version?: number;
-    parentId?: string;
-    anchor?: CommentAnchor;
-  },
-) {
-  return request<{ comment: Comment }>(
-    `/nests/${nestId}/nodes/${nodeId}/comments`,
-    { method: "POST", body: JSON.stringify(input) },
-  );
-}
-
-export async function resolveComment(
-  nestId: string,
-  nodeId: string,
-  commentId: string,
-) {
-  return request<{ comment: Comment }>(
-    `/nests/${nestId}/nodes/${nodeId}/comments/${commentId}/resolve`,
-    { method: "POST", body: "{}" },
-  );
 }
 
 export async function getNodeActivity(
@@ -5308,7 +5247,7 @@ export async function getMyWork(opts?: {
   mentionsOffset?: number;
   /** Also list finished tasks in `assigned` (the Done / All task filter). */
   doneTasks?: boolean;
-}) {
+}, signal?: AbortSignal) {
   const q = new URLSearchParams();
   if (opts?.doneTasks) q.set("assigned_done", "1");
   if (opts?.limit != null) q.set("limit", String(opts.limit));
@@ -5335,7 +5274,20 @@ export async function getMyWork(opts?: {
     pagination?: WorkPagination;
     /** The mentions' own paging; `total` is every open mention. */
     mentions_pagination?: WorkPagination;
-  }>(`/me/work${qs ? `?${qs}` : ""}`);
+  }>(`/me/work${qs ? `?${qs}` : ""}`, { signal });
+}
+
+/** The My Work badge (PO-2078): the totals `/me/work` sends, without its
+ *  lists. `today` is the caller's calendar day, for overdue tasks. */
+export async function getMyWorkCount(today: string, signal?: AbortSignal) {
+  return request<{
+    waiting_on_me_total: number;
+    assigned_open_total: number;
+    notifications_unread_total: number;
+    urgent_reviews_total: number;
+    /** Open tasks assigned to the caller that are urgent or overdue today. */
+    urgent_tasks_total: number;
+  }>(`/me/work/count?today=${encodeURIComponent(today)}`, { signal });
 }
 
 /** What browser alerts watch (PO-1542): my open mentions and unread inbox
