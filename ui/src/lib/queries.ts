@@ -17,6 +17,7 @@ import * as api from "./api";
 import { channelPollInterval } from "./channels";
 import { sharedRead } from "./shared-read";
 import { stageLabel, stageStyle } from "./task-details";
+import { localToday } from "./board-tasks";
 import { channelRedirectTarget } from "./view-history";
 import {
   channelNameOfDoc,
@@ -213,6 +214,8 @@ export const keys = {
   homeRail: () => [...keys.myWorkAll(), "home-rail"] as const,
   myWork: (limit?: number, offset?: number, mentionsOffset?: number, doneTasks?: boolean) =>
     [...keys.myWorkAll(), limit ?? null, offset ?? null, mentionsOffset ?? null, doneTasks ?? null] as const,
+  /** The badge's totals (PO-2078); under myWorkAll, so every My Work signal re-reads it. */
+  myWorkCount: () => [...keys.myWorkAll(), "count"] as const,
   /** Every My Drafts read (Drafts and Sent back); re-read on a work event. */
   myDraftsAll: () => [...keys.me, "drafts"] as const,
   myDrafts: (limit?: number, offset?: number, q?: string, sort?: string) =>
@@ -1375,10 +1378,22 @@ export const reads = {
   myWork: (opts?: { limit?: number; offset?: number; mentionsOffset?: number; doneTasks?: boolean }) =>
     queryOptions({
       queryKey: keys.myWork(opts?.limit, opts?.offset, opts?.mentionsOffset, opts?.doneTasks),
-      queryFn: () => api.getMyWork(opts),
+      // The signal: a re-read that replaces this one aborts it, server too (PO-2078).
+      queryFn: ({ signal }) => api.getMyWork(opts, signal),
       staleTime: STALE.governance,
       // No timer of its own: lib/work-events.ts says when to re-read it
       // (a /me/events signal, a stream open, the one slow fallback; PO-1681).
+      refetchOnWindowFocus: "always",
+    }),
+  /** What the header ribbon, the rail badge and the preview count: one read
+   *  of the totals, never the lists (PO-2078). */
+  myWorkCount: () =>
+    queryOptions({
+      queryKey: keys.myWorkCount(),
+      // The day is read at each fetch, so the 90 s re-read (lib/work-events.ts)
+      // moves a tab left open past midnight onto the new day's overdue count.
+      queryFn: ({ signal }) => api.getMyWorkCount(localToday(), signal),
+      staleTime: STALE.governance,
       refetchOnWindowFocus: "always",
     }),
   myDrafts: (opts?: {

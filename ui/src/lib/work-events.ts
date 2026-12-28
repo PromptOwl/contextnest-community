@@ -40,7 +40,7 @@ export function isNestReviewKey(key: readonly unknown[]): boolean {
 /**
  * The queries one signal re-reads (#767 walk-through W-1 to W-3: one live
  * source, so Home, My Work, the nest Stream, the review pane and the
- * author's Sent back and Drafts agree within a second). `resync` (a stream
+ * author's Sent back and Drafts agree within a few seconds). `resync` (a stream
  * opened, or the slow timer: events may have been missed) re-reads them all.
  * A chat change also re-reads which nests show Chat: it is the same query.
  */
@@ -195,30 +195,59 @@ export function startWorkSignals(d: WorkSignalDeps): () => void {
   return () => stops.forEach((stop) => stop());
 }
 
+/** A tab gathers signals this long, then re-reads once (PO-2078). */
+export const COALESCE_MS = 2_000;
+
 /**
- * Run `fn(signal)` at once, then at most once per `ms` per signal: a burst of
- * events (ten messages in a DM) costs one re-read now and one at the end.
+ * Gather every signal for `ms` after the first, then run `fn` once with all
+ * of them (PO-2078 EX-2): a burst of changes (ten edits in two seconds, a
+ * resync on top) costs one re-read per tab, not one now and one at the end.
+ * When `fn` returns a promise, later signals wait for it, so steady changes
+ * never cancel a slow read before it can answer. `cancel` drops what waits.
  */
 export function coalesce(
-  fn: (signal: string) => void,
+  fn: (signals: string[]) => unknown,
   ms: number,
   timers: { set: (f: () => void, ms: number) => unknown } = { set: (f, t) => setTimeout(f, t) },
-): (signal: string) => void {
-  const cooling = new Map<string, { again: boolean }>();
-  const fire = (signal: string) => {
-    fn(signal);
-    const state = { again: false };
-    cooling.set(signal, state);
+): ((signal: string) => void) & { cancel: () => void } {
+  const pending = new Set<string>();
+  let busy = false; // a timer is set, or a re-read is running
+  let cancelled = false;
+  const arm = () => {
+    if (busy || cancelled || !pending.size) return;
+    busy = true;
     timers.set(() => {
-      cooling.delete(signal);
-      if (state.again) fire(signal);
+      if (cancelled) return;
+      const signals = [...pending];
+      pending.clear();
+      const done = () => {
+        busy = false;
+        arm();
+      };
+      const running = fn(signals);
+      if (running instanceof Promise) running.then(done, done);
+      else done();
     }, ms);
   };
-  return (signal) => {
-    const c = cooling.get(signal);
-    if (c) c.again = true;
-    else fire(signal);
+  const run = (signal: string) => {
+    pending.add(signal);
+    arm();
   };
+  return Object.assign(run, { cancel: () => void (cancelled = true) });
+}
+
+/** The queries some signals re-read, each once (one key family is one re-read). */
+export function filtersForAll(signals: string[]): WorkFilter[] {
+  const seen = new Set<unknown>();
+  const out: WorkFilter[] = [];
+  for (const f of signals.flatMap(filtersFor)) {
+    // The review predicate is one function per call: one of them is enough.
+    const id = "queryKey" in f ? f.queryKey.join("\u0000") : "predicate";
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(f);
+  }
+  return out;
 }
 
 export interface LiveChatListener {

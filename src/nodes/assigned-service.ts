@@ -50,7 +50,13 @@ export async function listAssignedTo(
   email: string,
   userId: string,
   nestName: Map<string, string>,
-  opts: { includeDone?: boolean } = {},
+  opts: {
+    includeDone?: boolean;
+    /** Aborted when the client goes away: no further check starts (PO-2078). */
+    signal?: AbortSignal;
+    /** Off for a count: skip the "blocked" label read (PO-2078). Default on. */
+    blockers?: boolean;
+  } = {},
 ): Promise<AssignedItem[]> {
   const nestIds = [...nestName.keys()];
   if (nestIds.length === 0 || !email) return [];
@@ -117,6 +123,7 @@ export async function listAssignedTo(
   let done = 0;
   for (const c of candidates) {
     if (c.done ? done >= MAX_DONE : open >= MAX_ITEMS) continue;
+    opts.signal?.throwIfAborted();
     if (!(await canReadNode(c.nest_id, c.node_id, userId, me))) continue;
     out.push(c);
     if (c.done) done++;
@@ -129,7 +136,8 @@ export async function listAssignedTo(
     list.push(item);
     byNest.set(item.nest_id, list);
   }
-  for (const [nestId, items] of byNest) {
+  for (const [nestId, items] of opts.blockers === false ? [] : byNest) {
+    opts.signal?.throwIfAborted();
     const counts = await openBlockerCounts(nestId, items.map((i) => i.node_id));
     for (const i of items) {
       const n = counts.get(i.node_id);
