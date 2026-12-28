@@ -207,11 +207,68 @@ describe("po-1223 document comment and stream post reactions", () => {
   it("AC-RX-04: unauthorized reader cannot see or add reactions on comments or stream posts", async () => {
     const reactCommentUrl = `${annotBase}/${threadId}/comments/${commentId}/reactions`;
     expect([403, 404]).toContain((await get(annotBase, eve)).status);
-    expect([403, 404]).toContain((await post(reactCommentUrl, { emoji: "👍" }, eve)).status);
+    expect((await post(reactCommentUrl, { emoji: "👍" }, eve)).status).toBe(404);
     expect((await post("/me/stream/reactions", { item_id: streamItemV2, emoji: "👍" }, eve)).status).toBe(404);
     const eveStream = await get("/me/stream?limit=20", eve);
     expect(eveStream.data.items.find((i: any) => i.id === streamItemV2)).toBeUndefined();
   });
+
+  it("AC-RX-01: a person with only a share on the document reacts to its comments, and to nothing else in the nest", async () => {
+    const other = (await post(`/nests/${nestId}/nodes`, { title: "Other", content: "# Other" }, alice)).data.node.id;
+    const thread = (await post(`/nests/${nestId}/nodes/${other}/annotations`, { body: "hidden" }, alice)).data;
+    const grant = { email: "eve@other.com", target_type: "document", target: nodeId, role: "read" };
+    const granted = await post(`/nests/${nestId}/grants`, grant, alice);
+    expect(granted.status).toBe(201);
+
+    const url = `${annotBase}/${threadId}/comments/${commentId}/reactions`;
+    const mine = await post(url, { emoji: "👀" }, eve);
+    expect(mine.status).toBe(200);
+    expect(mine.data.reactions).toMatchObject([{ emoji: "👀", count: 1, me: true }]);
+    expect((await post(`${url}/remove`, { emoji: "👀" }, eve)).status).toBe(200);
+
+    const closed = `/nests/${nestId}/nodes/${other}/annotations/${thread.thread.id}/comments/${thread.comment_id}/reactions`;
+    expect((await post(closed, { emoji: "👀" }, eve)).status).toBe(404);
+    expect((await post("/me/stream/reactions", { item_id: `${nestId}:${other}@1`, emoji: "👀" }, eve)).status).toBe(404);
+
+    // The share goes, and so does the right to react.
+    await jsonRequest(app, "DELETE", `/nests/${nestId}/grants/${granted.data.grant.id}`, undefined, alice.apiKey);
+    expect((await post(url, { emoji: "👀" }, eve)).status).toBe(404);
+  });
+
+  for (const visibility of ["org", "public"]) {
+    it(`AC-RX-04: someone who reads the nest only because it is ${visibility} sees and adds no reaction`, async () => {
+      const setVisibility = (v: string) =>
+        jsonRequest(app, "PATCH", `/nests/${nestId}/visibility`, { visibility: v, acknowledge_public: true }, alice.apiKey);
+      const reactCommentUrl = `${annotBase}/${threadId}/comments/${commentId}/reactions`;
+      await post(reactCommentUrl, { emoji: "👍" }, alice);
+      await post("/me/stream/reactions", { item_id: streamItemV2, emoji: "👍" }, alice);
+      expect((await setVisibility(visibility)).status).toBe(200);
+      try {
+        const threads = await get(annotBase, eve);
+        expect(threads.status).toBe(200);
+        const seen = threads.data.threads[0].comments[0];
+        expect(seen.id).toBe(commentId);
+        expect(seen).not.toHaveProperty("reactions");
+        const item = (await get("/me/stream?limit=20", eve)).data.items.find((i: any) => i.id === streamItemV2);
+        expect(item.reactions).toBeNull();
+
+        for (const path of ["", "/remove"]) {
+          const onComment = await post(`${reactCommentUrl}${path}`, { emoji: "👍" }, eve);
+          const onPost = await post(`/me/stream/reactions${path}`, { item_id: streamItemV2, emoji: "👍" }, eve);
+          for (const res of [onComment, onPost]) {
+            expect(res.status).toBe(403);
+            expect(res.data).not.toHaveProperty("reactions");
+          }
+        }
+        // A read-only collaborator still sees both.
+        expect((await get(annotBase, bob)).data.threads[0].comments[0].reactions).toMatchObject([{ emoji: "👍", count: 1 }]);
+      } finally {
+        await setVisibility("private");
+        await post(`${reactCommentUrl}/remove`, { emoji: "👍" }, alice);
+        await post("/me/stream/reactions/remove", { item_id: streamItemV2, emoji: "👍" }, alice);
+      }
+    });
+  }
 
   it("validates emoji format and enforces per-person reaction cap", async () => {
     const reactUrl = `${annotBase}/${threadId}/comments/${commentId}/reactions`;

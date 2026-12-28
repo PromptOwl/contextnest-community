@@ -65,16 +65,16 @@ export const MESSAGE_TOOL_DEFINITIONS = [
   {
     name: "context_message",
     description:
-      "Act on one channel message. `action`: \"react\" / \"unreact\" (with `emoji`: one emoji or a shortcode such as :+1:) adds or removes your reaction; " +
+      "Act on one channel message. `action`: \"react\" / \"unreact\" (with `emoji`: one emoji or a shortcode such as :+1:) adds or removes your reaction, also on a document comment or a stream post; " +
       "\"edit\" (with `body`) changes a message you wrote — an agent only one it wrote itself — keeping the history and re-notifying any name it adds; " +
       "\"delete\" removes a message you wrote (a nest owner or admin may delete anyone's), leaving a tombstone and keeping replies; " +
       "\"pin\" / \"unpin\" pin it in its channel; \"save\" / \"unsave\" keep it in your saved items (context_my_work sections: [\"saved\"]). " +
-      "`message` is a message id or, for a post, its thread id. People added to the nest only.",
+      "`message` is a message id or, for a post, its thread id. To react it may also be a document comment's id, or a stream post as `<nest id>:<node id>@<version>`. People added to the nest only.",
     inputSchema: {
       type: "object" as const,
       properties: {
         action: { type: "string", description: 'One of "react", "unreact", "edit", "delete", "pin", "unpin", "save", "unsave".' },
-        message: { type: "string", description: "The message id (or a post's thread id)." },
+        message: { type: "string", description: "The message id (or a post's thread id). react / unreact: also a document comment id, or `<nest id>:<node id>@<version>` for a stream post." },
         emoji: { type: "string", description: "react / unreact: one emoji (👍) or a shortcode (:+1:, thumbsup, tada, eyes, …)." },
         body: { type: "string", description: "edit: the new text of the message." },
       },

@@ -13,9 +13,10 @@
 import { getDb } from "../db/client.js";
 import { nowMsExpr } from "../db/sql.js";
 import { serializeClient } from "../shared/client-metadata.js";
-import { ConflictError, NotFoundError, ValidationError } from "../shared/errors.js";
+import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
 import { canReadNode, canReadVersionNumber } from "../governance/access-guard.js";
-import { resolveNestAccess } from "../shared/access.js";
+import { canOpenNode } from "../governance/mention-notify.js";
+import { isPublicReader } from "../shared/access.js";
 import { engineCache } from "../nodes/engine.js";
 import { isArchivedForCaller } from "../nodes/service.js";
 import { REACTION_LIMIT, assertMayAct, assertNotDeleted, locateMessage, memberOrRefuse, takeOrRefuse, type ActingCaller } from "./message-access.js";
@@ -159,17 +160,19 @@ export function parseStreamItemId(raw: unknown): { nestId: string; nodeId: strin
   return { nestId, nodeId, version };
 }
 
+const PUBLIC_READER_REFUSAL = "Only people added to this nest can react.";
+
+/** Someone whose only way in is a share on the document may react too:
+ *  canOpenNode checks that share, canReadNode the rest. */
+const mayOpen = async (c: ActingCaller, nodeId: string) =>
+  (await canOpenNode(c.nestId, nodeId, c.userId, c.userEmail)) && (await canReadNode(c.nestId, nodeId, c.userId, c.userEmail));
+
 async function assertCanReactToDocument(caller: ActingCaller, nodeId: string): Promise<void> {
-  const access = await resolveNestAccess(caller.nestId, caller.userId);
-  if (!access.exists || access.permission === "none") {
-    throw new NotFoundError("Comment not found");
-  }
-  if (!(await canReadNode(caller.nestId, nodeId, caller.userId, caller.userEmail))) {
-    throw new NotFoundError("Comment not found");
-  }
+  if (!(await mayOpen(caller, nodeId))) throw new NotFoundError("Comment not found");
   if (await isArchivedForCaller(caller.nestId, nodeId, caller.userEmail)) {
     throw new NotFoundError("Node not found");
   }
+  if (await isPublicReader(caller.nestId, caller.userId)) throw new ForbiddenError(PUBLIC_READER_REFUSAL);
 }
 
 async function locateDocumentComment(
@@ -251,13 +254,7 @@ export async function removeDocumentCommentReaction(
 
 async function assertCanReactToStreamPost(caller: ActingCaller, nodeId: string, version: number): Promise<void> {
   if (!Number.isInteger(version) || version < 1) throw new ValidationError("version must be a positive integer.");
-  const access = await resolveNestAccess(caller.nestId, caller.userId);
-  if (!access.exists || access.permission === "none") {
-    throw new NotFoundError("Stream post not found");
-  }
-  if (!(await canReadNode(caller.nestId, nodeId, caller.userId, caller.userEmail))) {
-    throw new NotFoundError("Stream post not found");
-  }
+  if (!(await mayOpen(caller, nodeId))) throw new NotFoundError("Stream post not found");
   if (await isArchivedForCaller(caller.nestId, nodeId, caller.userEmail)) {
     throw new NotFoundError("Stream post not found");
   }
@@ -265,6 +262,7 @@ async function assertCanReactToStreamPost(caller: ActingCaller, nodeId: string, 
   if (!(await canReadVersionNumber(caller.nestId, nodeId, caller.userId, caller.userEmail, version, storage))) {
     throw new NotFoundError("Stream post not found");
   }
+  if (await isPublicReader(caller.nestId, caller.userId)) throw new ForbiddenError(PUBLIC_READER_REFUSAL);
 }
 
 /** Add a reaction to a document stream post (`${nestId}:${nodeId}@${version}`) (po-1223, AC-RX-02). */

@@ -344,7 +344,8 @@ export function AnnotationsPanel({
 
   const renderReactions = (t: api.AnnotationThread, c: api.AnnotationComment) => {
     const has = (c.reactions?.length ?? 0) > 0;
-    if (!has && readOnly) return null;
+    // No list at all: this reader may not see or add reactions.
+    if (!c.reactions || (!has && readOnly)) return null;
     return has ? (
       <ReactionBar reactions={c.reactions} onToggle={(emoji) => void toggleReaction(t.id, c, emoji)} canReact={!readOnly} />
     ) : (

@@ -207,41 +207,25 @@ for (const action of ["edit", "delete"] as const) {
 // POST /nests/:nestId/nodes/:nodeId/annotations/:threadId/comments/:commentId/reactions/remove
 // React or unreact on a document annotation comment (po-1223, AC-RX-01).
 // POST (not DELETE) so commenting/reacting stays at read tier like edit/delete.
-annotationRoutes.post("/:nodeId{.+}/annotations/:threadId/comments/:commentId/reactions", async (c) => {
-  const nestId = c.req.param("nestId")!;
-  const nodeId = getNodeId(c);
-  const userId = c.get("userId");
-  const userEmail = await resolveCallerEmail(userId);
-  if (!(await canReadNode(nestId, nodeId, userId, userEmail))) {
-    return c.json({ error: "Access denied" }, 403);
-  }
-  const input = await c.req.json<{ emoji?: unknown; client?: unknown }>().catch(() => ({ emoji: undefined, client: undefined }));
-  const caller = {
-    nestId,
-    userId,
-    userEmail,
-    client: messageClient(attributeRequest(c, input.client), input.client, c.get("apiKeyLabel")),
-  };
-  return c.json(await addDocumentCommentReaction(caller, nodeId, c.req.param("threadId")!, c.req.param("commentId")!, input.emoji));
-});
-
-annotationRoutes.post("/:nodeId{.+}/annotations/:threadId/comments/:commentId/reactions/remove", async (c) => {
-  const nestId = c.req.param("nestId")!;
-  const nodeId = getNodeId(c);
-  const userId = c.get("userId");
-  const userEmail = await resolveCallerEmail(userId);
-  if (!(await canReadNode(nestId, nodeId, userId, userEmail))) {
-    return c.json({ error: "Access denied" }, 403);
-  }
-  const input = await c.req.json<{ emoji?: unknown; client?: unknown }>().catch(() => ({ emoji: undefined, client: undefined }));
-  const caller = {
-    nestId,
-    userId,
-    userEmail,
-    client: messageClient(attributeRequest(c, input.client), input.client, c.get("apiKeyLabel")),
-  };
-  return c.json(await removeDocumentCommentReaction(caller, nodeId, c.req.param("threadId")!, c.req.param("commentId")!, input.emoji));
-});
+// No access answers 404 from the helper, so a stranger can't tell the document exists.
+for (const [path, act] of [
+  ["reactions", addDocumentCommentReaction],
+  ["reactions/remove", removeDocumentCommentReaction],
+] as const) {
+  annotationRoutes.post(`/:nodeId{.+}/annotations/:threadId/comments/:commentId/${path}`, async (c) => {
+    const userId = c.get("userId");
+    const input = await c.req
+      .json<{ emoji?: unknown; client?: unknown }>()
+      .catch((): { emoji?: unknown; client?: unknown } => ({}));
+    const caller = {
+      nestId: c.req.param("nestId")!,
+      userId,
+      userEmail: await resolveCallerEmail(userId),
+      client: messageClient(attributeRequest(c, input.client), input.client, c.get("apiKeyLabel")),
+    };
+    return c.json(await act(caller, getNodeId(c), c.req.param("threadId")!, c.req.param("commentId")!, input.emoji));
+  });
+}
 
 // POST /nests/:nestId/nodes/:nodeId/annotations/:threadId/resolve
 annotationRoutes.post("/:nodeId{.+}/annotations/:threadId/resolve", async (c) => {

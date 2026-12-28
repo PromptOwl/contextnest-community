@@ -47,7 +47,8 @@ export interface AnnotationComment {
   editedAt?: string;
   /** A channel message that was deleted (migration 097): the body is "". */
   deleted?: true;
-  /** Reactions on this comment, as the viewer sees them (po-1223). */
+  /** Reactions on this comment, as the viewer sees them (po-1223). Absent for
+   *  someone who reads the nest only through its visibility. */
   reactions?: ReactionView[];
 }
 

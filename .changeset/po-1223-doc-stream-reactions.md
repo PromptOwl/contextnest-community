@@ -8,5 +8,6 @@ Extend `message_reactions` to support reactions on document comment threads and 
 - Reuse C1 reaction validation (`parseEmoji`), caps, rate limits, and person + agent attribution for document comments and stream posts.
 - Add `POST /nests/:nestId/nodes/:nodeId/annotations/:threadId/comments/:commentId/reactions` (and `/reactions/remove`) and attach reactions to `GET .../annotations`.
 - Add `POST /me/stream/reactions` (and `/reactions/remove`), attach `reactions` to `GET /me/stream` items (`null` for public readers), and show counts in `context_stream`.
+- Someone who reads a nest only because it is Organization or Public sees no reactions and can't add one.
 - Extend MCP `context_message` (`react` / `unreact`) to handle stream post IDs and document comment IDs in addition to channel messages.
 - Add responsive `ReactionBar` / `ReactionPicker` controls to `AnnotationsPanel` and `DocStream`.

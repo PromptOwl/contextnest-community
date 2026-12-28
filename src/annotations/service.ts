@@ -14,6 +14,7 @@ import { isChannelNode } from "../channels/channel-node.js";
 import { reactionsFor } from "../channels/message-extras.js";
 import { engineCache } from "../nodes/engine.js";
 import { createNode, updateNode, bodyOnly } from "../nodes/service.js";
+import { isPublicReader } from "../shared/access.js";
 import { NotFoundError } from "../shared/errors.js";
 import { deserializeClient, serializeClient, type ClientMetadata } from "../shared/client-metadata.js";
 import { clampAnchor, projectThreadsToMarkdown } from "./projection.js";
@@ -165,7 +166,8 @@ export async function listThreads(
     ) as ThreadRow[];
   const threads = await Promise.all(rows.map((r) => rowToThread(r, !!opts.viaView)));
   // Attach reactions in one batched query when a viewer is known (po-1223).
-  if (opts.viewerUserId && threads.length > 0) {
+  // Not for a public reader: the Stream hides reactions from them too.
+  if (opts.viewerUserId && threads.length > 0 && !(await isPublicReader(nestId, opts.viewerUserId))) {
     const commentIds = threads.flatMap((t) => t.comments.map((c) => c.id));
     if (commentIds.length > 0) {
       const byComment = await reactionsFor(opts.viewerUserId, commentIds);
