@@ -15,8 +15,16 @@ export function applyFormat(
   kind: CommentFormat,
 ): { value: string; start: number; end: number } {
   if (kind === "bold") {
-    const next = `${value.slice(0, start)}**${value.slice(start, end)}**${value.slice(end)}`;
-    return { value: next, start: start + 2, end: end + 2 };
+    // Keep leading/trailing whitespace outside `**...**` so CommonMark renders
+    // the word bold instead of literal asterisks (e.g. double-clicking on Windows
+    // often includes the trailing space).
+    const selected = value.slice(start, end);
+    const lead = selected.match(/^\s*/)?.[0].length ?? 0;
+    const trail = selected.match(/\s*$/)?.[0].length ?? 0;
+    const from = lead + trail < selected.length ? start + lead : start;
+    const to = lead + trail < selected.length ? end - trail : end;
+    const next = `${value.slice(0, from)}**${value.slice(from, to)}**${value.slice(to)}`;
+    return { value: next, start: from + 2, end: to + 2 };
   }
   // Line formats toggle on every line the selection touches (po-1582): off when
   // all of them already have it, else on, replacing any other line marker.

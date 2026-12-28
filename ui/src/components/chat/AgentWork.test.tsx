@@ -1,11 +1,12 @@
 /** The Agents room's quiet surfaces (PO-1655): steps one click away, paused said, who asked whom. */
-import { describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
+import { Children, isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { AgentSteps, PausedNote, WorkingLine, stepsLabel } from "./AgentWork";
+import { AgentSteps, PausedNote, ProposalLine, WorkingLine, stepsLabel } from "./AgentWork";
 import { AgentsRoomPane, chain } from "./AgentsRoomPane";
 import { agentReads } from "./MembersPanel";
 import { KeepCurrentHealth, cadence, healthLine } from "./KeepCurrentHealth";
-import type { AgentThread, AgentsRoom } from "../../lib/api";
+import type { AgentProposal, AgentThread, AgentsRoom } from "../../lib/api";
 
 const step = (text: string) => ({ tool: "search_nest", text, at: "2026-12-06T10:00:00Z" });
 const thread = (over: Partial<AgentThread> = {}): AgentThread => ({
@@ -100,5 +101,38 @@ describe("PO-1666: keep-current agents in the room", () => {
   it("EX-6 the pane shows no header when the server sends none (not an owner or admin)", () => {
     const html = renderToStaticMarkup(<AgentsRoomPane room={{ rooms: [], threads: [], runs: [], health: [] }} loading={false} error={false} onRetry={() => {}} scope="all" onOpenThread={() => {}} onOpenRoom={() => {}} />);
     expect(html).not.toContain("Keep-current");
+  });
+});
+
+describe("PO-2061: Approve on a proposal card sends the card's version", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  type El = ReactElement<{ children?: ReactNode; onClick?: () => void }>;
+  const buttons = (node: ReactNode): El[] =>
+    Children.toArray(node).flatMap((c) => (isValidElement(c) ? [...(c.type === "button" ? [c as El] : []), ...buttons((c as El).props.children)] : []));
+
+  /** No DOM here: render once, keep the element tree, click its Approve, return the request. */
+  async function clickApprove(proposal: AgentProposal) {
+    const fetched = vi.fn(async (_url: string, _init: RequestInit) => new Response(JSON.stringify({ review: {} }), { status: 200 }));
+    vi.stubGlobal("fetch", fetched);
+    let tree: ReactNode = null;
+    const Keep = () => (tree = ProposalLine({ nestId: "n", proposal }));
+    renderToStaticMarkup(<Keep />);
+    const approve = buttons(tree).find((b) => b.props.children === "Approve");
+    expect(approve, "the card shows Approve").toBeDefined();
+    approve!.props.onClick!();
+    await vi.waitFor(() => expect(fetched).toHaveBeenCalledTimes(1));
+    const [url, init] = fetched.mock.calls[0];
+    expect(url).toContain("/nests/n/nodes/nodes/plan/approve");
+    return JSON.parse(String(init.body));
+  }
+  const card: AgentProposal = { node_id: "nodes/plan", review_id: "r1", title: "Plan", status: "pending" };
+
+  it("EX-3 (PO-2061) the approve request carries baseVersion equal to the card's version", async () => {
+    expect(await clickApprove({ ...card, version: 3 })).toHaveProperty("baseVersion", 3);
+  });
+
+  it("EX-4 (PO-2061) an older card with no version sends no baseVersion", async () => {
+    expect(await clickApprove(card)).not.toHaveProperty("baseVersion");
   });
 });

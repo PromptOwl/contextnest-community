@@ -314,6 +314,23 @@ export async function getCurrentVersions(
   return out;
 }
 
+/**
+ * The node's head when it differs from the version the caller saw, else
+ * null. A node with no recorded history (e.g. synced from disk) has nothing
+ * to conflict with, as X-Base-Version has always treated it. The one rule for
+ * every base-version check (PATCH, context_update, a view's rank move).
+ */
+export async function headConflict(nestId: string, nodeId: string, expected: number): Promise<number | null> {
+  const current = await getCurrentVersion(nestId, nodeId);
+  return current !== 0 && current !== expected ? current : null;
+}
+
+/** The one sentence a version conflict is told in, wherever it surfaces
+ *  (MCP, PATCH, a view's rank move, so the app shows it too). */
+export function conflictMessage(label: string, yours: number | undefined, current: number): string {
+  return `"${label}" changed since v${yours}: it is now v${current}. Read it again and retry.`;
+}
+
 export async function getCurrentVersion(
   nestId: string,
   nodeId: string,

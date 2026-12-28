@@ -86,7 +86,13 @@ interface ChatBody {
   preview?: unknown;
   /** Home: the document a step (a chip, Reassign) is about (next-steps.ts). */
   ref?: unknown;
+  /** Memory's "Set up with Hootie": the starter rule the person picked. */
+  memory_starter?: unknown;
 }
+
+/** What a nest's panel may propose: a capture, an edit (a review_by date),
+ *  a Memory rule. Everything else is Home's (and the mention comment). */
+const NEST_PANEL_WRITES: ReadonlySet<string> = new Set(["context_create", "context_update", "context_memory_rules"]);
 
 hootieRoutes.post("/chat", (c) => chat(c, c.req.param("nestId")!));
 homeHootieRoutes.post("/chat", (c) => chat(c, null));
@@ -199,11 +205,13 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
     sessionAlive: await sessionGuard(c, userId),
     nodeId,
     preview,
-    // Home's writes are proposals on its card; a nest's panel only proposes the mention comment.
-    proposes: nestId === null,
+    // Every write is a proposal on the card. A nest's panel proposes a capture,
+    // an edit and a Memory rule (NEST_PANEL_WRITES), and the mention comment.
+    proposes: true,
+    ...(nestId ? { writes: NEST_PANEL_WRITES } : {}),
     // A step's document (PO-1706): the turn reads it first, and the prompt says so.
     subject: ref ? { nestId: ref.nest_id, nodeId: ref.node_id } : null,
-    extraNotes: ref ? [refNote(ref)] : [],
+    extraNotes: [...(ref ? [refNote(ref)] : []), ...(nestId ? await starterNote(nestId, body.memory_starter) : [])],
     // This message and the one before it: "yes, share it" answers a
     // question about sharing.
     request: [...history.filter((t) => t.role === "user").slice(-1).map((t) => t.content), message].join("\n"),
@@ -374,6 +382,14 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
       clearTimeout(timer);
     }
   });
+}
+
+/** The starter the person picked on Memory, as a note for the model: propose it as it is. */
+async function starterNote(nestId: string, id: unknown): Promise<string[]> {
+  if (typeof id !== "string" || !id) return [];
+  const { STARTERS } = await import("../memory/service.js");
+  const s = STARTERS.find((x) => x.id === id);
+  return s ? [`The person picked the Memory starter "${s.name}". Propose it with context_memory_rules (action "create", kind "forget", name "${s.name}", config ${JSON.stringify(s.config)}) and say what it will do.`] : [];
 }
 
 /**

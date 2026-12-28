@@ -209,6 +209,7 @@ export function PushConfirmationModal({
                       </button>
                       {openRow === i && (
                         <pre className="mx-2.5 mb-2.5 max-h-60 overflow-auto whitespace-pre-wrap break-words rounded bg-muted p-2 text-xs">
+                          {m.construct ? `construct: ${JSON.stringify(m.construct, null, 2)}\n\n` : ""}
                           {m.content ?? "(content unavailable)"}
                         </pre>
                       )}

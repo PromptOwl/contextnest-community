@@ -202,7 +202,7 @@ describe("MCP parity: context_nest_setup answers what GET /nests/:id/setup answe
 
   it("the text names the sections in order", async () => {
     const mcp = await callTool(priya.apiKey);
-    expect(mcp.text).toMatch(/Template.*Sources.*Agents.*Who can read it.*Where it opens/s);
+    expect(mcp.text).toMatch(/Template.*Sources.*Memory.*Who can read it.*Where it opens/s);
   });
 
   it("a viewer is refused and someone with no access is told the nest is not found", async () => {

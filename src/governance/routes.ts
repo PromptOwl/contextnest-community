@@ -558,7 +558,11 @@ governanceRoutes.get("/deletion-requests", async (c) => {
     await resolveCallerEmail(userId),
     await reviews.listDeletionRequests({ nestId, status }),
   );
-  return c.json({ requests, total: requests.length });
+  // Memory's Forget digests (document_archive), open and decided, as their
+  // reviewer (and the nest's owners and admins) see them: lines, headline, outcomes.
+  const { digestsFor } = await import("../memory/service.js");
+  const digests = await digestsFor(nestId, userId);
+  return c.json({ requests: [...requests, ...digests], total: requests.length + digests.length });
 });
 
 // POST /nests/:nestId/deletion-requests/:id/delete — honour the request.

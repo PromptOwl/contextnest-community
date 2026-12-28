@@ -75,7 +75,7 @@ export function docTools(docs: ToolDoc[], ctx: RegistryContext, registry: Regist
         console.error(`[hootie] tool ${d.name}: writes must match its primitive ${target}`);
         continue;
       }
-      if (p.writes && !ctx.proposals) continue;
+      if (p.writes && (!ctx.proposals || (ctx.writesOnly && !ctx.writesOnly.has(target)))) continue;
       // A channel answer: the app file ops read past its audience (audience.ts).
       if (!ChannelAudience.allows(ctx.principal?.audience, target, false)) continue;
       const { narrow, writes: _w, ...run } = p;
