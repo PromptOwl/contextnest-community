@@ -3290,9 +3290,16 @@ export function runMigrations(db: Database.Database): void {
     recordMigration("129_node_index_assignee");
   }
 
+  // 130: node_versions(LOWER(author), nest_id, node_id) (PO-2107). My Work's
+  //   `issues` finds the tasks a person wrote by their version author (any case),
+  //   instead of reading every version of every visible nest.
+  if (!hasMigration("130_node_versions_author_index")) {
+    db.exec("CREATE INDEX IF NOT EXISTS idx_versions_author_lower ON node_versions(LOWER(author), nest_id, node_id)");
+    recordMigration("130_node_versions_author_index");
+  }
+
   // 131: Service desk (email to a nest's help address becomes a request).
-  //   Shared DDL with Postgres (src/email-nest/schema-ddl.ts). 130 is taken
-  //   by the open My Work and public-reader PRs.
+  //   Shared DDL with Postgres (src/email-nest/schema-ddl.ts).
   if (!hasMigration("131_service_desk")) {
     db.exec(serviceDeskDdl());
     recordMigration("131_service_desk");

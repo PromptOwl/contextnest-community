@@ -28,7 +28,7 @@ import { promoteRoutes } from "./stream/promote-routes.js";
 import { approveAlwaysRoutes, decisionRoutes, memoryChannelRoutes, memoryThreadRoutes, nestAgentRoutes } from "./memory/routes.js";
 import { mountMemoryRuleRoutes } from "./memory/rule-routes.js";
 import { agentRoutes } from "./agents/routes.js";
-import { buildMyWork, parseMyWorkPaging, parseMyWorkSections } from "./me/my-work.js";
+import { buildMyWork, clientGone, countMyWork, parseMyWorkIssues, parseMyWorkPaging, parseMyWorkSections } from "./me/my-work.js";
 import { actingAgentHandle, markMentionDone } from "./mentions/mention-index.js";
 import { readClient } from "./shared/client-metadata.js";
 import { DOC_PINS_OFF, listHomePins } from "./nodes/doc-pins.js";
@@ -2854,16 +2854,44 @@ export function createApp(): Hono<AuthEnv> {
       mentions_limit: c.req.query("mentions_limit"),
       mentions_offset: c.req.query("mentions_offset"),
     });
-    return c.json(
-      await buildMyWork({
-        userId: c.get("userId"),
-        ...paging,
-        sections: parseMyWorkSections(c.req.query("sections")),
-        actingAs: actingAgentHandle(readClient(c)),
-        // ?assigned_done=1 — My Work's "Done" / "All" task filter.
-        includeDoneTasks: c.req.query("assigned_done") === "1",
-      }),
-    );
+    const sections = parseMyWorkSections(c.req.query("sections"));
+    const signal = c.req.raw.signal;
+    try {
+      return c.json(
+        await buildMyWork({
+          userId: c.get("userId"),
+          ...paging,
+          sections,
+          actingAs: actingAgentHandle(readClient(c)),
+          // ?assigned_done=1 — My Work's "Done" / "All" task filter.
+          includeDoneTasks: c.req.query("assigned_done") === "1",
+          // ?sections=issues&include_done=1&cursor=… — MCP's issues options.
+          issues: sections?.includes("issues")
+            ? parseMyWorkIssues({ include_done: c.req.query("include_done"), cursor: c.req.query("cursor") })
+            : undefined,
+          signal,
+        }),
+      );
+    } catch (err) {
+      return clientGone(signal, err);
+    }
+  });
+  // GET /me/work/count?today=YYYY-MM-DD — the badge's read (PO-2078): the
+  // totals /me/work sends, from the same code, without building its lists.
+  app.get("/me/work/count", async (c) => {
+    const signal = c.req.raw.signal;
+    try {
+      return c.json(
+        await countMyWork({
+          userId: c.get("userId"),
+          actingAs: actingAgentHandle(readClient(c)),
+          today: c.req.query("today") ?? null,
+          signal,
+        }),
+      );
+    } catch (err) {
+      return clientGone(signal, err);
+    }
   });
 
   // POST /me/work/mentions/:threadId/done { for_agent? } — "mark done"
