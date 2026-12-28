@@ -179,11 +179,11 @@ When a review is approved, rejected or withdrawn, its `review_requested` and `re
 
 ## Comment notifications
 
-A new comment notifies the document's **watchers** and its **reviewer stewards** (document, tag and nest scope) with a `comment` inbox row and, when SMTP is set up, an email with the excerpt — on top of the `mention` rows for anyone the comment names and, for a reply, the `comment_reply` rows for the thread's earlier participants. Each person hears once, by the most specific route (mention, then thread participant, then follower). The author is never notified, and nobody who can't open the document hears about it.
+A new comment notifies the document's **watchers** and its **reviewer stewards** (document, tag and nest scope) with a `comment` inbox row and, when SMTP is set up, a line in their email digest. Both say who commented on which document, never the comment's text. This is on top of the `mention` rows for anyone the comment names and, for a reply, the `comment_reply` rows for the thread's earlier participants. Each person hears once, by the most specific route (mention, then thread participant, then follower). The author is never notified, and nobody who can't open the document hears about it.
 
 ## Public reader comments
 
-When **Public reader comments** is on (the nest's **Public Docs Reader Mode** dialog), a signed-in person who reaches the nest only through its visibility can comment. Nobody else sees the comment until the nest's owner, an admin or a steward who can approve that document approves it, in **My Work → Reader comments**. If the reader edits it later, it waits for approval again. Members' own threads are not shown to public readers.
+When **Public reader comments** is on (the nest's **Public Docs Reader Mode** dialog), a signed-in person who reaches the nest only through its visibility can comment. Nobody else sees the comment until the nest's owner, an admin or a steward who can approve that document approves it, in **My Work → Reader comments**. If the reader edits it later, it waits for approval again; a rejected comment cannot be edited. The document's watchers and reviewer stewards are told that someone commented, not what the comment says. Saving a thread as a task, a decision or a memory copies its approved comments only. Members' own threads are not shown to public readers.
 
 ## Who sees what
 
