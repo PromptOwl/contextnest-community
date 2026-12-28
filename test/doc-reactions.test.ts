@@ -1,0 +1,235 @@
+/**
+ * po-1223: Reactions on document comment threads and stream posts.
+ * Covers AC-RX-01, AC-RX-02, AC-RX-03, AC-RX-04, idempotency, shortcodes,
+ * validation/caps, version scoping, public readers, and MCP parity.
+ */
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createTestApp, jsonRequest, registerUser, setupTestEnv } from "./helpers.js";
+import { runMessageTool } from "../src/mcp/message-tools.js";
+import { streamToolResult } from "../src/mcp/stream-tool.js";
+import { MAX_REACTIONS_PER_PERSON, parseStreamItemId } from "../src/channels/reactions.js";
+
+describe("po-1223 document comment and stream post reactions", () => {
+  const env = setupTestEnv();
+  const prevDocStream = process.env.EXPERIMENTAL_DOC_STREAM;
+  const prevAgentStream = process.env.EXPERIMENTAL_AGENT_STREAM;
+  let app: any;
+  let alice: any;
+  let bob: any;
+  let eve: any;
+  let nestId: string;
+  let nodeId: string;
+  let annotBase: string;
+  let threadId: string;
+  let commentId: string;
+  let streamItemV1: string;
+  let streamItemV2: string;
+
+  const post = (path: string, body: unknown, who: any) => jsonRequest(app, "POST", path, body, who.apiKey);
+  const get = (path: string, who: any) => jsonRequest(app, "GET", path, undefined, who.apiKey);
+
+  beforeAll(async () => {
+    process.env.EXPERIMENTAL_DOC_STREAM = "true";
+    process.env.EXPERIMENTAL_AGENT_STREAM = "true";
+    app = await createTestApp("key");
+    alice = await registerUser(app, "alice@acme.com", "Alice");
+    bob = await registerUser(app, "bob@acme.com", "Bob");
+    eve = await registerUser(app, "eve@other.com", "Eve");
+
+    nestId = (await post("/nests", { name: "Reactions" }, alice)).data.nest.id;
+    // Bob is a read-only collaborator; Eve has no access at all.
+    await post(`/nests/${nestId}/collaborators`, { email: "bob@acme.com", permission: "read" }, alice);
+
+    const created = await post(`/nests/${nestId}/nodes`, { title: "Spec", content: "# Spec\n\nv1" }, alice);
+    nodeId = created.data.node.id;
+    streamItemV1 = `${nestId}:${nodeId}@1`;
+
+    // Create v2 so we can test version scoping on stream posts.
+    const updated = await jsonRequest(
+      app,
+      "PATCH",
+      `/nests/${nestId}/nodes/${nodeId}`,
+      { content: "# Spec\n\nv2", change_note: "second version" },
+      alice.apiKey,
+    );
+    expect(updated.status).toBe(200);
+    const streamNow = await get("/me/stream?limit=20", alice);
+    const versionsForNode = (streamNow.data.items as any[])
+      .filter((i) => i.nestId === nestId && i.nodeId === nodeId)
+      .sort((a, b) => a.version - b.version);
+    streamItemV1 = versionsForNode[0]?.id ?? `${nestId}:${nodeId}@1`;
+    streamItemV2 = versionsForNode[versionsForNode.length - 1]?.id ?? `${nestId}:${nodeId}@2`;
+
+    annotBase = `/nests/${nestId}/nodes/${nodeId}/annotations`;
+    const thread = await post(annotBase, { body: "Great draft!" }, alice);
+    threadId = thread.data.thread.id;
+    commentId = thread.data.comment_id;
+  });
+
+  afterAll(() => {
+    if (prevDocStream === undefined) delete process.env.EXPERIMENTAL_DOC_STREAM;
+    else process.env.EXPERIMENTAL_DOC_STREAM = prevDocStream;
+    if (prevAgentStream === undefined) delete process.env.EXPERIMENTAL_AGENT_STREAM;
+    else process.env.EXPERIMENTAL_AGENT_STREAM = prevAgentStream;
+    env.cleanup();
+  });
+
+  it("parseStreamItemId parses valid stream item ids and rejects malformed ones", () => {
+    expect(parseStreamItemId("nest-1:nodes/doc.md@3")).toEqual({
+      nestId: "nest-1",
+      nodeId: "nodes/doc.md",
+      version: 3,
+    });
+    expect(parseStreamItemId("missing-version:nodes/doc.md")).toBeNull();
+    expect(parseStreamItemId("bad:nodes/doc.md@0")).toBeNull();
+    expect(parseStreamItemId("")).toBeNull();
+  });
+
+  it("AC-RX-01: readers can react to a document comment, stored once per person and emoji, visible to all readers", async () => {
+    const reactUrl = `${annotBase}/${threadId}/comments/${commentId}/reactions`;
+    const unreactUrl = `${reactUrl}/remove`;
+
+    // Alice reacts with shortcode twice (idempotent).
+    const r1 = await post(reactUrl, { emoji: ":+1:" }, alice);
+    expect(r1.status).toBe(200);
+    expect(r1.data.comment_id).toBe(commentId);
+    expect(r1.data.reactions).toHaveLength(1);
+    expect(r1.data.reactions[0]).toMatchObject({ emoji: "👍", count: 1, me: true });
+
+    const r2 = await post(reactUrl, { emoji: "thumbsup" }, alice);
+    expect(r2.status).toBe(200);
+    expect(r2.data.reactions[0]).toMatchObject({ emoji: "👍", count: 1, me: true });
+
+    // Read-only collaborator Bob sees count 1, me: false, and adds his own.
+    const bobThreads = await get(annotBase, bob);
+    expect(bobThreads.status).toBe(200);
+    expect(bobThreads.data.threads[0].comments[0].reactions[0]).toMatchObject({
+      emoji: "👍",
+      count: 1,
+      me: false,
+    });
+
+    const bobReact = await post(reactUrl, { emoji: "👍" }, bob);
+    expect(bobReact.status).toBe(200);
+    expect(bobReact.data.reactions[0]).toMatchObject({ emoji: "👍", count: 2, me: true });
+
+    // Alice sees count 2.
+    const aliceThreads = await get(annotBase, alice);
+    expect(aliceThreads.data.threads[0].comments[0].reactions[0]).toMatchObject({
+      emoji: "👍",
+      count: 2,
+      me: true,
+    });
+
+    // Remove Alice's reaction (and repeat as a safe no-op).
+    const rem = await post(unreactUrl, { emoji: "👍" }, alice);
+    expect(rem.status).toBe(200);
+    expect(rem.data.reactions[0]).toMatchObject({ emoji: "👍", count: 1, me: false });
+    const remAgain = await post(unreactUrl, { emoji: "👍" }, alice);
+    expect(remAgain.status).toBe(200);
+    expect(remAgain.data.reactions[0]).toMatchObject({ emoji: "👍", count: 1, me: false });
+
+    // Clean up Bob's reaction too.
+    await post(unreactUrl, { emoji: "👍" }, bob);
+  });
+
+  it("AC-RX-02: stream post reactions are version-scoped, idempotent, and returned by GET /me/stream", async () => {
+    const add = await post("/me/stream/reactions", { item_id: streamItemV2, emoji: ":rocket:" }, bob);
+    expect(add.status).toBe(200);
+    expect(add.data.item_id).toBe(streamItemV2);
+    expect(add.data.reactions[0]).toMatchObject({ emoji: "🚀", count: 1, me: true });
+
+    // Duplicate add stays at count 1.
+    const dup = await post("/me/stream/reactions", { item_id: streamItemV2, emoji: "🚀" }, bob);
+    expect(dup.status).toBe(200);
+    expect(dup.data.reactions[0]).toMatchObject({ emoji: "🚀", count: 1, me: true });
+
+    // GET /me/stream shows the reaction on v2, NOT on v1.
+    const stream = await get("/me/stream?limit=20", alice);
+    expect(stream.status).toBe(200);
+    const v2Item = stream.data.items.find((i: any) => i.id === streamItemV2);
+    const v1Item = stream.data.items.find((i: any) => i.id === streamItemV1);
+    expect(v2Item?.reactions?.[0]).toMatchObject({ emoji: "🚀", count: 1, me: false });
+    expect(v1Item?.reactions ?? []).toEqual([]);
+
+    // Remove reaction.
+    const rem = await post("/me/stream/reactions/remove", { item_id: streamItemV2, emoji: "🚀" }, bob);
+    expect(rem.status).toBe(200);
+    expect(rem.data.reactions).toEqual([]);
+  });
+
+  it("AC-RX-03: MCP context_message reacts on stream post and comment with agent attribution, and context_stream shows counts", async () => {
+    const ctx = {
+      nestId,
+      userId: alice.userId,
+      userEmail: alice.email,
+      capability: "write" as const,
+      crossNest: false,
+      client: { agent: "review-bot" },
+    };
+
+    const reactStream = await runMessageTool(
+      "context_message",
+      { action: "react", message: streamItemV2, emoji: ":fire:", client: { agent: "review-bot" } },
+      ctx,
+    );
+    expect(reactStream.isError).toBeFalsy();
+    expect(reactStream.text).toContain("🔥 1");
+    expect((reactStream.data as any).reactions[0].by[0]).toContain("review-bot");
+
+    const streamMcp = await streamToolResult(alice.userId, alice.email, { limit: 20 }, nestId);
+    expect(streamMcp.text).toContain("🔥 1");
+    const item = (streamMcp.data as any).items.find((i: any) => i.id === streamItemV2);
+    expect(item?.reactions?.[0]).toMatchObject({ emoji: "🔥", count: 1, me: true });
+
+    const reactComment = await runMessageTool(
+      "context_message",
+      { action: "react", message: commentId, emoji: ":tada:", client: { agent: "review-bot" } },
+      ctx,
+    );
+    expect(reactComment.isError).toBeFalsy();
+    expect(reactComment.text).toContain("🎉 1");
+
+    // Nest-scoped MCP caller cannot react in another nest.
+    const cross = await runMessageTool(
+      "context_message",
+      { action: "react", message: `other-nest:${nodeId}@1`, emoji: "👍" },
+      ctx,
+    );
+    expect(cross.isError).toBe(true);
+    expect((cross.data as any).code).toBe("DOCUMENT_NOT_FOUND");
+
+    // Unreact cleanly.
+    await runMessageTool("context_message", { action: "unreact", message: streamItemV2, emoji: "🔥" }, ctx);
+    await runMessageTool("context_message", { action: "unreact", message: commentId, emoji: "🎉" }, ctx);
+  });
+
+  it("AC-RX-04: unauthorized reader cannot see or add reactions on comments or stream posts", async () => {
+    const reactCommentUrl = `${annotBase}/${threadId}/comments/${commentId}/reactions`;
+    expect([403, 404]).toContain((await get(annotBase, eve)).status);
+    expect([403, 404]).toContain((await post(reactCommentUrl, { emoji: "👍" }, eve)).status);
+    expect((await post("/me/stream/reactions", { item_id: streamItemV2, emoji: "👍" }, eve)).status).toBe(404);
+    const eveStream = await get("/me/stream?limit=20", eve);
+    expect(eveStream.data.items.find((i: any) => i.id === streamItemV2)).toBeUndefined();
+  });
+
+  it("validates emoji format and enforces per-person reaction cap", async () => {
+    const reactUrl = `${annotBase}/${threadId}/comments/${commentId}/reactions`;
+    expect((await post(reactUrl, { emoji: "not-an-emoji" }, alice)).status).toBe(400);
+    expect((await post(reactUrl, { emoji: "" }, alice)).status).toBe(400);
+    expect((await post("/me/stream/reactions", { item_id: "bad-id", emoji: "👍" }, alice)).status).toBe(400);
+
+    const emojis = [
+      "👍", "👎", "❤️", "👀", "🎉", "✅", "✔️", "❌", "🚀", "🔥",
+      "😂", "😄", "🤔", "🙏", "👏", "💯", "👋", "🙌", "👌", "⚠️",
+    ];
+    expect(emojis).toHaveLength(MAX_REACTIONS_PER_PERSON);
+    for (const emoji of emojis) {
+      const res = await post(reactUrl, { emoji }, alice);
+      expect(res.status).toBe(200);
+    }
+    const over = await post(reactUrl, { emoji: "⭐" }, alice);
+    expect(over.status).toBe(400);
+    expect(over.data.error).toContain(String(MAX_REACTIONS_PER_PERSON));
+  });
+});

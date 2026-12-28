@@ -169,6 +169,7 @@ export const HISTORICAL_MIGRATIONS = [
   "129_node_index_assignee",
   "130_node_versions_author_index",
   "131_service_desk",
+  "132_message_reactions_doc_targets",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -1901,6 +1902,20 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
 
   // Migration 126 parity: the first run's recipe pick (PO-1977).
   await db.exec("ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS recipe_pick TEXT");
+
+  // Migration 132 parity: po-1223 — extend message_reactions to document stream posts.
+  await db.exec(`
+    ALTER TABLE message_reactions DROP CONSTRAINT IF EXISTS message_reactions_pkey;
+    ALTER TABLE message_reactions ALTER COLUMN thread_id DROP NOT NULL;
+    ALTER TABLE message_reactions ALTER COLUMN comment_id DROP NOT NULL;
+    ALTER TABLE message_reactions ADD COLUMN IF NOT EXISTS version INTEGER;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_message_reactions_comment_unique
+      ON message_reactions(comment_id, emoji, user_id) WHERE comment_id IS NOT NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_message_reactions_version_unique
+      ON message_reactions(nest_id, node_id, version, emoji, user_id) WHERE comment_id IS NULL AND version IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_message_reactions_node_version
+      ON message_reactions(nest_id, node_id, version) WHERE comment_id IS NULL AND version IS NOT NULL;
+  `);
 
   // Migration 123 parity: Approvals in Slack (PO-1762). The DM rows and the
   // admin switch "Send approvals to people in Slack". Idempotent.

@@ -3260,6 +3260,8 @@ export interface AnnotationComment {
   runId?: string;
   /** When its author last edited it. */
   editedAt?: string;
+  /** Reactions on this comment, as the viewer sees them (po-1223). */
+  reactions?: MessageReaction[];
 }
 
 export interface AnnotationThread {
@@ -3396,6 +3398,34 @@ export async function deleteAnnotationComment(nestId: string, nodeId: string, th
   return request<{ thread: AnnotationThread | null }>(
     `/nests/${nestId}/nodes/${nodeId}/annotations/${threadId}/comments/${commentId}/delete`,
     { method: "POST", body: JSON.stringify({}) },
+  );
+}
+
+/** Add a reaction to a document annotation comment (po-1223, AC-RX-01). */
+export async function addAnnotationCommentReaction(
+  nestId: string,
+  nodeId: string,
+  threadId: string,
+  commentId: string,
+  emoji: string,
+) {
+  return request<{ comment_id: string; reactions: MessageReaction[] }>(
+    `/nests/${nestId}/nodes/${nodeId}/annotations/${threadId}/comments/${commentId}/reactions`,
+    { method: "POST", body: JSON.stringify({ emoji }) },
+  );
+}
+
+/** Remove the caller's reaction from a document annotation comment (po-1223). */
+export async function removeAnnotationCommentReaction(
+  nestId: string,
+  nodeId: string,
+  threadId: string,
+  commentId: string,
+  emoji: string,
+) {
+  return request<{ comment_id: string; reactions: MessageReaction[] }>(
+    `/nests/${nestId}/nodes/${nodeId}/annotations/${threadId}/comments/${commentId}/reactions/remove`,
+    { method: "POST", body: JSON.stringify({ emoji }) },
   );
 }
 
@@ -5371,6 +5401,8 @@ export interface StreamItem {
   /** Comments on the document's open threads; null where the caller reads
    *  the nest only publicly (no comment UI on those cards). */
   commentCount: number | null;
+  /** Reactions on this stream post (version); null for public readers (po-1223). */
+  reactions?: MessageReaction[] | null;
   kind: StreamKind;
   /** On a `fields` post (PO-1648): what a task field change set, the assignee
    *  by display name. */
@@ -5404,6 +5436,22 @@ export interface StreamPage {
 
 export async function getDocStream(opts: StreamQuery = {}, pinnedNest?: string) {
   return request<StreamPage>(`/me/stream${streamQueryString(opts, pinnedNest)}`);
+}
+
+/** Add a reaction to a document stream post (po-1223, AC-RX-02). */
+export async function addStreamReaction(itemId: string, emoji: string) {
+  return request<{ item_id: string; reactions: MessageReaction[] }>(`/me/stream/reactions`, {
+    method: "POST",
+    body: JSON.stringify({ item_id: itemId, emoji }),
+  });
+}
+
+/** Remove the caller's reaction from a document stream post (po-1223, AC-RX-02). */
+export async function removeStreamReaction(itemId: string, emoji: string) {
+  return request<{ item_id: string; reactions: MessageReaction[] }>(`/me/stream/reactions/remove`, {
+    method: "POST",
+    body: JSON.stringify({ item_id: itemId, emoji }),
+  });
 }
 
 /**

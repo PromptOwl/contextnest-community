@@ -17,6 +17,7 @@ import {
   resolveHostedNodeId,
 } from "./service.js";
 import { deleteComment, editComment } from "./comment-edits.js";
+import { addDocumentCommentReaction, removeDocumentCommentReaction } from "../channels/reactions.js";
 import { ARTIFACT_NODE_TYPE, type AnnotationAnchor } from "./types.js";
 import { isArchivedForCaller } from "../nodes/service.js";
 import { requestBaseUrl } from "../shared/base-url.js";
@@ -64,7 +65,7 @@ annotationRoutes.get("/:nodeId{.+}/annotations", async (c) => {
   }
   if (await isArchivedForCaller(nestId, nodeId, userEmail)) throw new NotFoundError("Node not found");
   // Which view an app comment came through: for people added to the nest.
-  return c.json({ threads: await listThreads(nestId, nodeId, { viaView: !!userId && (await isNestMember(nestId, userId)) }) });
+  return c.json({ threads: await listThreads(nestId, nodeId, { viaView: !!userId && (await isNestMember(nestId, userId)), viewerUserId: userId }) });
 });
 
 // POST /nests/:nestId/nodes/:nodeId/annotations — create a thread (anchored or whole-artifact)
@@ -197,10 +198,50 @@ for (const action of ["edit", "delete"] as const) {
     const at = { nodeId, threadId: c.req.param("threadId")!, commentId: c.req.param("commentId")! };
     if (action === "edit") await editComment(caller, at, input.body, requestBaseUrl(c.req.url));
     else await deleteComment(caller, at);
-    const thread = (await listThreads(nestId, nodeId)).find((t) => t.id === at.threadId) ?? null;
+    const thread = (await listThreads(nestId, nodeId, { viewerUserId: userId })).find((t) => t.id === at.threadId) ?? null;
     return c.json({ thread });
   });
 }
+
+// POST /nests/:nestId/nodes/:nodeId/annotations/:threadId/comments/:commentId/reactions
+// POST /nests/:nestId/nodes/:nodeId/annotations/:threadId/comments/:commentId/reactions/remove
+// React or unreact on a document annotation comment (po-1223, AC-RX-01).
+// POST (not DELETE) so commenting/reacting stays at read tier like edit/delete.
+annotationRoutes.post("/:nodeId{.+}/annotations/:threadId/comments/:commentId/reactions", async (c) => {
+  const nestId = c.req.param("nestId")!;
+  const nodeId = getNodeId(c);
+  const userId = c.get("userId");
+  const userEmail = await resolveCallerEmail(userId);
+  if (!(await canReadNode(nestId, nodeId, userId, userEmail))) {
+    return c.json({ error: "Access denied" }, 403);
+  }
+  const input = await c.req.json<{ emoji?: unknown; client?: unknown }>().catch(() => ({ emoji: undefined, client: undefined }));
+  const caller = {
+    nestId,
+    userId,
+    userEmail,
+    client: messageClient(attributeRequest(c, input.client), input.client, c.get("apiKeyLabel")),
+  };
+  return c.json(await addDocumentCommentReaction(caller, nodeId, c.req.param("threadId")!, c.req.param("commentId")!, input.emoji));
+});
+
+annotationRoutes.post("/:nodeId{.+}/annotations/:threadId/comments/:commentId/reactions/remove", async (c) => {
+  const nestId = c.req.param("nestId")!;
+  const nodeId = getNodeId(c);
+  const userId = c.get("userId");
+  const userEmail = await resolveCallerEmail(userId);
+  if (!(await canReadNode(nestId, nodeId, userId, userEmail))) {
+    return c.json({ error: "Access denied" }, 403);
+  }
+  const input = await c.req.json<{ emoji?: unknown; client?: unknown }>().catch(() => ({ emoji: undefined, client: undefined }));
+  const caller = {
+    nestId,
+    userId,
+    userEmail,
+    client: messageClient(attributeRequest(c, input.client), input.client, c.get("apiKeyLabel")),
+  };
+  return c.json(await removeDocumentCommentReaction(caller, nodeId, c.req.param("threadId")!, c.req.param("commentId")!, input.emoji));
+});
 
 // POST /nests/:nestId/nodes/:nodeId/annotations/:threadId/resolve
 annotationRoutes.post("/:nodeId{.+}/annotations/:threadId/resolve", async (c) => {

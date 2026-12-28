@@ -27,7 +27,16 @@ import { getDb } from "../db/client.js";
 import { messageText, type ChannelNewMessage } from "../channels/channel-service.js";
 import { messageClient } from "../channels/message-meta.js";
 import { RateLimitedError, type ActingCaller } from "../channels/message-access.js";
-import { addReaction, removeReaction } from "../channels/reactions.js";
+import {
+  addDocumentCommentReaction,
+  addReaction,
+  addStreamPostReaction,
+  parseStreamItemId,
+  removeDocumentCommentReaction,
+  removeReaction,
+  removeStreamPostReaction,
+} from "../channels/reactions.js";
+import { isChannelNode } from "../channels/channel-node.js";
 import { deleteMessage, editMessage, messageHistory, type MessageHistory } from "../channels/message-edits.js";
 import { pinMessage, unpinMessage } from "../channels/pins.js";
 import { saveMessage, unsaveMessage } from "../channels/saved.js";
@@ -183,13 +192,52 @@ export async function runMessageTool(toolName: string, args: Record<string, any>
     const caller = callerOf(ctx, args.client);
     const action = String(args.action ?? "").toLowerCase();
     switch (action) {
-      case "react": {
-        const data = await addReaction(caller, null, args.message, args.emoji);
-        return { text: `Reacted. Reactions on ${data.message_id}: ${reactionsLine(data.reactions)}`, data };
-      }
+      case "react":
       case "unreact": {
-        const data = await removeReaction(caller, null, args.message, args.emoji);
-        return { text: `Removed your reaction. Reactions on ${data.message_id}: ${reactionsLine(data.reactions)}`, data };
+        const adding = action === "react";
+        const rawTarget = String(args.message ?? "").trim();
+        // 1. Stream post: `${nestId}:${nodeId}@${version}` (po-1223, AC-RX-03).
+        const streamTarget = parseStreamItemId(rawTarget);
+        if (streamTarget) {
+          if (!ctx.crossNest && streamTarget.nestId !== ctx.nestId) {
+            return toolError("Stream post not found", "DOCUMENT_NOT_FOUND");
+          }
+          const scopedCaller = { ...caller, nestId: streamTarget.nestId };
+          const data = adding
+            ? await addStreamPostReaction(scopedCaller, streamTarget.nodeId, streamTarget.version, args.emoji)
+            : await removeStreamPostReaction(scopedCaller, streamTarget.nodeId, streamTarget.version, args.emoji);
+          return {
+            text: `${adding ? "Reacted." : "Removed your reaction."} Reactions on ${data.item_id}: ${reactionsLine(data.reactions)}`,
+            data,
+          };
+        }
+        // 2. Document annotation comment in this nest (po-1223, AC-RX-01 / AC-RX-03).
+        const docComment = rawTarget
+          ? ((await getDb().get(
+              `SELECT c.id, t.id AS thread_id, t.node_id
+                 FROM annotation_comments c
+                 JOIN annotation_threads t ON t.id = c.thread_id
+                WHERE c.id = ? AND t.nest_id = ?`,
+              [rawTarget, ctx.nestId],
+            )) as { id: string; thread_id: string; node_id: string } | undefined)
+          : undefined;
+        if (docComment && !(await isChannelNode(ctx.nestId, docComment.node_id))) {
+          const data = adding
+            ? await addDocumentCommentReaction(caller, docComment.node_id, docComment.thread_id, docComment.id, args.emoji)
+            : await removeDocumentCommentReaction(caller, docComment.node_id, docComment.thread_id, docComment.id, args.emoji);
+          return {
+            text: `${adding ? "Reacted." : "Removed your reaction."} Reactions on ${data.comment_id}: ${reactionsLine(data.reactions)}`,
+            data,
+          };
+        }
+        // 3. Channel message (existing behavior, PO-1196).
+        const data = adding
+          ? await addReaction(caller, null, args.message, args.emoji)
+          : await removeReaction(caller, null, args.message, args.emoji);
+        return {
+          text: `${adding ? "Reacted." : "Removed your reaction."} Reactions on ${data.message_id}: ${reactionsLine(data.reactions)}`,
+          data,
+        };
       }
       case "edit": {
         const data = await editMessage(caller, null, args.message, args.body);

@@ -19,16 +19,16 @@ export function ReactionPicker({ onPick, className, open, onOpenChange }: { onPi
           <SmilePlus className="h-3.5 w-3.5" aria-hidden />
         </button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-auto p-2" data-testid="reaction-picker">
-        <div className="flex gap-0.5" role="group" aria-label="Quick reactions">
+      <PopoverContent align="start" collisionPadding={8} className="w-[228px] max-w-[calc(100vw-1rem)] p-2" data-testid="reaction-picker">
+        <div className="flex items-center justify-between gap-0.5" role="group" aria-label="Quick reactions">
           {QUICK_EMOJI.map((e) => (
-            <button key={e} type="button" onClick={() => onPick(e)} className="flex h-8 w-8 items-center justify-center rounded-md text-base hover:bg-muted" aria-label={`React with ${e}`}>
+            <button key={e} type="button" onClick={() => onPick(e)} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-base hover:bg-muted" aria-label={`React with ${e}`}>
               {e}
             </button>
           ))}
         </div>
         <form
-          className="mt-2 flex gap-1"
+          className="mt-2 flex w-full items-center gap-1.5"
           onSubmit={(e) => {
             e.preventDefault();
             const v = text.trim();
@@ -42,9 +42,9 @@ export function ReactionPicker({ onPick, className, open, onOpenChange }: { onPi
             onChange={(e) => setText(e.target.value)}
             placeholder="Any emoji or :name:"
             aria-label="Any emoji or shortcode"
-            className="h-8 w-36 rounded-md border border-input bg-background px-2 text-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            className="h-8 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           />
-          <button type="submit" className="h-8 rounded-md border px-2 text-xs font-medium hover:bg-muted">
+          <button type="submit" className="h-8 shrink-0 rounded-md border px-2.5 text-xs font-medium hover:bg-muted">
             Add
           </button>
         </form>

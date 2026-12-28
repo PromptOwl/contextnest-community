@@ -32,6 +32,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { keys, reads } from "../lib/queries";
 import { MentionTextarea, CommentBody } from "./MentionTextarea";
 import { ArtifactCards, useCommentCards } from "./ArtifactCards";
+import { ReactionBar, ReactionPicker } from "./chat/Reactions";
 import type { MentionMember } from "./MarkdownEditor/picker-match";
 import { formatServerDate } from "../lib/dates";
 import { splitThreads } from "../lib/comment-threads";
@@ -318,6 +319,44 @@ export function AnnotationsPanel({
   const editedMark = (c: api.AnnotationComment) =>
     c.editedAt ? <span title={`Edited ${when(c.editedAt)}`}> · Edited</span> : null;
 
+  const toggleReaction = async (threadId: string, comment: api.AnnotationComment, emoji: string) => {
+    const mine = comment.reactions?.some((r) => r.emoji === emoji && r.me) ?? false;
+    try {
+      const res = mine
+        ? await api.removeAnnotationCommentReaction(nestId, nodeId, threadId, comment.id, emoji)
+        : await api.addAnnotationCommentReaction(nestId, nodeId, threadId, comment.id, emoji);
+      setThreads((prev) =>
+        prev
+          ? prev.map((t) =>
+              t.id === threadId
+                ? {
+                    ...t,
+                    comments: t.comments.map((c) => (c.id === comment.id ? { ...c, reactions: res.reactions } : c)),
+                  }
+                : t,
+            )
+          : prev,
+      );
+    } catch (e: any) {
+      toast.error(e?.message || "Couldn't update reaction");
+    }
+  };
+
+  const renderReactions = (t: api.AnnotationThread, c: api.AnnotationComment) => {
+    const has = (c.reactions?.length ?? 0) > 0;
+    if (!has && readOnly) return null;
+    return has ? (
+      <ReactionBar reactions={c.reactions} onToggle={(emoji) => void toggleReaction(t.id, c, emoji)} canReact={!readOnly} />
+    ) : (
+      <div className="mt-1">
+        <ReactionPicker
+          onPick={(emoji) => void toggleReaction(t.id, c, emoji)}
+          className="flex h-6 w-6 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground"
+        />
+      </div>
+    );
+  };
+
   const renderThread = (t: api.AnnotationThread) => (
     <li
       key={t.id}
@@ -386,6 +425,7 @@ export function AnnotationsPanel({
             )}
           </div>
           {renderBody(t, t.comments[0])}
+          {renderReactions(t, t.comments[0])}
         </div>
       )}
       {t.comments.length > 1 && (
@@ -406,6 +446,7 @@ export function AnnotationsPanel({
                 )}
               </div>
               {renderBody(t, c)}
+              {renderReactions(t, c)}
             </li>
           ))}
         </ul>

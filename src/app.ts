@@ -56,6 +56,8 @@ import { teamRoutes } from "./governance/team-routes.js";
 import { listVisibleNests } from "./nests/service.js";
 import { listMyDrafts } from "./governance/version-service.js";
 import { streamForCaller } from "./governance/stream-read.js";
+import { addStreamPostReaction, parseStreamItemId, removeStreamPostReaction } from "./channels/reactions.js";
+import { attributeRequest } from "./shared/client-metadata.js";
 import { folderForNode } from "./governance/title-resolver.js";
 import { engineCache } from "./nodes/engine.js";
 import {
@@ -3032,6 +3034,35 @@ export function createApp(): Hono<AuthEnv> {
     return c.json(page);
   });
 
+  // POST /me/stream/reactions & /me/stream/reactions/remove (po-1223, AC-RX-02)
+  // React or unreact on a document stream post (`item_id`: `${nestId}:${nodeId}@${version}`).
+  for (const action of ["add", "remove"] as const) {
+    const path = action === "add" ? "/me/stream/reactions" : "/me/stream/reactions/remove";
+    app.post(path, async (c) => {
+      if (!config.EXPERIMENTAL_DOC_STREAM) {
+        return c.json({ error: "The document stream is not enabled on this server." }, 404);
+      }
+      const userId = c.get("userId");
+      const userEmail = await resolveCallerEmail(userId);
+      const body = await c.req
+        .json<{ item_id?: unknown; emoji?: unknown; client?: unknown }>()
+        .catch((): { item_id?: unknown; emoji?: unknown; client?: unknown } => ({}));
+      const parsed = parseStreamItemId(body.item_id);
+      if (!parsed) return c.json({ error: "item_id must be in the form <nestId>:<nodeId>@<version>" }, 400);
+      const caller = {
+        nestId: parsed.nestId,
+        userId,
+        userEmail,
+        client: attributeRequest(c, body.client),
+      };
+      const result =
+        action === "add"
+          ? await addStreamPostReaction(caller, parsed.nodeId, parsed.version, body.emoji)
+          : await removeStreamPostReaction(caller, parsed.nodeId, parsed.version, body.emoji);
+      return c.json(result);
+    });
+  }
+
   // GET /me/agent-changes — documents agents changed in my name (PO-1699):
   // what I wrote through an agent, and what the agents I hired wrote, across
   // every nest I still read, newest first. ?agent= ?nest= ?limit= ?offset=.
@@ -4039,11 +4070,13 @@ export function createApp(): Hono<AuthEnv> {
     //   POST …/annotations                        → create thread
     //   POST …/annotations/:id/{comments,resolve,reopen}
     //   POST …/annotations/:id/comments/:commentId/{edit,delete}
+    //   POST …/annotations/:id/comments/:commentId/reactions[/remove]
     const isAnnotationAction =
       isPost &&
       (/\/annotations$/.test(path) ||
         /\/annotations\/[^/]+\/(comments|resolve|reopen)$/.test(path) ||
-        /\/annotations\/[^/]+\/comments\/[^/]+\/(edit|delete)$/.test(path));
+        /\/annotations\/[^/]+\/comments\/[^/]+\/(edit|delete)$/.test(path) ||
+        /\/annotations\/[^/]+\/comments\/[^/]+\/reactions(\/remove)?$/.test(path));
     // Marking a channel read (PO-1189) is the caller's own bookmark, like a
     // pin: anyone who can read the channel may, a read-only member most of
     // all. The handler checks channel access. Exact segments.
