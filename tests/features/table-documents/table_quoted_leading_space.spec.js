@@ -12,7 +12,7 @@ import { samples } from '../../src/lib/roles.js';
 
 const primaryRole = samples.primary_user ?? null;
 
-test.describe('Table quoted values with leading space (po-2051)', { tag: ['@regression', '@area-table-documents'] }, () => {
+test.describe('Table quoted values with leading space (po-2051)', { tag: ['@regression', '@area-content-documents-tables-and-views'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
   test('CN-TBL-QUOTE-001: editing one row does not split or shift an untouched row with a spaced quoted value', async ({ primary_user }) => {
