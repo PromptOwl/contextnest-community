@@ -75,6 +75,17 @@ describe("resolveWikiTarget (existing behavior, unchanged)", () => {
   it("returns null for no match", () => {
     expect(resolveWikiTarget(nodes, "nope")).toBeNull();
   });
+  it("po-2094: a link to a section resolves to its document", () => {
+    expect(resolveWikiTarget(nodes, "nodes/roadmap#Q1 goals")?.id).toBe("nodes/roadmap");
+    expect(resolveWikiTarget(nodes, "Meeting Notes#Actions")?.id).toBe("nodes/meeting-notes");
+    expect(resolveWikiTarget(nodes, "nodes/hidden#Q1")).toBeNull();
+  });
+  it("po-2094: a # inside a title is not a section", () => {
+    const list = [{ id: "nodes/c", title: "C" }, { id: "nodes/issue", title: "Issue" }, { id: "nodes/faq", title: "FAQ#2026" }];
+    expect(resolveWikiTarget(list, "C# guide")).toBeNull();
+    expect(resolveWikiTarget(list, "Issue #42")).toBeNull();
+    expect(resolveWikiTarget(list, "FAQ#2026")?.id).toBe("nodes/faq");
+  });
 });
 
 describe("wikiLinkIsBroken", () => {

@@ -286,6 +286,14 @@ function resolvedId(ctx: InPlace | null, target: string): string | null {
   return ctx?.nodes ? (resolveWikiTarget(ctx.nodes as any, target)?.id ?? null) : null;
 }
 
+/** What stands in for a link this reader may not open, or null to show the link.
+ *  Its title stays out of the page until the nest's list says they may (po-2094). */
+function unseenLink(scope: EmbedScope | null, nodes: InPlace["nodes"], target: string): string | null {
+  if (!scope || scope.readsAll) return null;
+  if (!nodes) return "…";
+  return resolveWikiTarget(nodes as any, target) ? null : CANT_OPEN;
+}
+
 /** `[[…]]` targets inside a hast node, not inside nested lists or paragraphs (they carry their own). */
 function linkTargetsIn(node: any, out: string[] = [], top = true): string[] {
   if (!node) return out;
@@ -334,10 +342,11 @@ function ViewerLi({ node, children, ...props }: any) {
   const ctx = useContext(InPlaceContext);
   const target = taskLineTarget(node);
   // A task line linking what this reader can't open: say so, never the link.
-  if (target && ctx?.scope && ctx.nodes && !resolvedId(ctx, target)) {
+  const unseen = target && ctx ? unseenLink(ctx.scope, ctx.nodes, target) : null;
+  if (unseen) {
     return (
       <li {...props}>
-        <input type="checkbox" disabled /> <span className="text-muted-foreground">{CANT_OPEN}</span>
+        <input type="checkbox" disabled /> <span className="text-muted-foreground">{unseen}</span>
       </li>
     );
   }
@@ -503,12 +512,8 @@ function ViewerBody({
             wikilink: ({ children, ...props }: any) => {
               const target = (props["data-wiki-target"] ?? "") as string;
               const display = (props["data-wiki-display"] ?? target) as string;
-              // PO-1855 / po-2094: a linked node the reader can't open shows
-              // as "1 item you can't open" in sentences and standalone lines too
-              // — no title, no +, no hover preview.
-              if (!plainLinks && scope && nodes && !resolveWikiTarget(nodes as any, target)) {
-                return <span className="text-muted-foreground">{CANT_OPEN}</span>;
-              }
+              const unseen = plainLinks ? null : unseenLink(scope, nodes, target);
+              if (unseen) return <span className="text-muted-foreground">{unseen}</span>;
               const exists = previewFor
                 ? !wikiLinkIsBroken(target, previewFor)
                 : !nodes || !!resolveWikiTarget(nodes as any, target);
