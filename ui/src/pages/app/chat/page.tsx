@@ -19,13 +19,14 @@ import { useAuth } from "../../../auth/AuthContext";
 import { useAppNav } from "../../../lib/app-nav";
 import { chatHomeLayout } from "../../../lib/chat-layout";
 import { keyOfConversationId } from "../../../lib/chat-live";
-import { chatRows, nestsMatching, type ChatPlace, type ChatRow } from "../../../lib/one-chat";
+import { chatRows, nestForMessage, nestsMatching, reachable, sharedNests, withConversation, type ChatPlace, type ChatRow } from "../../../lib/one-chat";
 import { addableNests } from "../../../lib/register-agent";
 import { keys, reads } from "../../../lib/queries";
 import { useChatSummary } from "../../../components/chat/ChatEntry";
 import { UnreadBadge } from "../../../components/chat/ChatSidebar";
 import { ChatPage, useViewportWidth } from "../../../components/chat/ChatPage";
 import { ChatSheet, SheetClose } from "../../../components/chat/ChatSheet";
+import { NewConversationDialog } from "../../../components/chat/NewConversationDialog";
 import { DocStream } from "../../../components/DocStream";
 import { HootiePanel } from "../../../components/HootiePanel";
 import { hootieAvailable } from "../../../lib/app-pins";
@@ -209,6 +210,38 @@ export function ChatHome({ home = false, rail, railCount }: { home?: boolean; ra
     else openReview(t.nest_id, t.nest_name, t.node_id, { thread: t.thread_id });
   };
   const at = (kind: ChatPlace["kind"]) => current?.kind === kind;
+
+  // PO-2182: a message to anyone we share a nest with, from any place. The
+  // people are Home's @ picker's (each nest's roster, behind its own gate).
+  // Without Hootie there is no such list: a channel's "+" is then its nest's own.
+  const [messaging, setMessaging] = useState(false);
+  const openNest = current?.kind === "channel" ? { id: current.nestId, name: current.nestName } : null;
+  const everyone = useQuery({ ...reads.homePeople(), enabled: messaging && hootie, retry: false });
+  const handles = useQuery({ ...reads.agentHandles(openNest?.id ?? ""), enabled: messaging && hootie && !!openNest, retry: false });
+  const people = useMemo(() => reachable(everyone.data?.people ?? [], summary.data), [everyone.data, summary.data]);
+  const newMessage = hootie && nests.length > 0 ? () => setMessaging(true) : null;
+  const messageDialog = (
+    <NewConversationDialog
+      open={messaging}
+      onOpenChange={setMessaging}
+      people={people}
+      agents={openNest ? (handles.data?.agents ?? []) : []}
+      me={adminStatus?.me?.email ?? null}
+      detail={(email) => sharedNests(people.find((p) => p.email === email)?.nests ?? [])}
+      nestFor={(picked) => nestForMessage(picked, people, openNest, convMap)?.name ?? null}
+      loading={everyone.isLoading ? "loading" : everyone.isError ? "failed" : false}
+      onStart={async (members, picked) => {
+        const nest = nestForMessage(picked, people, openNest, convMap);
+        if (!nest) return;
+        const { conversation } = await api.createConversation(nest.id, members);
+        qc.setQueryData<api.ChatUnread>(keys.chatUnread(), (s) => withConversation(s, nest.id, conversation.id));
+        await qc.invalidateQueries({ queryKey: keys.conversations(nest.id) });
+        // The list shows one nest: it would hide a conversation in another.
+        if (scoped !== "all" && scoped !== nest.id) setScope("all");
+        setPlace({ kind: "channel", nestId: nest.id, nestName: nest.name, channel: keyOfConversationId(conversation.id) ?? conversation.id, thread: null });
+      }}
+    />
+  );
   const answered = myAgents.filter((t) => t.answered).length;
 
   const list = (tools?: { newChannel: (() => void) | null; newMessage: (() => void) | null }) => (
@@ -263,8 +296,8 @@ export function ChatHome({ home = false, rail, railCount }: { home?: boolean; ra
             {agentStreamEnabled && <Row testId="one-chat-agents" icon={<Bot className={ICON} />} label="Agents" count={answered} active={at("agents")} onClick={() => setPlace({ kind: "agents" })} />}
           </div>
         )}
-        {(rows.direct.length > 0 || tools?.newMessage) && (
-          <Section title="Direct messages" action={tools?.newMessage ? { label: "New message", run: tools.newMessage } : null}>
+        {(rows.direct.length > 0 || newMessage || tools?.newMessage) && (
+          <Section title="Direct messages" action={newMessage ? { label: "New message", run: newMessage } : tools?.newMessage ? { label: "New message", run: tools.newMessage } : null}>
             {rows.direct.map((r) => (
               <Row key={r.key} icon={<MessageSquare className={ICON} />} label={r.label} sub={scoped === "all" && nests.length > 1 ? r.nestName : undefined} count={r.unread} active={current?.kind === "channel" && current.nestId === r.nestId && current.channel === r.channel} onClick={() => openRow(r)} />
             ))}
@@ -317,6 +350,7 @@ export function ChatHome({ home = false, rail, railCount }: { home?: boolean; ra
           onOpenDocumentThread={(nodeId, thread) => openReview(current.nestId, current.nestName, nodeId, { thread })}
           sidebar={list}
         />
+        {messageDialog}
       </div>,
     );
   }
@@ -418,6 +452,7 @@ export function ChatHome({ home = false, rail, railCount }: { home?: boolean; ra
             />
           </Pane>
         )}
+        {messageDialog}
         <AddAgentDialog open={registering} onOpenChange={setRegistering} nests={canRegisterIn} defaultNest={scoped === "all" ? null : scoped} />
         {!current &&
           (summary.isLoading ? (

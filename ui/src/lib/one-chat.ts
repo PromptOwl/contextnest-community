@@ -61,3 +61,59 @@ export function nestsMatching<N extends { nest_id: string; nest_name: string }>(
   const q = query.trim().toLowerCase();
   return q ? nests.filter((n) => n.nest_id === chosen || n.nest_name.toLowerCase().includes(q)) : nests;
 }
+
+// ─── A message to anyone, from any place (PO-2182) ───────────────────────
+
+/** A person to message, with the nests we share. */
+export interface Reachable {
+  email: string;
+  name: string | null;
+  nests: Array<{ id: string; name: string }>;
+}
+
+/** The people of GET /hootie/people with only the nests that have a chat to
+ *  message them in (the summary's). Nobody we share no such nest with. */
+export function reachable(people: readonly Reachable[], summary: ChatUnread | undefined): Reachable[] {
+  const chat = new Set((summary?.nests ?? []).map((n) => n.nest_id));
+  return people.map((p) => ({ ...p, nests: p.nests.filter((n) => chat.has(n.id)) })).filter((p) => p.nests.length > 0);
+}
+
+/** "Marketing", or "Marketing and 9 more nests". */
+export const sharedNests = (nests: ReadonlyArray<{ name: string }>): string =>
+  nests.length < 2 ? (nests[0]?.name ?? "") : `${nests[0].name} and ${nests.length - 1} more nest${nests.length > 2 ? "s" : ""}`;
+
+type Picked = { kind: "person"; email: string } | { kind: "agent"; handle: string };
+
+/**
+ * The nest a conversation with these members goes in: one that has them all.
+ * The open nest when it does, else where that conversation already is, else
+ * the first they share. null when no one nest has them all.
+ * An agent is picked from the open nest, and is only there.
+ */
+export function nestForMessage(
+  picked: readonly Picked[],
+  people: readonly Reachable[],
+  open: { id: string; name: string } | null,
+  conversations: ReadonlyMap<string, readonly ConversationView[]>,
+): { id: string; name: string } | null {
+  if (picked.length === 0) return null;
+  const of = (p: Picked) => (p.kind === "agent" ? (open ? [open] : []) : (people.find((x) => x.email.toLowerCase() === p.email.toLowerCase())?.nests ?? []));
+  const [first, ...rest] = picked.map(of);
+  const all = first.filter((n) => rest.every((nests) => nests.some((x) => x.id === n.id)));
+  const here = all.find((n) => n.id === open?.id);
+  if (here) return here;
+  const has = (c: ConversationView) =>
+    c.members.length === picked.length + 1 &&
+    picked.every((p) => c.members.some((m) => (p.kind === "agent" ? m.kind === "agent" && m.handle === p.handle : m.kind === "person" && m.email.toLowerCase() === p.email.toLowerCase())));
+  return all.find((n) => (conversations.get(n.id) ?? []).some(has)) ?? all[0] ?? null;
+}
+
+/** The summary with a conversation just started: the shared read behind it can
+ *  be some seconds old, and the list would not show the row until the next. */
+export function withConversation(summary: ChatUnread | undefined, nestId: string, id: string): ChatUnread | undefined {
+  if (!summary) return summary;
+  return {
+    ...summary,
+    nests: summary.nests.map((n) => (n.nest_id === nestId && !n.conversations.some((c) => c.id === id) ? { ...n, conversations: [...n.conversations, { id, unread: 0 }] } : n)),
+  };
+}
