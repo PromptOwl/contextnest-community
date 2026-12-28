@@ -677,7 +677,12 @@ export const MarkdownEditor = forwardRef<
       TextStyle,
       Color,
       // Smart typography: -- → em-dash, (c) → ©, -> → →, smart quotes, etc.
-      Typography,
+      // Disable superscriptTwo/superscriptThree so bare ^2 / ^3 in LaTeX
+      // (e.g. $x^2$, $E=mc^2$, \int_0^1 x^2) are never rewritten to ² / ³ (po-2059).
+      Typography.configure({
+        superscriptTwo: false,
+        superscriptThree: false,
+      }),
       // Word / character counter (read from editor.storage.characterCount).
       CharacterCount,
       // Multi-block selection via Mod+drag, to move/delete a range as a group.
