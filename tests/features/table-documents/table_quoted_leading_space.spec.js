@@ -1,54 +1,46 @@
 /**
  * Table quoted field with leading whitespace (po-2051) — CN-TBL-QUOTE-001
  *
- * Reproduces the exact bug: pasting CSV with a space before a quoted value
- * containing a comma (`Blue, "Big, quiet", 2`), switching to Table view,
- * editing another row (`Red`: `small` -> `tiny`), publishing, and confirming
- * the untouched `Blue` row is not split or shifted into an extra column.
+ * A CSV with a space before a quoted value that holds a comma
+ * (`Blue, "Big, quiet", 2`): editing the Red row in the Table view and saving
+ * must leave the Blue row's values alone. The table is made through the REST
+ * API and read back the same way; the nest is deleted after the test.
  */
 
 import { test, expect } from '../../src/lib/base_test.js';
 import { samples } from '../../src/lib/roles.js';
 
 const primaryRole = samples.primary_user ?? null;
+const UI = { timeout: 30_000 };
+const WRITE = { timeout: 60_000 };
+const CSV = 'room:key, note, floor\nBlue, "Big, quiet", 2\nRed, small, 3';
 
 test.describe('Table quoted values with leading space (po-2051)', { tag: ['@regression', '@area-content-documents-tables-and-views'] }, () => {
   test.skip(!primaryRole, 'primary_user is not configured. See tests/env.template.');
 
-  test('CN-TBL-QUOTE-001: editing one row does not split or shift an untouched row with a spaced quoted value', async ({ primary_user }) => {
-    const { page } = primary_user;
+  test('CN-TBL-QUOTE-001: editing one row does not split or shift an untouched row with a spaced quoted value', { tag: ['@po-2051'] }, async ({ primary_user, commonFunction }) => {
     await primary_user.initialize();
+    const { page, newDocumentApi: api } = primary_user;
+    test.skip(!(await api.canCreateNests()), 'This account may not create nests here.');
+    const nest = await api.createNest(commonFunction.generateEntityName('table-quote'), 'Table Documents suite (safe to delete)');
+    try {
+      const { node } = await api.expectOk('POST', `/nests/${nest.id}/nodes`, { title: 'Rooms', type: 'table', content: CSV });
 
-    const csv = 'room:key, note, floor\nBlue, "Big, quiet", 2\nRed, small, 3';
-    const title = `AUTO_Rooms_PO2051_${Date.now()}`;
+      await page.goto(`/nest/${nest.id}?doc=${encodeURIComponent(node.id)}`);
+      const rows = page.locator('[data-testid="table-grid-editor"] tbody tr');
+      await expect(rows).toHaveCount(2, UI);
+      await expect(rows.nth(0).locator('input').nth(1)).toHaveValue('Big, quiet');
+      const redNote = rows.nth(1).locator('input').nth(1);
+      await redNote.fill('tiny');
+      await redNote.press('Tab');
 
-    await page.goto('/');
-    // Create a new Table document using the primary nest created for the user.
-    const nestCard = page.getByTestId('nest-card').first();
-    const hasNest = await nestCard.isVisible().catch(() => false);
-    test.skip(!hasNest, 'No nest available to create a table document.');
-    await nestCard.click();
-
-    await page.getByRole('button', { name: /new document|\+/i }).first().click();
-    await page.getByPlaceholder(/title/i).first().fill(title);
-    await page.getByRole('button', { name: /^table$/i }).first().click();
-
-    await page.getByRole('tab', { name: /^csv$/i }).click();
-    const textarea = page.locator('textarea').last();
-    await textarea.fill(csv);
-    await page.getByRole('button', { name: /publish/i }).first().click();
-
-    await page.getByRole('tab', { name: /^table$/i }).click();
-    const redNote = page.locator('input[value="small"]').first();
-    await expect(redNote).toBeVisible();
-    await redNote.fill('tiny');
-    await redNote.press('Tab');
-    await page.getByRole('button', { name: /publish/i }).first().click();
-
-    await page.getByRole('tab', { name: /^csv$/i }).click();
-    const updatedCsv = await page.locator('textarea').last().inputValue();
-    expect(updatedCsv).toContain('Blue,"Big, quiet", 2');
-    expect(updatedCsv).toContain('Red,tiny, 3');
-    expect(updatedCsv).not.toContain('"""Big"');
+      await expect(page.getByTestId('document-editor-save')).toBeEnabled(UI);
+      await page.getByTestId('document-editor-save').click();
+      const saved = async () => (await api.findDocument(nest.id, node.id))?.content ?? '';
+      await expect.poll(saved, WRITE).toContain('Red,tiny, 3');
+      expect(await saved()).toContain('Blue,"Big, quiet", 2');
+    } finally {
+      await api.deleteCreatedNests().catch(() => {});
+    }
   });
 });
