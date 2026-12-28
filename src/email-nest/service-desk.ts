@@ -599,12 +599,20 @@ export async function intakeDeskMail(nestId: string, address: string, mail: Desk
     if (!(await hold(nestId, row, mail, "not_allowed"))) return { verdict: "loop", reason: "held_full" };
     return { verdict: "held", reason: "not_allowed" };
   }
-  if (thread) {
-    await threadCustomerMail(nestId, row, thread, mail);
-    return { verdict: "threaded", number: thread.number };
+  try {
+    if (thread) {
+      await threadCustomerMail(nestId, row, thread, mail);
+      return { verdict: "threaded", number: thread.number };
+    }
+    return { verdict: "request", number: await createRequest(nestId, row, address, mail) };
+  } catch (err) {
+    // SNS won't send it again. Unless its message was already saved, the team
+    // gets it in the held list (an archived request, a document under review).
+    if (await db.get("SELECT 1 AS x FROM service_request_messages WHERE nest_id = ? AND message_id = ?", [nestId, mail.messageId])) throw err;
+    console.error("[service-desk] mail held after a failure", err instanceof Error ? err.name : "error");
+    await hold(nestId, row, mail, "failed");
+    return { verdict: "held", reason: "failed" };
   }
-  const number = await createRequest(nestId, row, address, mail);
-  return { verdict: "request", number };
 }
 
 async function keepAttachments(nestId: string, row: DeskRow, mail: DeskMail): Promise<AttachmentNote[]> {
@@ -735,10 +743,10 @@ async function threadCustomerMail(nestId: string, row: DeskRow, req: RequestRow,
   }
 }
 
-/** Hold a mail for the team; false when the held list is full. */
-async function hold(nestId: string, row: DeskRow, mail: DeskMail, reason: "not_allowed" | "unauthenticated"): Promise<boolean> {
+/** Hold a mail for the team; false when the held list is full. A mail we failed to save is held even then. */
+async function hold(nestId: string, row: DeskRow, mail: DeskMail, reason: "not_allowed" | "unauthenticated" | "failed"): Promise<boolean> {
   const open = (await getDb().get("SELECT COUNT(*) AS n FROM service_desk_held WHERE nest_id = ? AND status = 'held'", [nestId])) as { n?: number } | undefined;
-  if (Number(open?.n ?? 0) >= SD_HELD_MAX) return false;
+  if (reason !== "failed" && Number(open?.n ?? 0) >= SD_HELD_MAX) return false;
   const atts = mail.attachments.slice(0, 20).map((a) => ({
     filename: String(a.filename || "attachment").slice(0, 120),
     content_type: String(a.mimeType || "").slice(0, 100),
@@ -1134,6 +1142,7 @@ export interface HeldItem {
 const HELD_REASON: Record<string, string> = {
   not_allowed: "The sender's domain isn't on this nest's list.",
   unauthenticated: "The sender couldn't be verified (DMARC failed): it may not be who it says.",
+  failed: "It couldn't be added to its request (the request may be archived or under review). Fix that, then accept it.",
 };
 
 export async function listHeld(nestId: string, caller: DeskCaller): Promise<{ held: HeldItem[] }> {

@@ -10,6 +10,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import { randomUUID } from "crypto";
+import JSZip from "jszip";
 import { setupTestEnv, createTestApp, registerUser, jsonRequest, resetAuthRateLimit } from "./helpers.js";
 import {
   clearEnv,
@@ -41,6 +42,8 @@ let app: any;
 let owner: { apiKey: string; userId: string; email: string };
 let agent: { apiKey: string; userId: string; email: string };
 let reader: { apiKey: string; userId: string; email: string };
+/** The server admin (the licence owner), never added to a nest here. */
+let ops: { apiKey: string };
 
 function deskEnv() {
   r2Env();
@@ -58,6 +61,8 @@ beforeAll(async () => {
   owner = { ...(await registerUser(app, "priya@acme-services.com", "Priya Nair")), email: "priya@acme-services.com" } as any;
   agent = { ...(await registerUser(app, "sam@acme-services.com", "Sam Lee")), email: "sam@acme-services.com" } as any;
   reader = { ...(await registerUser(app, "rita@acme-services.com", "Rita Reader")), email: "rita@acme-services.com" } as any;
+  await resetAuthRateLimit();
+  ops = (await registerUser(app, "ops@example.com", "Ops Admin")) as any;
   await resetAuthRateLimit();
 });
 
@@ -716,7 +721,7 @@ describe("review R1 low findings", () => {
     const t = new Date().toISOString();
     await getDb().run("INSERT INTO service_requests (nest_id, number, node_id, requester_email, subject, created_at, updated_at) VALUES (?, 1, 'nodes/other', 'x@y.z', 's', ?, ?)", [nestId, t, t]);
     const r = await email(address, { text: "x" });
-    expect(r.outcome).toMatch(/^failed/);
+    expect(r.outcome).toBe("desk_held|failed");
     const n = await jsonRequest(app, "GET", `/nests/${nestId}/nodes/${encodeURIComponent("nodes/requests/sr-1")}`, undefined, owner.apiKey);
     expect(n.status).toBe(404);
   });
@@ -940,4 +945,106 @@ describe("PR847: list pages past 500", () => {
     expect(walked).toEqual(whole);
     expect((await jsonRequest(app, "GET", `/nests/${nestId}/service-desk/requests?cursor=garbage`, undefined, owner.apiKey)).status).toBe(400);
   }, 120_000);
+});
+
+describe("PR847 review 2: requests stay with people added to the nest", () => {
+  const SECRET = "Private details";
+  const readNode = (nestId: string, id: string, key: string) => jsonRequest(app, "GET", `/nests/${nestId}/nodes/${encodeURIComponent(id)}`, undefined, key);
+
+  it("B1 a request is never a page of the public docs site", async () => {
+    const { nestId, address } = await deskNest();
+    await email(address, { text: SECRET });
+    await jsonRequest(app, "POST", `/nests/${nestId}/nodes`, { title: "Handbook", content: "open to all", type: "document" }, owner.apiKey);
+    await jsonRequest(app, "PATCH", `/nests/${nestId}/service-desk/settings`, { enabled: false }, owner.apiKey);
+    expect((await jsonRequest(app, "PATCH", `/nests/${nestId}/visibility`, { visibility: "public", acknowledge_public: true }, owner.apiKey)).status).toBe(200);
+    expect((await jsonRequest(app, "PATCH", `/nests/${nestId}/reader-mode`, { enabled: true }, owner.apiKey)).status).toBe(200);
+    const { buildSiteFiles } = await import("../src/site/build.js");
+    const site = JSON.stringify(await buildSiteFiles(nestId, "http://localhost"));
+    expect(site).toContain("open to all");
+    expect(site).not.toContain(SECRET);
+    expect(site).not.toMatch(/sr-1\b/i);
+  });
+
+  it("B2 a moved request is still refused to a server admin who wasn't added", async () => {
+    const { nestId, address } = await deskNest();
+    await email(address, { text: SECRET });
+    const moved = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/nodes/requests/sr-1/move`, { folder: "old/2026" }, agent.apiKey);
+    expect(moved.status, JSON.stringify(moved.data)).toBe(200);
+    const id = "nodes/old/2026/sr-1";
+    expect((await readNode(nestId, id, reader.apiKey)).status).toBe(200);
+    const denied = await readNode(nestId, id, ops.apiKey);
+    expect([403, 404]).toContain(denied.status);
+    expect(JSON.stringify(denied.data)).not.toContain(SECRET);
+  });
+
+  it("B3 the bundle export and the stream leave requests out for that admin, and keep the rest", async () => {
+    const { nestId, address } = await deskNest();
+    await email(address, { text: SECRET });
+    await jsonRequest(app, "POST", `/nests/${nestId}/nodes`, { title: "Handbook", content: "open to all", type: "document" }, owner.apiKey);
+    const files = async (key: string) => {
+      const res = await app.request(`/nests/${nestId}/export?format=bundle&includeDrafts=1`, { headers: { Authorization: `Bearer ${key}` } });
+      expect(res.status).toBe(200);
+      return Object.keys((await JSZip.loadAsync(await res.arrayBuffer())).files).join("\n");
+    };
+    const stream = async (key: string) => JSON.stringify((await jsonRequest(app, "GET", `/nests/${nestId}/stream?filter=everything`, undefined, key)).data);
+    expect(await files(ops.apiKey)).toContain("handbook");
+    expect(await files(ops.apiKey)).not.toContain("sr-1");
+    expect(await files(agent.apiKey)).toContain("nodes/requests/sr-1.md");
+    // The stream lists this nest to an unadded admin only once it is opened.
+    await jsonRequest(app, "PATCH", `/nests/${nestId}/service-desk/settings`, { enabled: false }, owner.apiKey);
+    expect((await jsonRequest(app, "PATCH", `/nests/${nestId}/visibility`, { visibility: "org", acknowledge_public: true }, owner.apiKey)).status).toBe(200);
+    expect(await stream(ops.apiKey)).toContain("handbook");
+    expect(await stream(ops.apiKey)).not.toContain("nodes/requests/sr-1");
+    expect(await stream(agent.apiKey)).toContain("nodes/requests/sr-1");
+  });
+});
+
+describe("PR847 review 2: B4 customer mail that can't be saved is held, not lost", () => {
+  it("holds a reply to an archived request, and accept threads it once the request is restored", async () => {
+    const { nestId, address } = await deskNest();
+    await email(address, { text: "Broken" });
+    const archive = (verb: string) => jsonRequest(app, "POST", `/nests/${nestId}/nodes/nodes/requests/sr-1/${verb}`, {}, owner.apiKey);
+    expect((await archive("archive")).status).toBe(200);
+
+    const r = await email(address, { subject: "Still broken [SR-1]", text: "It happened again." });
+    expect(r.outcome).toBe("desk_held|failed");
+    const held = (await jsonRequest(app, "GET", `/nests/${nestId}/service-desk/held`, undefined, agent.apiKey)).data.held;
+    expect(held).toHaveLength(1);
+    expect(held[0]).toMatchObject({ from: "dana@globex.com", text: "It happened again.", reason: "failed" });
+
+    // Still archived: accept says so, and the mail stays held.
+    const accept = () => jsonRequest(app, "POST", `/nests/${nestId}/service-desk/held/${held[0].id}/accept`, {}, agent.apiKey);
+    const early = await accept();
+    expect(early.status).toBe(400);
+    expect(JSON.stringify(early.data)).toMatch(/archived/i);
+
+    expect((await archive("unarchive")).status).toBe(200);
+    const ok = await accept();
+    expect(ok.status, JSON.stringify(ok.data)).toBe(201);
+    expect(ok.data.request.id).toBe("SR-1");
+    expect(ok.data.request.thread.filter((m: any) => m.kind === "in").map((m: any) => m.body)).toEqual(["Broken", "It happened again."]);
+  });
+});
+
+describe("PR847 review 2: B5 the access table's other denied cells", () => {
+  it("held accept/drop, settings and the thread are refused to a reader, a writer's read-only key and an unadded server admin", async () => {
+    const { nestId, address } = await deskNest();
+    await email(address, { text: "Private details" });
+    await email(address, { from: "Mallory <ceo@globex.com>", text: "Pay me", dmarc: "FAIL" });
+    const heldId = (await jsonRequest(app, "GET", `/nests/${nestId}/service-desk/held`, undefined, agent.apiKey)).data.held[0].id;
+    const { mintKey } = await import("./email-nest-r1-helpers.js");
+    const readOnly = await mintKey(app, agent.apiKey, { capability: "read", nest_id: nestId });
+    const desk = (method: string, path: string, body: unknown, key: string) => jsonRequest(app, method, `/nests/${nestId}/service-desk/${path}`, body, key);
+    for (const key of [reader.apiKey, readOnly]) {
+      expect((await desk("POST", `held/${heldId}/accept`, {}, key)).status).toBe(403);
+      expect((await desk("POST", `held/${heldId}/drop`, {}, key)).status).toBe(403);
+      expect((await desk("PATCH", "settings", { auto_ack: false }, key)).status).toBe(403);
+      expect((await desk("POST", "requests/SR-1/reply", { text: "x" }, key)).status).toBe(403);
+    }
+    for (const [method, path] of [["GET", "requests/SR-1"], ["GET", "held"], ["POST", `held/${heldId}/accept`], ["POST", "requests/SR-1/reply"]] as const) {
+      const r = await desk(method, path, method === "POST" ? { text: "x" } : undefined, ops.apiKey);
+      expect(r.status, `${method} ${path}`).toBe(404);
+    }
+    expect((await desk("GET", "held", undefined, agent.apiKey)).data.held).toHaveLength(1);
+  });
 });

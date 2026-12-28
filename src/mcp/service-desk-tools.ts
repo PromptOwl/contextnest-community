@@ -125,7 +125,7 @@ export const SERVICE_DESK_TOOL_DEFINITIONS = [
   {
     name: SERVICE_DESK_TOOLS.heldList,
     description:
-      "Lists email to the help address that was held instead of becoming a request: a sender outside the allowed domains, or one that failed DMARC. Accept or drop each. Mirrors GET /nests/:id/service-desk/held.",
+      "Lists email to the help address that was held instead of becoming a request: a sender outside the allowed domains, one that failed DMARC, or mail that couldn't be saved. Accept or drop each. Mirrors GET /nests/:id/service-desk/held.",
     inputSchema: mcpInputSchema(ServiceDeskHeldListInput),
   },
   {

@@ -26,6 +26,7 @@ import { hashContent } from "../governance/version-service.js";
 import { reconstructApproved } from "../governance/approved-body.js";
 import { isChannelDoc } from "../channels/channel-node.js";
 import { isPrivateDoc } from "../chat/containers.js";
+import { serviceRequestDocs } from "../governance/access-guard.js";
 import { parseStoredBranding, type NestBranding } from "../shared/branding.js";
 import { pickHomeNode } from "../shared/reader-home.js";
 import { describe, renderMarkdown, rewriteDocumentLinks, slugifyHeading, type Heading } from "./markdown.js";
@@ -343,6 +344,8 @@ async function inputsFor(nest: SiteNest): Promise<Inputs> {
     // …nor is a private container (a conversation, a private channel; C2).
     (await storage.discoverDocuments()).filter((d) => !isChannelDoc(d) && !isPrivateDoc(d)).map((d: { id: string }) => d.id),
   );
+  // …nor is a service request, which holds a customer's email.
+  for (const id of await serviceRequestDocs(nest.id, [...live])) live.delete(id);
   const row = await getSiteRow(nest.id);
   const paths = await sitePaths(nest.id);
   const definitions = (await db.all(
