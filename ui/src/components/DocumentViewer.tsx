@@ -503,6 +503,12 @@ function ViewerBody({
             wikilink: ({ children, ...props }: any) => {
               const target = (props["data-wiki-target"] ?? "") as string;
               const display = (props["data-wiki-display"] ?? target) as string;
+              // PO-1855 / po-2094: a linked node the reader can't open shows
+              // as "1 item you can't open" in sentences and standalone lines too
+              // — no title, no +, no hover preview.
+              if (!plainLinks && scope && nodes && !resolveWikiTarget(nodes as any, target)) {
+                return <span className="text-muted-foreground">{CANT_OPEN}</span>;
+              }
               const exists = previewFor
                 ? !wikiLinkIsBroken(target, previewFor)
                 : !nodes || !!resolveWikiTarget(nodes as any, target);
