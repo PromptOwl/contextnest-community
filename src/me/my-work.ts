@@ -610,6 +610,7 @@ async function collectMyWork(params: MyWorkParams) {
         includeDone: params.issues?.includeDone,
         cursor: params.issues?.cursor,
         limit: params.sectionLimit,
+        signal: params.signal,
       })
     : null;
   const full = {

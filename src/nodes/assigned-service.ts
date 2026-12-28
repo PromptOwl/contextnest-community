@@ -230,8 +230,13 @@ export function issuesQuery(
                                     AND f.author NOT LIKE 'system:%')) m
          ON m.nest_id = n.nest_id AND m.node_id = n.node_id
       WHERE n.type = ? AND n.frontmatter_json NOT LIKE ?${
-        // A completion stamp is a string value; a cleared one is gone or null.
-        opts.includeDone ? "" : ` AND n.frontmatter_json NOT LIKE '%"completed_at":"%'`
+        // Skips stamped tasks early. An empty stamp, or a custom field with the
+        // same key, says nothing about it: toItem decides those.
+        opts.includeDone
+          ? ""
+          : ` AND (n.frontmatter_json NOT LIKE '%"completed_at":"%'
+                OR n.frontmatter_json LIKE '%"completed_at":""%'
+                OR n.frontmatter_json LIKE '%"fields":{%"completed_at":"%')`
       }${after}
       ORDER BY ${u} DESC, n.nest_id, n.node_id
       LIMIT ?`,
@@ -252,8 +257,8 @@ export function issuesQuery(
  * Every task the caller is assigned to or wrote (first version's author, or
  * the frontmatter author when set), across the nests in `nestName`, newest
  * first, one page at a time. Keyset paging in SQL over the assignee index and
- * the version-author index, so a page costs about the same however much the
- * person has touched; never a per-nest document scan. Archived tasks are left
+ * the version-author index: each page looks up and sorts every match, but reads
+ * rules and access for its own rows only; never a per-nest document scan. Archived tasks are left
  * out. Rows are re-checked on the parsed metadata and access-checked, one
  * batch per nest on the page.
  *
@@ -264,7 +269,13 @@ export async function listMyIssues(
   email: string,
   userId: string,
   nestName: Map<string, string>,
-  opts: { includeDone?: boolean; limit?: number | null; cursor?: CursorKey | null } = {},
+  opts: {
+    includeDone?: boolean;
+    limit?: number | null;
+    cursor?: CursorKey | null;
+    /** Aborted when the client goes away: no further check starts (PO-2078). */
+    signal?: AbortSignal;
+  } = {},
 ): Promise<IssuePage> {
   const limit = Math.min(Math.max(Math.floor(Number(opts.limit) || ISSUES_PAGE_DEFAULT), 1), ISSUES_PAGE_MAX);
   const nestIds = [...nestName.keys()];
@@ -277,7 +288,10 @@ export async function listMyIssues(
     let p = perNest.get(nestId);
     if (!p) {
       // One nest's rules failing must not fail the whole list: that nest falls back to the defaults.
-      p = nestDoneTagSetAndRules(nestId).catch(() => ({ done: new Set<string>(), rules: defaultTaskRules("") }));
+      p = nestDoneTagSetAndRules(nestId).catch((err) => {
+        console.error("[me/work] issues: task rules read failed", nestId, err);
+        return { done: new Set<string>(), rules: defaultTaskRules("") };
+      });
       perNest.set(nestId, p);
     }
     return p;
@@ -324,6 +338,7 @@ export async function listMyIssues(
   let after = opts.cursor ?? null;
   let hasMore = false;
   for (;;) {
+    opts.signal?.throwIfAborted();
     const q = issuesQuery(nestIds, me, { includeDone: opts.includeDone, after, take: take + 1 });
     const fetched = (await getDb().all(q.sql, q.params)) as Array<{ nest_id: string; node_id: string; frontmatter_json: string; sort_at: string; first_author: string | null }>;
     const batch = fetched.slice(0, take);
@@ -345,6 +360,7 @@ export async function listMyIssues(
       const byNest = new Map<string, string[]>();
       for (const it of kept) byNest.set(it.nest_id, [...(byNest.get(it.nest_id) ?? []), it.node_id]);
       for (const [nestId, ids] of byNest) {
+        opts.signal?.throwIfAborted();
         const ok = await filterAccessible(nestId, userId, me, ids.map((id) => ({ id }))).catch(() => [] as Array<{ id: string }>);
         for (const n of ok) readable.add(`${nestId}\u0000${n.id}`);
         for (const id of ids) {

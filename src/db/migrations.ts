@@ -3290,7 +3290,7 @@ export function runMigrations(db: Database.Database): void {
     recordMigration("129_node_index_assignee");
   }
 
-  // 130: node_versions(LOWER(author), nest_id, node_id) (PO-2102). My Work's
+  // 130: node_versions(LOWER(author), nest_id, node_id) (PO-2107). My Work's
   //   `issues` finds the tasks a person wrote by their version author (any case),
   //   instead of reading every version of every visible nest.
   if (!hasMigration("130_node_versions_author_index")) {

@@ -1,5 +1,5 @@
 /**
- * My Work `issues` (PO-2102 server side): a person's whole issue list from
+ * My Work `issues` (PO-2107): a person's whole issue list from
  * the index in one call — every task assigned to them OR written by them,
  * finished ones on request, paged by cursor. MCP `context_my_work` and REST
  * `GET /me/work` take the same options. With no new option the answer is
@@ -269,6 +269,98 @@ describe("review round 1", () => {
       expect(plan).not.toMatch(/\bSCAN (n|node_index)\b(?! USING)/);
       expect(plan).not.toMatch(/\bSCAN v\b(?! USING)/);
     }
+  });
+});
+
+describe("access: who sees which issues", () => {
+  let first = "";
+  let second = "";
+  let inFirst = "";
+  let shared = "";
+  let hidden = "";
+  let dana: User;
+  const issuesOf = async (apiKey: string, nest?: string) => {
+    const r = await callTool(apiKey, "context_my_work", { sections: ["issues"], include_done: true }, nest);
+    expect(r.isError, r.text).toBe(false);
+    return (r.data.issues as any[]).map((i) => i.node_id);
+  };
+
+  beforeAll(async () => {
+    await resetAuthRateLimit();
+    dana = await registerUser(app, "dana@acme.com", "Dana");
+    const ids: string[] = [];
+    for (const name of ["Access one", "Access two"]) {
+      const id = (await jsonRequest(app, "POST", "/nests", { name }, owner.apiKey)).data.nest.id;
+      expect((await jsonRequest(app, "POST", `/nests/${id}/collaborators`, { email: dana.email, permission: "write" }, owner.apiKey)).status).toBeLessThan(300);
+      ids.push(id);
+    }
+    [first, second] = ids;
+    inFirst = await create(owner, first, { title: "Dana in one", type: "task", assignee: dana.email });
+    shared = await create(owner, second, { title: "Dana shared", type: "task", assignee: dana.email });
+    hidden = await create(owner, second, { title: "Dana hidden", type: "task", assignee: dana.email });
+    await settleSeals();
+  }, 120_000);
+
+  it("EX-8 another person's issues are not returned", async () => {
+    expect((await issuesOf(dana.apiKey, first)).sort()).toEqual([inFirst, shared, hidden].sort());
+    const bobs = await issuesOf(bob.apiKey);
+    for (const id of [inFirst, shared, hidden]) expect(bobs).not.toContain(id);
+  });
+
+  it("EX-9 a nest-scoped key gets its own nest's issues over MCP, and is refused on REST", async () => {
+    const minted = await jsonRequest(app, "POST", "/auth/keys", { label: "one nest", nest_id: first }, dana.apiKey);
+    expect(minted.status, JSON.stringify(minted.data)).toBeLessThan(300);
+    expect(await issuesOf(minted.data.api_key, first)).toEqual([inFirst]);
+    expect((await jsonRequest(app, "GET", "/me/work?sections=issues", undefined, minted.data.api_key)).status).toBe(403);
+  });
+
+  it("EX-10 off the nest, a share on one document lists nothing; a steward of one document sees that task only", async () => {
+    const roster = await jsonRequest(app, "GET", `/nests/${second}/collaborators`, undefined, owner.apiKey);
+    const row = (roster.data.collaborators as any[]).find((c) => c.email === dana.email);
+    expect((await jsonRequest(app, "DELETE", `/nests/${second}/collaborators/${row.id}`, undefined, owner.apiKey)).status).toBeLessThan(300);
+    const g = await jsonRequest(app, "POST", `/nests/${second}/grants`, { target_type: "document", target: shared, email: dana.email, role: "read" }, owner.apiKey);
+    expect(g.status, JSON.stringify(g.data)).toBeLessThan(300);
+    // My Work covers the nests a person belongs to: a share alone does not add one.
+    expect(await issuesOf(dana.apiKey, first)).toEqual([inFirst]);
+    // A steward row does, and the per-document check keeps the other task out.
+    expect((await jsonRequest(app, "PATCH", `/nests/${second}/settings`, { stewardship_enabled: true }, owner.apiKey)).status).toBeLessThan(300);
+    const st = await jsonRequest(app, "POST", `/nests/${second}/stewards`, { scope: "document", nodePattern: shared, email: dana.email, role: "editor" }, owner.apiKey);
+    expect(st.status, JSON.stringify(st.data)).toBeLessThan(300);
+    expect((await issuesOf(dana.apiKey, first)).sort()).toEqual([inFirst, shared].sort());
+  });
+
+  it("EX-11 REST refuses an OAuth token issued for /mcp, and a call with no credential", async () => {
+    process.env.MCP_OAUTH_ENABLED = "true";
+    try {
+      const { issueTokens, upsertClient } = await import("../src/auth/oauth-store.js");
+      await upsertClient({ client_id: "c", client_name: "App", redirect_uris: ["https://claude.ai/cb"], kind: "dcr" });
+      const t = await issueTokens({ userId: alice.userId, clientId: "c", clientName: "App", scope: "nests:read", resource: "http://localhost/mcp", withRefresh: false });
+      expect((await jsonRequest(app, "GET", "/me/work?sections=issues", undefined, t.accessToken)).status).toBe(401);
+    } finally {
+      delete process.env.MCP_OAUTH_ENABLED;
+    }
+    expect((await jsonRequest(app, "GET", "/me/work?sections=issues")).status).toBe(401);
+  });
+});
+
+describe("PR review fixes", () => {
+  it("an open task with a custom field named completed_at stays listed without include_done", async () => {
+    const nest = nests[0];
+    const f = await jsonRequest(app, "POST", `/nests/${nest}/fields`, { key: "completed_at", label: "Completed at", type: "text" }, owner.apiKey);
+    expect(f.status, JSON.stringify(f.data)).toBeLessThan(300);
+    const id = await create(owner, nest, { title: "Custom stamp", type: "task", assignee: alice.email, fields: { completed_at: "phase 2" } });
+    await settleSeals();
+    const r = await callTool(alice.apiKey, "context_my_work", { sections: ["issues"] });
+    expect((r.data.issues as any[]).find((i) => i.node_id === id)).toMatchObject({ status: "open" });
+  });
+
+  it("an aborted read starts no issues query", async () => {
+    const { listMyIssues } = await import("../src/nodes/assigned-service.js");
+    const names = new Map(nests.map((id) => [id, id] as [string, string]));
+    const { queries } = await countQueries(async () => {
+      await expect(listMyIssues(alice.email, alice.userId, names, { signal: AbortSignal.abort() })).rejects.toThrow();
+    });
+    expect(queries).toBe(0);
   });
 });
 
