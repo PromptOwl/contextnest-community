@@ -12,8 +12,15 @@ import { QUICK_EMOJI, reactionTitle } from "../../lib/chat-messages";
 
 export function ReactionPicker({ onPick, className, open, onOpenChange }: { onPick: (emoji: string) => void; className?: string; open?: boolean; onOpenChange?: (open: boolean) => void }) {
   const [text, setText] = useState("");
+  const [ownOpen, setOwnOpen] = useState(false);
+  const setOpen = onOpenChange ?? setOwnOpen;
+  // One pick closes it: left open, it covers the new chip.
+  const pick = (emoji: string) => {
+    onPick(emoji);
+    setOpen(false);
+  };
   return (
-    <Popover open={open} onOpenChange={onOpenChange}>
+    <Popover open={open ?? ownOpen} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <button type="button" aria-label="Add a reaction" title="Add a reaction" className={className} data-testid="reaction-add">
           <SmilePlus className="h-3.5 w-3.5" aria-hidden />
@@ -22,7 +29,7 @@ export function ReactionPicker({ onPick, className, open, onOpenChange }: { onPi
       <PopoverContent align="start" collisionPadding={8} className="w-[228px] max-w-[calc(100vw-1rem)] p-2" data-testid="reaction-picker">
         <div className="flex items-center justify-between gap-0.5" role="group" aria-label="Quick reactions">
           {QUICK_EMOJI.map((e) => (
-            <button key={e} type="button" onClick={() => onPick(e)} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-base hover:bg-muted" aria-label={`React with ${e}`}>
+            <button key={e} type="button" onClick={() => pick(e)} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-base hover:bg-muted" aria-label={`React with ${e}`}>
               {e}
             </button>
           ))}
@@ -33,7 +40,7 @@ export function ReactionPicker({ onPick, className, open, onOpenChange }: { onPi
             e.preventDefault();
             const v = text.trim();
             if (!v) return;
-            onPick(v);
+            pick(v);
             setText("");
           }}
         >

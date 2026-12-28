@@ -8,6 +8,7 @@
 
 import { test, expect } from '../../src/lib/base_test.js';
 import { samples } from '../../src/lib/roles.js';
+import DocumentCommentsPage from '../../src/page_factory/app/document_comments_page.js';
 
 const primaryRole = samples.primary_user ?? null;
 
@@ -30,7 +31,7 @@ test.describe('Reactions on stream posts and document comments (po-1223)', { tag
 
   const postsIn = (t) => Number(t.info().annotations.find((a) => a.type === 'posts')?.description ?? 0);
 
-  test('CN-RX-001 (AC-RX-02): reacting to a stream post updates without a reload and toggles cleanly', async ({ primary_user }) => {
+  test('CN-RX-001 (AC-RX-02): reacting to a stream post updates without a reload and toggles cleanly', { tag: ['@po-1223'] }, async ({ primary_user }) => {
     const { page } = primary_user;
     test.skip(postsIn(test) < 1, 'The stream is empty for this account.');
     await page.goto('/stream');
@@ -53,7 +54,7 @@ test.describe('Reactions on stream posts and document comments (po-1223)', { tag
     await expect(post.getByTestId('reaction').filter({ hasText: '🚀' })).toHaveCount(0);
   });
 
-  test('CN-RX-002: ReactionPicker stays within bounds on desktop and mobile (390px)', async ({ primary_user }) => {
+  test('CN-RX-002: ReactionPicker stays within bounds on desktop and mobile (390px)', { tag: ['@po-1223'] }, async ({ primary_user }) => {
     const { page } = primary_user;
     test.skip(postsIn(test) < 1, 'The stream is empty for this account.');
 
@@ -81,32 +82,28 @@ test.describe('Reactions on stream posts and document comments (po-1223)', { tag
     }
   });
 
-  test('CN-RX-003 (AC-RX-01): reacting via document comment API reflects in Comments UI', async ({ primary_user }) => {
-    const { page } = primary_user;
-    test.skip(postsIn(test) < 1, 'The stream is empty for this account.');
-    await page.goto('/stream');
-    const post = page.getByTestId('stream-post').first();
-    await post.getByTestId('stream-open').click();
+  test('CN-RX-003 (AC-RX-01): a reaction on a document comment shows in the comments panel and toggles off', { tag: ['@po-1223'] }, async ({ primary_user, commonFunction }) => {
+    const { page, collaboratorsApi: api } = primary_user;
+    test.skip(!(await api.canCreateNests()), 'This account may not create nests here.');
+    const nest = await api.createNest(commonFunction.generateEntityName('comment-react'), 'Stream suite (safe to delete)');
+    try {
+      const doc = await api.createDoc(nest.id, { title: 'Harbour Notes', content: '# Harbour Notes\n\nThe harbour opens at dawn.\n' });
+      await api.addComment(nest.id, doc.id, 'Is dawn still right in winter?');
 
-    const panel = page.getByTestId('annotations-panel');
-    const panelVisible = await panel.isVisible().catch(() => false);
-    test.skip(!panelVisible, 'Comments panel is not visible for the first stream document.');
+      const comments = new DocumentCommentsPage(page);
+      const panel = page.getByTestId('annotations-panel');
+      await comments.openRail(nest.id, doc.id);
+      await panel.getByTestId('reaction-add').click();
+      await page.getByTestId('reaction-picker').getByRole('button', { name: 'React with 👍' }).click();
 
-    const addTrigger = panel.getByTestId('reaction-add').first();
-    const hasComment = await addTrigger.isVisible().catch(() => false);
-    test.skip(!hasComment, 'No existing comment on the first stream document.');
-
-    await addTrigger.click();
-    const picker = page.getByTestId('reaction-picker');
-    await expect(picker).toBeVisible();
-    await picker.getByRole('button', { name: 'React with 👍' }).click();
-
-    const chip = panel.getByTestId('reaction').filter({ hasText: '👍' }).first();
-    await expect(chip).toBeVisible();
-    await expect(chip).toHaveAttribute('aria-pressed', 'true');
-
-    // Toggle back off to keep the document clean.
-    await chip.click();
-    await expect(panel.getByTestId('reaction').filter({ hasText: '👍' })).toHaveCount(0);
+      const chip = panel.getByTestId('reaction').filter({ hasText: '👍' });
+      await expect(chip).toHaveAttribute('aria-pressed', 'true');
+      await comments.openRail(nest.id, doc.id);
+      await expect(chip).toHaveAttribute('aria-pressed', 'true');
+      await chip.click();
+      await expect(chip).toHaveCount(0);
+    } finally {
+      await api.deleteCreatedNests().catch(() => {});
+    }
   });
 });
