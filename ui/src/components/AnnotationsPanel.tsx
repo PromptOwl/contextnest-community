@@ -458,7 +458,9 @@ export function AnnotationsPanel({
           <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
           <span>
             Resolved by{" "}
-            <span className="font-medium">{t.resolvedBy}</span>
+            <span className="font-medium" title={t.resolvedBy}>
+              {displayNameFor(t.resolvedBy, members)}
+            </span>
             {t.resolvedAt && <> · {when(t.resolvedAt)}</>}
           </span>
         </div>
