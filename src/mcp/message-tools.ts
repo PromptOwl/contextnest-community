@@ -44,6 +44,7 @@ import { searchAcrossNests, searchChannelMessages, type SearchResult } from "../
 import { lookupMessage, type MessageLookup } from "../channels/message-routes.js";
 import { mentionsLine } from "../channels/post-message.js";
 import { READ_ONLY_KEY_REFUSAL } from "./channel-tools.js";
+import { streamToolEnabled } from "./stream-tool.js";
 import { toolError, type McpToolContext, type ToolResult } from "./tools.js";
 
 export const MESSAGE_TOOL_DEFINITIONS = [
@@ -199,6 +200,9 @@ export async function runMessageTool(toolName: string, args: Record<string, any>
         // 1. Stream post: `${nestId}:${nodeId}@${version}` (po-1223, AC-RX-03).
         const streamTarget = parseStreamItemId(rawTarget);
         if (streamTarget) {
+          if (!streamToolEnabled()) {
+            return toolError("The document stream is not enabled on this server (EXPERIMENTAL_DOC_STREAM).", "UNAUTHORIZED_ACTION");
+          }
           if (!ctx.crossNest && streamTarget.nestId !== ctx.nestId) {
             return toolError("Stream post not found", "DOCUMENT_NOT_FOUND");
           }

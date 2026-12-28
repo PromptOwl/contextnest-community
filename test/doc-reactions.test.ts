@@ -272,6 +272,24 @@ describe("po-1223 document comment and stream post reactions", () => {
     });
   }
 
+  it("MCP refuses a reaction on a stream post while the stream is off, and still takes one on a comment", async () => {
+    const ctx = { nestId, userId: alice.userId, userEmail: alice.email, capability: "write" as const, crossNest: false };
+    const act = (action: string, message: string) => runMessageTool("context_message", { action, message, emoji: "👀" }, ctx);
+    process.env.EXPERIMENTAL_DOC_STREAM = "false";
+    try {
+      expect((await post("/me/stream/reactions", { item_id: streamItemV2, emoji: "👀" }, alice)).status).toBe(404);
+      for (const action of ["react", "unreact"]) {
+        const refused = await act(action, streamItemV2);
+        expect(refused.isError).toBe(true);
+        expect(refused.text).toContain("document stream is not enabled");
+      }
+      expect((await act("react", commentId)).isError).toBeFalsy();
+      expect((await act("unreact", commentId)).isError).toBeFalsy();
+    } finally {
+      process.env.EXPERIMENTAL_DOC_STREAM = "true";
+    }
+  });
+
   it("counts every reaction on a page of stream posts, past 10,000 rows", async () => {
     const posts = 60;
     const each = MAX_REACTIONS_PER_MESSAGE;
