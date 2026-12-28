@@ -1,5 +1,23 @@
 # @promptowl/contextnest-community
 
+## 4.7.0
+
+### Minor Changes
+
+- First-run onboarding starts with your website. A new person enters a website and a role, watches the site being read, checks up to five facts, and asks Hootie a question. Then they pick what the nest is for, add more sources, connect an AI tool and invite a reviewer. A person without a website can skip that step. MCP and API keys are under Advanced. The new setting `ONBOARDING_SOURCE_BUTTONS` (`github`, `gdrive`) adds source buttons to the "Add more sources" step. By default the step shows only Upload files.
+- Email a nest. A new member gets a welcome email for the nest. People can email the nest, and Hootie answers by email. Notifications go out as gated emails and digests, with an unsubscribe page and an Email section on Your Account. A nest owner can turn email replies on or off for each nest.
+
+  Apps that sign in with ContextNest (OAuth) can use the REST API and the nest deep link `/mcp/nests/<id>`. An app always reaches a nest as the person is in it. A server admin's app does not get the admin override, on REST or on MCP.
+
+  `context_ask_nest`, `context_nest_email` and `context_init` are available on `/mcp`, and `/index` and `nest_index` include `me`.
+
+### Patch Changes
+
+- Less database work on three busy paths. The dashboard and the MCP nest index count documents once per document instead of once per version, and only for the caller's nests; the counts do not change. Access to a nest is looked up once per request instead of up to a dozen times; any change made in the request is seen at once. A browser session's "last active" time is written at most every 5 minutes instead of on every request, so the Teammates page can show a time up to 5 minutes old.
+- My Work finds the tasks assigned to you through an index, without reading every document in every nest you can see. The list does not change. Tasks that exist before the upgrade are indexed once when the server starts.
+- The document list and `context_list` read the status, author, collaborators and last editor of each document from an index, not from every version row of the nest. The output does not change. On Postgres the index is built in the background at startup, so a large server can take longer to start once after the upgrade.
+- In a governed nest, an app page runs only its approved version. This applies to a view frame, the hosted page, `?format=raw` and public links. A draft or pending version is not served as a page: `?v=` for that version returns "Version not found". A page that nobody has approved yet shows "This page is waiting for review" and runs no code. You can still read and edit the draft as text in the editor and in version history.
+
 ## 4.6.0
 
 ### Minor Changes
@@ -68,7 +86,7 @@
 - Security fix: the billing confirm (`409 billing_confirm`) no longer looks up the email address of a person named only by `user_id`. Before this fix, a nest or team admin could send any user id and get back that person's email address, and learn that the account exists. Now a grant by `user_id` answers `email: null`, the same as a random id. A role change on someone the caller can already see (a collaborator row, a team roster, an access request) still names that person. `PATCH /teams/:id/members/:userId` for a person who is not on the team now answers `404` before the confirm.
 - A custom Date field on a board card now shows the year when the date is not in the current year, for example "Mar 15, 2027". The built-in Due date already did this. A date in the current year still shows as "Mar 15".
 - My Work now puts the change open beside the list in the URL, as `/my-work?review=<nest id>:<node id>`. A reviewer can copy the link and send it to a colleague, and the link opens My Work on that change. Back returns to the change opened before. The change that My Work opens by itself on a wide screen does not add a Back step.
-- The nest agent's first message in a new channel no longer shows a broken link card, `[[ ]] · not available`, under it. That message tells people they can "link a document with [[]]". A blank `[[ ]]` in any message now names no document, so Nest shows no card for it.
+- The nest agent's first message in a new channel no longer shows a broken link card, `[[ ]] · not available`, under it. That message tells people they can "link a document with [[]]". A blank `[[]]` in any message now names no document, so Nest shows no card for it.
 - A reviewer can no longer publish an author's newer version without reading it. Before, when you came back to an open review after the author had saved again, the pane changed to the newer version without a warning, and Publish published it. Now Publish sends the version you first read. If a newer version arrives, a notice names both versions, and Publish stays off until you choose "Review vN". When the server refuses a Publish because the document changed, you can still publish the new version right away, as before.
 - Chat → Agents now names the person who stopped a run, for example "stopped by Dana Okafor", when the stop comes through the MCP tool `context_channels` with `action: "stop"`. Before, it showed the person's email address to everyone who could read the thread. A stop from the Stop button already showed the name.
 - The "Link to a document" dialog lists only documents. Before this fix, it also listed chat channels such as #general. The same dialog is used for a task's "Add related" and for "Choose the reader home document".

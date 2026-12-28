@@ -1,9 +1,10 @@
 # Default distill ontology
 
 This document is the prompt the server's "Distill a site or repo" uses. The
-server copies it into your nest the first time you distill, and reads it from
-your nest every time after that. Edit it here to change what a distill
-extracts. Every edit is versioned, like any other document.
+server copies it into your nest the first time you distill, and follows the
+approved version in your nest after that. Edit it here to change what a
+distill extracts: an edit counts once it is approved. Every edit is versioned,
+like any other document.
 
 ## What to produce
 

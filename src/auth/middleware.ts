@@ -54,6 +54,10 @@ export type AuthEnv = {
     /** Caller attribution for this request, once a route has validated it —
      *  read by the activity-trace middleware. */
     clientMetadata?: Record<string, string | number | boolean | undefined>;
+    /** The X-CN-Via-View header of a write a live view's bridge sent, once
+     *  viewWriteGuard (src/views/guard.ts) has re-checked it. Recorded on the
+     *  version and on an annotation comment (client.via_view). */
+    viaView?: string;
   };
 };
 

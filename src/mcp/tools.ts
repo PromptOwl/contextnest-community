@@ -9,7 +9,7 @@ import type {
 import { getDb } from "../db/client.js";
 import { isHidden as isSurfaceHidden } from "../surfaces/draft-visibility.js";
 import { approvedReadableBody } from "../nodes/readable-body.js";
-import { parseDocument } from "@promptowl/contextnest-engine";
+import { parseDocument, isArchived } from "@promptowl/contextnest-engine";
 import * as stewardship from "../governance/stewardship-service.js";
 import * as reviews from "../governance/review-service.js";
 import * as teams from "../governance/teams-service.js";
@@ -55,7 +55,7 @@ import {
   submitReviewVerdict,
   proposeEdit,
 } from "../governance/org-contribution.js";
-import { listBoards } from "../nests/board-service.js";
+import { listBoards, rankColumn } from "../nests/board-service.js";
 import { listBoardItems } from "../nests/board-items.js";
 import { bulkUpdateNodes } from "../nodes/bulk-update.js";
 import { bulkMoveNodes, bulkDeleteNodes, type BulkActionResult } from "../nodes/bulk-actions.js";
@@ -100,6 +100,9 @@ import { config } from "../config.js";
 import {
   createNode,
   updateNode,
+  metadataOfRaw,
+  runnableKeys,
+  storedConstruct,
   deleteNode,
   deleteFolder,
   moveNode,
@@ -130,10 +133,10 @@ import {
   type FieldDefinition,
 } from "../nodes/custom-fields.js";
 import { readIndexedNodes } from "../nodes/node-index.js";
-import { AppError, BillingConfirmError, PlanLimitError } from "../shared/errors.js";
+import { AppError, BillingConfirmError, PlanLimitError, VersionConflictError } from "../shared/errors.js";
 import { billingConfirmed, confirmBillingToolField, BILLING_CONFIRM_TOOLS } from "../auth/seats.js";
-import { asThreads, flatThreadRoot, nodeCommentsGate, postFlatComment, readNodeComments, threadNodeId } from "../annotations/node-comments.js";
-import { resolveComment as resolveFlatComment } from "../governance/comment-service.js";
+import { listCommentThreads, resolveComment as resolveFlatComment } from "../governance/comment-service.js";
+import { flatThreadRoot, postFlatComment, threadNodeId } from "../annotations/node-comments.js";
 import { withNodeWriteLock, nodeWriteKey } from "../shared/node-write-lock.js";
 import {
   parseTaskFieldsFilter,
@@ -160,6 +163,8 @@ import { AGENT_ADMIN_TOOL_NAMES, AGENT_READ_TOOL_NAMES, isAgentTool, runAgentToo
 import { isMetacognitionTool, runMetacognitionTool } from "./metacognition-tools.js";
 import { SURFACES_ADMIN_TOOL_NAMES, SURFACES_READ_TOOL_NAMES, isSurfacesTool, runSurfacesTool } from "./surfaces-tools.js";
 import { PUBLIC_LINK_TOOL_DEFINITIONS, PUBLIC_LINK_TOOL_NAMES, isPublicLinkTool, runPublicLinkTool } from "./public-link-tools.js";
+import { TOOL_CLASSIFICATION } from "./annotations.js";
+import { handleDistillTool, isDistillTool } from "./distill-tools.js";
 import { MODEL_ROUTE_TOOL_DEFINITIONS, MODEL_ROUTE_TOOL_NAMES, isModelRouteTool, runModelRouteTool } from "./model-route-tools.js";
 import { isChannelTool, runChannelTool } from "./channel-tools.js";
 import { CHAT_READ_TOOL_NAMES, isChatTool, runChatTool } from "./chat-tools.js";
@@ -171,6 +176,7 @@ import { OPENS_ON_TOOL, runOpensOnTool } from "./opens-on-tool.js";
 import { EMAIL_SETTINGS_TOOL, NEST_EMAIL_TOOL, runEmailSettingsTool, runNestEmailTool } from "./nest-email-tool.js";
 import { isNestStreamTool, runNestStreamTool } from "./nest-stream-tool.js";
 import { NEST_SETUP_TOOL, runNestSetupTool } from "./nest-setup-tool.js";
+import { MEMORY_RULE_TOOL_NAMES, runMemoryTool as runMemoryRulesTool } from "./memory-rules-tool.js";
 import { CONVERT_TOOL, CONVERT_TOOL_DEFINITION, runConvertTool } from "./convert-tool.js";
 import { linkedNodes, linkedNodesProse } from "../nodes/wiki-embeds.js";
 import { batchedBodyGate, linkedReader, resolveLlmBody, servedBodyFor } from "../nodes/served-body.js";
@@ -182,7 +188,7 @@ import { ASK_NEST_TOOL, askReadOnlyRefusal, isNestAgentTool, runNestAgentTool } 
 import { dropReservedAgent } from "../agents/reserved.js";
 import { isHireTool, runHireTool } from "./hire-tools.js";
 import { channelsHint } from "./channel-tools.js";
-import { channelIdFor, channelPostRefusal, isChannelDoc, parseChannelName } from "../channels/channel-service.js";
+import { channelIdFor, channelPostRefusal, isChannelDoc, isNestMember, parseChannelName } from "../channels/channel-service.js";
 import { messageClient } from "../channels/message-meta.js";
 import { fanOutPostedMessage, mentionsLine } from "../channels/post-message.js";
 import { inviteFields, inviteOfferLine } from "../mentions/invite-offer.js";
@@ -193,7 +199,7 @@ import { setNestVisibility } from "../nests/visibility-service.js";
 import { StreamToolInput, streamToolEnabled, streamToolResult } from "./stream-tool.js";
 import { mcpInputSchema } from "../workflow/agent-event-schema.js";
 import * as systems from "../auth/systems.js";
-import { APP_RECIPE, APP_RECIPE_UPDATE_HINT, appFilesOfView } from "../views/app-recipe.js";
+import { APP_RECIPE, APP_RECIPE_UPDATE_HINT, TASK_APP_RECIPE, appFilesOfView } from "../views/app-recipe.js";
 import {
   accessRequestHint,
   accessTargetTitle,
@@ -300,6 +306,30 @@ function fieldToolError(err: unknown): ToolResult {
         ? "DOCUMENT_NOT_FOUND"
         : "VALIDATION_FAILED";
   return toolError(err.message, code);
+}
+
+/** A board named by id or name, as the caller sees it. Board names aren't
+ *  unique (a shared and a private board can share one), so a name that
+ *  matches several boards is refused, not guessed. */
+async function boardByRef(
+  nestId: string,
+  userId: string,
+  raw: unknown,
+): Promise<{ board: Awaited<ReturnType<typeof listBoards>>[number] } | { error: ToolResult }> {
+  const ref = String(raw ?? "").trim();
+  if (!ref) return { error: toolError("board is required — an id or name from context_boards.", "VALIDATION_FAILED") };
+  const boards = await listBoards(nestId, userId);
+  const byName = boards.filter((b) => b.name.toLowerCase() === ref.toLowerCase());
+  if (!boards.some((b) => b.id === ref) && byName.length > 1) {
+    return {
+      error: toolError(
+        `Several boards are named "${ref}": ${byName.map((b) => `\`${b.id}\``).join(", ")}. Pass the board id.`,
+        "VALIDATION_FAILED",
+      ),
+    };
+  }
+  const board = boards.find((b) => b.id === ref) ?? byName[0];
+  return board ? { board } : { error: toolError(`Board not found: ${ref}`, "DOCUMENT_NOT_FOUND") };
 }
 
 /** A field definition, for prose. */
@@ -498,6 +528,11 @@ export interface McpToolContext {
    * any other caller of handleToolCall gets no contributor reach.
    */
   contributorCredential?: boolean;
+  /** The same, a person's own key for this one nest included: what the distill
+   *  tools ask, whose work stays in the nest. Unset is false. */
+  ownCredential?: boolean;
+  /** Where the call came in; it changes only the words of an answer. */
+  surface?: "nest_mcp" | "hootie";
   /**
    * The credential is not fenced to one nest (no API-key nest scope): the
    * cross-nest reads GET /me/* serve may be answered from this endpoint too
@@ -538,6 +573,8 @@ export const MCP_READ_TOOLS = new Set<string>([
   "context_table_query",
   "context_get",
   "context_list",
+  // Setup › Memory: list and get read; every other action refuses a read-only key itself.
+  "context_memory_rules",
   "context_resolve",
   "context_export",
   "context_comments",
@@ -592,6 +629,10 @@ export const MCP_READ_TOOLS = new Set<string>([
   "nest_index",
   // first-run onboarding reads (PO-1185)
   "context_onboarding",
+  // Distill (PO-1955): the jobs read, and the schedules' list; the handler
+  // refuses its other actions to a read-only key (DISTILL_READ_KEY_TOOL_VIEWS).
+  "context_distill_jobs",
+  "context_distill_schedules",
   // the recipe catalog (PO-1411)
   "context_recipes",
   // workflow-plane read tools (only advertised when the feature flag is on)
@@ -616,11 +657,21 @@ export function toolShape(toolName: string, inputSchema: unknown): Record<string
   const props = (inputSchema as any)?.properties || {};
   const required: string[] = (inputSchema as any)?.required || [];
   const shape: Record<string, z.ZodTypeAny> = {};
+  const checksArgs = Object.hasOwn(TOOL_CLASSIFICATION, toolName) && TOOL_CLASSIFICATION[toolName].checksArgs;
   for (const [key, def] of Object.entries(props) as Array<[string, any]>) {
+    if (checksArgs) {
+      // Advertised as declared, required fields too, and never refused here:
+      // the handler answers a wrong or missing value in its own words.
+      shape[key] = (required.includes(key) ? z.any().catch(undefined) : z.any().optional()).meta(def);
+      continue;
+    }
     let field: z.ZodTypeAny;
     // A string enum validates and advertises its values; a list of
     // non-strings (or an empty one) falls back to a plain string.
-    if (def.type === "string" && Array.isArray(def.enum) && def.enum.length > 0 && def.enum.every((v: unknown) => typeof v === "string"))
+    // An open enum ("x-open-enum") advertises its values but leaves an unknown
+    // one to the tool, which answers it in its own words (context_memory_rules: invalid_action).
+    if (def.type === "string" && Array.isArray(def.enum) && def["x-open-enum"] === true) field = z.string().meta({ enum: def.enum });
+    else if (def.type === "string" && Array.isArray(def.enum) && def.enum.length > 0 && def.enum.every((v: unknown) => typeof v === "string"))
       field = z.enum(def.enum as [string, ...string[]]);
     else if (def.type === "string") field = z.string();
     else if (def.type === "number") field = z.number();
@@ -698,6 +749,12 @@ const TASK_FIELD_PROPERTIES = {
       'Id of the parent node in this nest (e.g. "nodes/launch") — makes this a sub-item. Cycles are refused. null or "" clears it.',
   },
 };
+
+const CONSTRUCT_PROPERTY = {
+  type: "object",
+  description:
+    "Agent and skill nodes only: their Claude Code frontmatter keys, stored as metadata.construct. Keys: name, tools, allowed-tools, reads, writes, mode, drive, source, runs; each a string or a list of strings. drive is one of communication, organization, delegation, observation, setup; runs is local or cloud. At most 4 KB as JSON.",
+} as const;
 
 /** A tool's input schema from the engine catalog, for tools that mirror an op. */
 function engineToolSchema(op: string) {
@@ -850,7 +907,7 @@ export const TOOL_DEFINITIONS = [
           items: { type: "object" },
           maxItems: 100,
         },
-        base_version: { type: "number", description: "The head version you read; a different head is refused as a conflict." },
+        base_version: { type: "integer", description: "The head version you read; a different head is refused as a conflict." },
         submit_review: { type: "boolean", description: "On a governed nest, submit the draft for review." },
         change_note: { type: "string", description: "Version note (max 500 chars)." },
       },
@@ -866,6 +923,7 @@ export const TOOL_DEFINITIONS = [
       properties: {
         title: { type: "string", description: "Title of the node" },
         id: { type: "string", description: "ID of the node" },
+        node_id: { type: "string", description: "Same as id" },
         include_links: {
           type: "boolean",
           description:
@@ -1075,7 +1133,7 @@ export const TOOL_DEFINITIONS = [
     name: "context_create",
     description:
       "Create a new knowledge node in the vault (type \"task\" for a board task; any node may carry assignee/due/priority/parent). To post an HTML page (a deck, dashboard, report or any web page), set type \"artifact\" and put the raw HTML document in `content` — it renders as a page in the web app. The title must not already be in use — these tools resolve documents by title, so a duplicate is refused rather than filed as an unreachable twin. To change an existing document use context_update; to refile it use context_move. The result gives the document's web app link: that is the link to hand a person. " +
-      APP_RECIPE,
+      APP_RECIPE + " " + TASK_APP_RECIPE,
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -1112,6 +1170,12 @@ export const TOOL_DEFINITIONS = [
           description:
             "Custom field values, field key → value (see context_fields for this nest's fields and their types). Validated against the definitions: select takes one option, multi_select a list of options, user an email on the nest, date YYYY-MM-DD, url an http(s) URL, checkbox true/false, number a number. null clears a field. Computed fields (time in status) can't be set.",
         },
+        description: {
+          type: "string",
+          maxLength: 500,
+          description: "One-line summary stored in frontmatter (at most 500 characters).",
+        },
+        construct: CONSTRUCT_PROPERTY,
         ...engineViewProperty("context_create"),
       },
       required: ["title", "content"],
@@ -1187,6 +1251,7 @@ export const TOOL_DEFINITIONS = [
           description:
             'Node id / path (e.g. "nodes/gtm/deals/win-loss-log"). Use instead of title when two nodes share a title or the title is unknown.',
         },
+        node_id: { type: "string", description: "Same as id" },
         content: {
           type: "string",
           description:
@@ -1225,6 +1290,17 @@ export const TOOL_DEFINITIONS = [
           description:
             "Custom field values, field key → value (see context_fields for this nest's fields and their types). Validated against the definitions: select takes one option, multi_select a list of options, user an email on the nest, date YYYY-MM-DD, url an http(s) URL, checkbox true/false, number a number. null clears a field; keys you leave out are untouched. Computed fields (time in status) can't be set.",
         },
+        stage: {
+          type: "string",
+          description:
+            'Tasks: move to this stage (e.g. "doing"). Sets the task\'s stage tag in place; other tags are kept.',
+        },
+        base_version: {
+          type: "integer",
+          description:
+            "The version you last read. The update is refused (conflict: true, current_version) if the document has changed since; read it again and retry.",
+        },
+        construct: { ...CONSTRUCT_PROPERTY, type: ["object", "null"], description: `${CONSTRUCT_PROPERTY.description} Replaces the block whole; null removes it.` },
         ...engineViewProperty("context_update"),
       },
       // Neither is required alone — one of them is (the engine catalog's
@@ -1351,6 +1427,20 @@ export const TOOL_DEFINITIONS = [
         offset: { type: "number", description: "Rows to skip" },
       },
       required: ["board"],
+    },
+  },
+  {
+    name: "context_board_rank",
+    description:
+      "Reorder cards in one column of a saved board: the same merge a live view's drag uses. Name the column by its rank key (\"tag:stage::todo\") and give the ids in the order you want; cards you leave out keep their places, new ones go last. Needs write access.",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        board: { type: "string", description: "Board id or name (see context_boards)" },
+        key: { type: "string", description: 'The column\'s rank key, e.g. "tag:stage::todo"' },
+        order: { type: "array", items: { type: "string" }, description: "Card ids in the new order" },
+      },
+      required: ["board", "key", "order"],
     },
   },
   {
@@ -3361,26 +3451,39 @@ async function runTool(
       // find one node — an id lookup is a direct read, and only a title needs
       // to search.
       let node: ContextNode;
+      // node_id is accepted as id's alias (the name the Memory tools use).
+      const getId = args.id ?? args.node_id;
       try {
         node = await getNodeForCaller(
           nestId,
-          args.title ? { title: args.title } : { id: args.id },
+          args.title ? { title: args.title } : { id: getId },
           ctx.userId,
           userEmail,
         );
       } catch {
+        // A retired (archived) note the caller may read says so, without its
+        // body (Memory §11.13: retrieval excludes archived notes).
+        if (!args.title && getId) {
+          const archived = await getNodeForCaller(nestId, { id: getId }, ctx.userId, userEmail, { includeArchived: true }).catch(() => null);
+          if (archived && isArchived(archived)) {
+            return toolError(`Node ${getId} not found: it is archived (retired). Restore it to read it.`, "DOCUMENT_NOT_FOUND", { archived: true });
+          }
+        }
         // getNodeForCaller THROWS on a miss and on a denied id alike — both
         // answer "Node not found" so probing ids can't map a governed nest.
         // Flagging here is the only place it can be flagged: the call never
         // returns a falsy node, so a post-call guard would be dead code.
         return toolError(
-          `Node not found: ${args.title || args.id}`,
+          `Node not found: ${args.title || getId}`,
           "DOCUMENT_NOT_FOUND",
         );
       }
       const served = await servedBodyFor(ctx, node);
       let body = served?.raw ?? null;
       const draftBody = served?.draft ? body : null;
+      // `whole`: the approved version's raw file is served, so its keys are too.
+      const servedMetadata = served?.whole ? metadataOfRaw(node.id, served.raw) : node.frontmatter.metadata;
+      const construct = storedConstruct(servedMetadata);
       // Board fields describe the task as it stands now, not a body version —
       // tasks skip review, so the live frontmatter is the answer.
       const fields = settableTaskFields(node.frontmatter.metadata);
@@ -3442,6 +3545,7 @@ async function runTool(
         },
         fieldDefs,
       );
+      const metadata = { ...(fieldValues ? { fields: fieldValues } : {}), ...runnableKeys(node.frontmatter.type, servedMetadata) };
       const webUrl = documentWebUrl(ctx.baseUrl, nestId, node.id);
       // A view's app files (PO-1653): the table and page its blocks bind, so
       // an agent can read and edit an app file by file. Prose only, like the
@@ -3471,6 +3575,7 @@ async function runTool(
         // an app and how it opens; the author sets it with the view:app tag.
         node.frontmatter.type === "view" ? viewAppLine(viewAppInfo(node.frontmatter.view, node.frontmatter.tags)) : null,
         appFilesLine,
+        construct ? `**Construct (metadata.construct):** ${JSON.stringify(construct)}` : null,
         taskFieldLines(fields),
         ...describeFields(fieldValues, fieldDefs).map((l) => `**${l.replace(": ", ":** ")}`),
         hasRelations ? `**Relations:**\n${relationsProse(relations!)}` : null,
@@ -3485,10 +3590,11 @@ async function runTool(
       // Open the links in place (PO-1855): the same answer as the page's embeds.
       const linked = args.include_links === true ? await linkedNodes(nestId, body, ctx, linkedReader(ctx)) : null;
       // A link to what the caller can't open says so, never its label.
-      if (linked?.hidden.size) body = maskUnopenableLinks(body, (t) => !linked.hidden.has(t));
+      const mask = (s: string) => (linked?.hidden.size ? maskUnopenableLinks(s, (t) => !linked.hidden.has(t)) : s);
+      body = mask(body);
       return {
         text: `${meta}\n\n---\n\n${body || "(no content)"}${summaries && `\n\n---\n\n${summaries}`}${linked ? `\n\n---\n\n${linkedNodesProse(linked)}` : ""}`,
-        // `body` is the gated one, not node.body — under stewardship that is
+        // `body` is the served one, not node.body — under stewardship that is
         // the APPROVED snapshot, which can be older than the live draft this
         // frontmatter came from. So the payload carries only the fields the
         // prose above already reports, none of which claim to describe a
@@ -3505,10 +3611,13 @@ async function runTool(
             type: node.frontmatter.type || "document",
             tags: node.frontmatter.tags,
             // Custom field values, where they are stored (metadata.fields),
-            // plus computed ones. The catalog's frontmatter carries metadata.
-            ...(fieldValues ? { metadata: { fields: fieldValues } } : {}),
+            // plus computed ones, and an agent or skill's keys from the version
+            // served. The catalog's frontmatter carries metadata.
+            ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
           },
-          body,
+          // The body alone: the text above carries an approved version's whole
+          // stored file, and `ctx pull` writes this one into a document.
+          body: mask(served!.body),
           ...fields,
           ...(hasRelations
             ? {
@@ -3776,17 +3885,26 @@ async function runTool(
         if (at) node = docs.find((n) => n.id === at);
       }
       if (!node) return oneThread ? toolError("Thread not found", "DOCUMENT_NOT_FOUND") : `Node not found: ${args.title || args.id}`;
-      // One read and one gate with REST GET …/comments (PO-2076): read access
-      // (collaborators and stewards read a node's threads before it is
-      // approved, public readers do not), archived, and chat that is off all
-      // answer not found; both comment stores are listed.
-      const nc = await readNodeComments(nestId, node.id, { userId: ctx.userId, userEmail });
-      if (typeof nc === "string") {
+      // Gate by per-node read access. Collaborators/stewards who can read the
+      // node in the UI may also read its comment threads over MCP even when the
+      // document is not yet approved. Public readers remain blocked by
+      // canReadNode until approval. This preserves privacy while letting
+      // collaborators address feedback and resubmit.
+      if (
+        !(await canReadNode(nestId, node.id, ctx.userId, userEmail)) ||
+        (await isArchivedForCaller(nestId, node.id, userEmail))
+      ) {
         return oneThread ? toolError("Thread not found", "DOCUMENT_NOT_FOUND") : `Node not found: ${args.title || args.id}`;
       }
-      const threads = asThreads(nc);
+      // A channel or a conversation while the nest's chat is off (C2): the
+      // same answer REST gives, not found.
+      if ((isChannelDoc(node) || isConversationDoc(node)) && !(await nestChatEnabled(nestId))) {
+        return oneThread ? toolError("Thread not found", "DOCUMENT_NOT_FOUND") : `Node not found: ${args.title || args.id}`;
+      }
+      // Which view an app comment came through: for people added to the nest.
+      const viaView = await isNestMember(nestId, ctx.userId);
       if (oneThread) {
-        const t = threads.find((x) => x.id === oneThread);
+        const t = (await listCommentThreads(nestId, node.id, { viaView })).find((x) => x.id === oneThread);
         if (!t) return toolError("Thread not found", "DOCUMENT_NOT_FOUND");
         const lines = t.comments.map((c) => `- **${c.author}** (${c.createdAt}): ${c.body}`).join("\n");
         const quote = t.anchor?.quote ? `> ${t.anchor.quote.replace(/\n/g, " ")}\n\n` : "";
@@ -3795,6 +3913,8 @@ async function runTool(
           data: { node_id: node.id, title: node.frontmatter.title, thread: t },
         };
       }
+      // Both stores: annotation threads and the flat REST comments.
+      const threads = await listCommentThreads(nestId, node.id, { viaView });
       if (!threads.length)
         return `No comments on "${node.frontmatter.title}".`;
       const openCount = threads.filter((t) => t.status === "open").length;
@@ -3811,7 +3931,11 @@ async function runTool(
           return `${head}\n${quote}${comments}`;
         })
         .join("\n\n");
-      return `# Comments on "${node.frontmatter.title}" — ${threads.length} thread(s), ${openCount} open\n\n${sections}`;
+      return {
+        text: `# Comments on "${node.frontmatter.title}" — ${threads.length} thread(s), ${openCount} open\n\n${sections}`,
+        // The threads as REST lists them (GET …/annotations), for the same reader.
+        data: { node_id: node.id, title: node.frontmatter.title, threads },
+      };
     }
 
     // ── Comments: write half of context_comments ──────────────────────────
@@ -3922,10 +4046,15 @@ async function runTool(
           "DOCUMENT_NOT_FOUND",
         );
       if (!node) return notFound();
-      // The gate every comment read uses (read access, archived, chat that is
-      // off), answered with the same shape as the not-found above: it never
-      // repeats the resolved title, which would confirm what the caller guessed.
-      if (await nodeCommentsGate(nestId, node.id, { userId: ctx.userId, userEmail })) return notFound();
+      if (!(await canReadNode(nestId, node.id, ctx.userId, userEmail))) {
+        // Same shape as the not-found above, and it never repeats the resolved
+        // title — otherwise the refusal confirms what the caller guessed.
+        return notFound();
+      }
+      // Archived for this caller: not found, as in context_comments.
+      if (await isArchivedForCaller(nestId, node.id, userEmail)) return notFound();
+      // A channel or a conversation while the nest's chat is off (C2): not found, as on REST.
+      if ((isChannelDoc(node) || isConversationDoc(node)) && !(await nestChatEnabled(nestId))) return notFound();
       const label = node.frontmatter.title || node.id;
 
       // A channel takes posts — and resolves — from people added to the nest
@@ -3955,8 +4084,8 @@ async function runTool(
         }
       }
 
-      // A thread of the older flat store (REST POST …/comments): replied to
-      // and resolved in that store, as REST does (PO-2076).
+      // A flat comment's thread (REST POST …/comments): replied to and
+      // resolved in that store, as REST does (PO-2076).
       if (flatRoot) {
         if (isResolve) {
           if (args.reopen === true) return toolError("A comment left over REST can't be reopened; leave a new comment instead.", "VALIDATION_FAILED");
@@ -4116,6 +4245,8 @@ async function runTool(
                 folder: args.folder,
                 ...(args.fields !== undefined ? { fields: args.fields } : {}),
                 ...(args.view !== undefined ? { view: args.view } : {}),
+                ...(args.construct !== undefined ? { construct: args.construct } : {}),
+                ...(args.description !== undefined ? { description: args.description } : {}),
               },
             ],
           },
@@ -4145,6 +4276,8 @@ async function runTool(
             ...taskFields,
             ...(args.fields !== undefined ? { fields: args.fields } : {}),
             ...(args.view !== undefined ? { view: args.view } : {}),
+            ...(args.construct !== undefined ? { construct: args.construct } : {}),
+            ...(args.description !== undefined ? { description: args.description } : {}),
           },
           userEmail,
           // publish: false only makes the write stricter (a draft), never looser.
@@ -4181,6 +4314,8 @@ async function runTool(
       return runUploadTool(args, ctx);
 
     case "context_update": {
+      // node_id is accepted as id's alias (the name the Memory tools use).
+      if (args.id === undefined && typeof args.node_id === "string") args.id = args.node_id;
       const node = await resolveTargetNode(ctx, args);
       if (typeof node === "string") return toolError(node, "DOCUMENT_NOT_FOUND");
       // What the caller called it. Mirrors resolveTargetNode's precedence: an
@@ -4207,6 +4342,9 @@ async function runTool(
           { type: "node", id: node.id },
         );
       }
+      if (args.base_version !== undefined && !(Number.isInteger(args.base_version) && args.base_version >= 0)) {
+        return toolError("base_version must be the whole-number version you read (e.g. 4).", "VALIDATION_FAILED");
+      }
       let taskFields: TaskFieldsPatch;
       try {
         taskFields = taskFieldsFromInput(args);
@@ -4230,6 +4368,7 @@ async function runTool(
           nestId,
           node.id,
           {
+            ...(typeof args.stage === "string" ? { stage: args.stage } : {}),
             content: html ? html.content : args.content,
             append: args.append,
             tags: args.tags,
@@ -4241,10 +4380,19 @@ async function runTool(
             ...taskFields,
             ...(args.fields !== undefined ? { fields: args.fields } : {}),
             ...(args.view !== undefined ? { view: args.view } : {}),
+            ...(args.construct !== undefined ? { construct: args.construct } : {}),
           },
           userEmail,
+          args.base_version !== undefined ? { expectHead: args.base_version } : {},
         );
       } catch (err) {
+        if (err instanceof VersionConflictError) {
+          return toolError(
+            versions.conflictMessage(label, args.base_version, err.currentVersion),
+            "VALIDATION_FAILED",
+            { conflict: true, current_version: err.currentVersion },
+          );
+        }
         // Roster / date / priority / parent refusals: a typed tool error the
         // agent can read, the same sentence REST answers 400 with.
         if (err instanceof ValidationError) {
@@ -4641,21 +4789,29 @@ async function runTool(
       return { text: `# Boards\n\n${list}`, data: { boards: data } };
     }
 
-    case "context_board_items": {
-      const ref = String(args.board ?? "").trim();
-      if (!ref) return toolError("board is required — an id or name from context_boards.", "VALIDATION_FAILED");
-      const boards = await listBoards(nestId, userId);
-      // Board names aren't unique (a shared and a private board can share
-      // one), so a name that matches several boards is refused, not guessed.
-      const byName = boards.filter((b) => b.name.toLowerCase() === ref.toLowerCase());
-      if (!boards.some((b) => b.id === ref) && byName.length > 1) {
-        return toolError(
-          `Several boards are named "${ref}": ${byName.map((b) => `\`${b.id}\``).join(", ")}. Pass the board id.`,
-          "VALIDATION_FAILED",
-        );
+    case "context_board_rank": {
+      const found = await boardByRef(nestId, userId, args.board);
+      if ("error" in found) return found.error;
+      const permission = config.AUTH_MODE === "open" ? ("owner" as const) : await resolveNestPermission(nestId, userId);
+      if (permissionLevel(permission) < permissionLevel("write")) {
+        return toolError("You need write access to rank this board.", "UNAUTHORIZED_ACTION");
       }
-      const board = boards.find((b) => b.id === ref) ?? byName[0];
-      if (!board) return toolError(`Board not found: ${ref}`, "DOCUMENT_NOT_FOUND");
+      try {
+        const board = await rankColumn(nestId, found.board.id, userId, { key: args.key, order: args.order });
+        const order = board.config.ranks?.[String(args.key)] ?? [];
+        return {
+          text: `Ranked **${board.name}** column \`${args.key}\`: ${order.length} card${order.length === 1 ? "" : "s"} in order.`,
+          data: { board: board.id, key: args.key, order },
+        };
+      } catch (err) {
+        return fieldToolError(err);
+      }
+    }
+
+    case "context_board_items": {
+      const found = await boardByRef(nestId, userId, args.board);
+      if ("error" in found) return found.error;
+      const board = found.board;
       try {
         const res = await listBoardItems(nestId, board.id, userId, {
           sort: args.sort ?? undefined,
@@ -5698,6 +5854,10 @@ async function runTool(
         return runNestStreamTool(toolName, args, ctx);
       }
       // The nest's Setup page, read (PO-1635): always registered.
+      // Setup › Memory (Memory story 5): rules, and the retire / merge / new proposals.
+      if (MEMORY_RULE_TOOL_NAMES.has(toolName)) {
+        return runMemoryRulesTool(toolName, args, ctx);
+      }
       if (toolName === NEST_SETUP_TOOL) {
         return runNestSetupTool(args, ctx);
       }
@@ -5706,6 +5866,10 @@ async function runTool(
         const doc = await resolveTargetNode(ctx, args);
         if (typeof doc === "string") return toolError(doc, "DOCUMENT_NOT_FOUND");
         return runConvertTool(doc, args, ctx);
+      }
+      // Distill (PO-1955): always registered (mcp/routes.ts).
+      if (isDistillTool(toolName)) {
+        return handleDistillTool(toolName, args, ctx);
       }
       if (isModelRouteTool(toolName)) {
         return runModelRouteTool(toolName, args, ctx);

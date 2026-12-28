@@ -465,7 +465,7 @@ describe("H1 (PO-1728): no argument turns a write into a read", () => {
         // The one exception is a call the classification table itself calls
         // a read, with an action the tool's own schema declares, on a tool
         // that stays inside the nest.
-        const declaredRead = isReadCall(entry.name, args) && !reachesOutside(entry.name) && (args.action === undefined || (declared.action?.enum ?? []).includes(args.action));
+        const declaredRead = isReadCall(entry.name, args) && !reachesOutside(entry.name, args) && (args.action === undefined || (declared.action?.enum ?? []).includes(args.action));
         if (declaredRead && Object.keys(args).every((k) => Object.hasOwn(declared, k))) continue;
         expect([...mcpCalls, ...serverCalls], `${entry.name} ${JSON.stringify(args)} ran: ${out.content}`).toEqual([]);
         expect(out.isError || /^Proposed: /.test(out.content), `${entry.name} ${JSON.stringify(args)}: ${out.content}`).toBe(true);

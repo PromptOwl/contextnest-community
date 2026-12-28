@@ -8,7 +8,8 @@ import { isAgentCaller, writeCredential, type AuthEnv } from "../auth/middleware
 import { engineCache } from "./engine.js";
 import { bulkUpdateNodes } from "./bulk-update.js";
 import { bulkMoveNodes, bulkDeleteNodes } from "./bulk-actions.js";
-import { ValidationError, NotFoundError } from "../shared/errors.js";
+import { ValidationError, NotFoundError, VersionConflictError } from "../shared/errors.js";
+import { submitDraftIfAsked } from "../governance/draft-state.js";
 // SECURITY: `:nodeId` params on these routes become filesystem paths in the
 // engine's storage layer (join(nestRoot, id + ".md"), no containment). A `../`
 // id is rejected up front by the assertSafeNodeId chokepoint mounted on
@@ -21,6 +22,7 @@ import { linkedReader } from "./served-body.js";
 import { trackEvent } from "../telemetry/tracker.js";
 import { getDb } from "../db/client.js";
 import * as versions from "../governance/version-service.js";
+import { titleForNode } from "../governance/title-resolver.js";
 import { reconstructApproved } from "../governance/approved-body.js";
 import * as stewardship from "../governance/stewardship-service.js";
 import * as reviews from "../governance/review-service.js";
@@ -86,9 +88,11 @@ import {
   toNodeResponse,
   bodyOnly,
   withComputedFields,
+  constructOfRaw,
   fieldsOfRaw,
   setStoredFields,
   canSeeEditors,
+  type ConstructBlock,
 } from "./service.js";
 import {
   addRelation,
@@ -328,6 +332,8 @@ nodeRoutes.post("/", async (c) => {
     status?: string;
     schedule?: string;
     model?: string;
+    construct?: ConstructBlock | null;
+    description?: string;
     folder?: string;
     prime?: boolean;
     always_include?: boolean;
@@ -410,6 +416,8 @@ nodeRoutes.post("/", async (c) => {
             status: body.status,
             schedule: body.schedule,
             model: body.model,
+            construct: body.construct,
+            description: body.description,
             folder: body.folder,
             prime: body.prime,
             alwaysInclude: body.always_include,
@@ -433,6 +441,8 @@ nodeRoutes.post("/", async (c) => {
       status: body.status,
       schedule: body.schedule,
       model: body.model,
+      construct: body.construct,
+      description: body.description,
       folder: body.folder,
       prime: body.prime,
       alwaysInclude: body.always_include,
@@ -864,6 +874,7 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
       let approvedRaw = "";
       // Field values are the approved version's too, never the live draft's.
       setStoredFields(response, {});
+      response.construct = undefined;
       try {
         ({ raw: approvedRaw, version: approved } = await reconstructApproved(
           versionManager,
@@ -873,6 +884,7 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
         ));
         response.content = bodyOnly(nodeId, approvedRaw);
         setStoredFields(response, fieldsOfRaw(nodeId, approvedRaw));
+        response.construct = constructOfRaw(nodeId, approvedRaw);
         await withComputedFields(nestId, [response]);
         // A pdf node's `pdf:` block must describe the same version as the
         // body — the approved one, whose binary is what /pdf serves here —
@@ -911,7 +923,7 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
           "Content-Type": "text/markdown; charset=utf-8",
         });
       }
-      return c.json({ node: response });
+      return c.json({ node: response, ...((response as { archived?: unknown }).archived ? { archived: true } : {}) });
     }
     // Nothing approved yet. A public reader never gets here (canReadNode
     // refused them above), but an owner asking for approved_only would fall
@@ -982,7 +994,8 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
       "Content-Type": "text/markdown; charset=utf-8",
     });
   }
-  return c.json({ node: response });
+  // archived: true beside the node (Memory): a retired note says so at the top level.
+  return c.json({ node: response, ...((response as { archived?: unknown }).archived ? { archived: true } : {}) });
 });
 
 // PATCH /nests/:nestId/nodes/:nodeId — greedy catch-all; see the
@@ -1000,6 +1013,7 @@ nodeRoutes.patch("/:nodeId{.+}", async (c) => {
     changeNote?: string;
     schedule?: string;
     model?: string;
+    construct?: unknown;
     prime?: boolean | null;
     always_include?: boolean | null;
     client?: unknown;
@@ -1010,9 +1024,18 @@ nodeRoutes.patch("/:nodeId{.+}", async (c) => {
     parent?: string | null;
     fields?: Record<string, unknown>;
     view?: unknown;
+    /** Compare-and-set: refused (409) unless the head is still this version. */
+    base_version?: number;
+    /** Move a task to this stage (its stage-group tag). */
+    stage?: string;
+    /** Send a draft this write leaves to review. */
+    submit_review?: boolean;
   }>();
   if (body.type !== undefined && typeof body.type !== "string") {
     throw new ValidationError("type must be a string");
+  }
+  if (body.base_version !== undefined && !(Number.isInteger(body.base_version) && body.base_version >= 0)) {
+    throw new ValidationError("base_version must be a whole number");
   }
 
   // Org contributor (CU-wdqcq05rz6): admitted at read tier for this route
@@ -1049,28 +1072,18 @@ nodeRoutes.patch("/:nodeId{.+}", async (c) => {
     });
   }
 
-  // Conflict detection via X-Base-Version header — REST-only contract.
+  // Conflict detection: the X-Base-Version header (REST) or the body's
+  // base_version (MCP-shaped callers, the view bridge). One check, made by
+  // updateNode inside the write lock; the two must agree when both are sent.
   const baseVersionHeader = c.req.header("X-Base-Version");
-  if (baseVersionHeader) {
-    const baseVersion = parseInt(baseVersionHeader, 10);
-    const conflict = await versions.checkConflict(nestId, nodeId, baseVersion);
-    if (conflict.conflict) {
-      console.warn(
-        `[version-conflict] nest=${nestId} node=${nodeId} base=${baseVersion} current=${conflict.currentVersion} updated_by=${conflict.updatedBy ?? "?"}`,
-      );
-      return c.json(
-        {
-          error: "Version conflict",
-          your_version: baseVersion,
-          current_version: conflict.currentVersion,
-          updated_by: conflict.updatedBy,
-          updated_at: conflict.updatedAt,
-          rejected_content: body.content || body.append || null,
-        },
-        409,
-      );
-    }
+  if (baseVersionHeader && !/^\d+$/.test(baseVersionHeader.trim())) {
+    throw new ValidationError("X-Base-Version must be a whole number");
   }
+  const headerBase = baseVersionHeader ? parseInt(baseVersionHeader, 10) : undefined;
+  if (headerBase !== undefined && body.base_version !== undefined && headerBase !== body.base_version) {
+    throw new ValidationError("base_version mismatch: the X-Base-Version header and the body's base_version differ");
+  }
+  const baseVersion = body.base_version ?? headerBase;
 
   const authorEmail = await getUserEmail(c);
 
@@ -1095,10 +1108,14 @@ nodeRoutes.patch("/:nodeId{.+}", async (c) => {
     }
   }
 
-  const { node, version: responseVersion, inviteOffer } = await updateNode(
+  const client = attributeRequest(c, body.client);
+  let updated: Awaited<ReturnType<typeof updateNode>>;
+  try {
+    updated = await updateNode(
     nestId,
     nodeId,
     {
+      stage: body.stage,
       content: body.content,
       append: body.append,
       tags: body.tags,
@@ -1108,21 +1125,59 @@ nodeRoutes.patch("/:nodeId{.+}", async (c) => {
       changeNote: body.changeNote,
       schedule: body.schedule,
       model: body.model,
+      construct: body.construct,
       prime: body.prime,
       alwaysInclude: body.always_include,
-      client: attributeRequest(c, body.client),
+      client,
       type: body.type,
       ...taskFieldsFromInput(body),
       ...customFieldsFromBody(body),
       ...viewFromBody(body),
     },
     authorEmail,
-  );
+    baseVersion !== undefined ? { expectHead: baseVersion } : {},
+    );
+  } catch (err) {
+    if (err instanceof VersionConflictError) {
+      // Who changed it, for the 409 (a read only: the check itself was the lock's).
+      const last = await versions.checkConflict(nestId, nodeId, baseVersion!);
+      console.warn(
+        `[version-conflict] nest=${nestId} node=${nodeId} base=${baseVersion} current=${err.currentVersion} updated_by=${last.updatedBy ?? "?"}`,
+      );
+      return c.json(
+        {
+          error: "Version conflict",
+          message: versions.conflictMessage(await titleForNode(nestId, nodeId), baseVersion, err.currentVersion),
+          your_version: baseVersion,
+          current_version: err.currentVersion,
+          updated_by: last.updatedBy,
+          updated_at: last.updatedAt,
+          rejected_content: body.content || body.append || null,
+        },
+        409,
+      );
+    }
+    throw err;
+  }
+  const { node, version: responseVersion, inviteOffer } = updated;
   const tableRefs = await tableRefReport(nestId, node, c.get("userId"), authorEmail);
+  // Only a caller that asked to submit gets the review answer: the PATCH
+  // response keeps its shape for everyone else.
+  const review = body.submit_review === undefined ? {} : await submitDraftIfAsked({
+    nestId,
+    nodeId: node.id,
+    version: responseVersion,
+    ask: body.submit_review === true,
+    requestedBy: authorEmail,
+    note: body.changeNote,
+    baseUrl: requestBaseUrl(c.req.url),
+    client,
+  });
 
   return c.json({
     node: (await withComputedFields(nestId, [toNodeResponse(node)]))[0],
     version: responseVersion,
+    ...review,
     ...webLinkFields(c, nestId, node.id),
     ...(html ? { notice: htmlWriteNotice(html) } : {}),
     ...(tableRefs ? { table_refs: tableRefs } : {}),

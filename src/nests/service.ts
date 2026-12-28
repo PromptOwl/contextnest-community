@@ -10,7 +10,7 @@ import { resolveNestPath } from "../shared/paths.js";
 import { trackEvent } from "../telemetry/tracker.js";
 import { isLicenseAdminUserId } from "../auth/license.js";
 import { revokeAllHeadlessKeys } from "../auth/headless.js";
-import { isServerAdminUserId, parseOrgDomains } from "../shared/access.js";
+import { contentPermission, isServerAdminUserId, parseOrgDomains, resolveNestAccess } from "../shared/access.js";
 import { ANON_USER_ID } from "../shared/constants.js";
 import { ValidationError, ForbiddenError } from "../shared/errors.js";
 import { assertNotSystemNest, SYSTEM_NEST_SETTING } from "./system-nest-guard.js";
@@ -21,7 +21,7 @@ import { rm } from "fs/promises";
 import type { Nest } from "../shared/types.js";
 import { jsonTextValues, suffixOf } from "../db/sql.js";
 import { ARCHIVED_LIKE, DERIVED_ANNOTATIONS_SUFFIX } from "../nodes/node-index.js";
-import { bareTag, defaultTaskRules, doneTagSet, newNestTaskRules, parseTaskRules, serializeTaskRules, tagNamespace, withStageFlowFrom, type TaskRules } from "../nodes/task-rules.js";
+import { bareTag, defaultTaskRules, doneTagSet, newNestTaskRules, parseTaskRules, serializeTaskRules, stageNamespaceOf, tagNamespace, withStageFlowFrom, type TaskRules } from "../nodes/task-rules.js";
 import { purgeEmailRows } from "../email-nest/schema-ddl.js";
 
 /**
@@ -658,8 +658,8 @@ export async function nestDoneTagSet(nestId: string): Promise<Set<string>> {
     ]) as Promise<Array<{ config_json: string }>>,
   ]);
   const namespaces = new Set<string>();
-  const stage = tagNamespace(rules.default_stage_tag) ?? rules.exclusive_namespaces[0];
-  if (stage) namespaces.add(stage.toLowerCase());
+  const stage = stageNamespaceOf(rules);
+  if (stage) namespaces.add(stage);
   for (const b of boards) {
     try {
       const c = JSON.parse(b.config_json);
@@ -1381,6 +1381,12 @@ export async function getNest(nestId: string): Promise<Nest | null> {
     ((await db.get("SELECT * FROM nests WHERE id = ?", [nestId])) as Nest) ||
     null
   );
+}
+
+/** The nest's name, archived or not, for a person who can open it; else null. */
+export async function openNestName(nestId: string, userId: string): Promise<string | null> {
+  const access = await resolveNestAccess(nestId, userId);
+  return contentPermission(access) !== "none" || access.hasGrant ? ((await getNest(nestId))?.name ?? null) : null;
 }
 
 export async function deleteNest(nestId: string): Promise<void> {

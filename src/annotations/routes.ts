@@ -17,11 +17,11 @@ import {
   resolveHostedNodeId,
 } from "./service.js";
 import { deleteComment, editComment } from "./comment-edits.js";
-import { nodeCommentsGate } from "./node-comments.js";
 import { ARTIFACT_NODE_TYPE, type AnnotationAnchor } from "./types.js";
+import { isArchivedForCaller } from "../nodes/service.js";
 import { requestBaseUrl } from "../shared/base-url.js";
 import { attributeRequest } from "../shared/client-metadata.js";
-import { channelPostRefusal } from "../channels/channel-service.js";
+import { channelPostRefusal, isNestMember } from "../channels/channel-service.js";
 import { messageClient } from "../channels/message-meta.js";
 import { fanOutPostedMessage } from "../channels/post-message.js";
 import { inviteFields } from "../mentions/invite-offer.js";
@@ -59,12 +59,12 @@ annotationRoutes.get("/:nodeId{.+}/annotations", async (c) => {
   const nodeId = getNodeId(c);
   const userId = c.get("userId");
   const userEmail = await resolveCallerEmail(userId);
-  // The gate every comment read shares (PO-2076); this route keeps its own
-  // answers: 403 without read access, 404 when archived or chat is off.
-  const shut = await nodeCommentsGate(nestId, nodeId, { userId, userEmail });
-  if (shut === "unreadable") return c.json({ error: "Access denied" }, 403);
-  if (shut === "gone") throw new NotFoundError("Node not found");
-  return c.json({ threads: await listThreads(nestId, nodeId) });
+  if (!(await canReadNode(nestId, nodeId, userId, userEmail))) {
+    return c.json({ error: "Access denied" }, 403);
+  }
+  if (await isArchivedForCaller(nestId, nodeId, userEmail)) throw new NotFoundError("Node not found");
+  // Which view an app comment came through: for people added to the nest.
+  return c.json({ threads: await listThreads(nestId, nodeId, { viaView: !!userId && (await isNestMember(nestId, userId)) }) });
 });
 
 // POST /nests/:nestId/nodes/:nodeId/annotations — create a thread (anchored or whole-artifact)

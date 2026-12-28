@@ -55,6 +55,8 @@ export interface TurnRequest {
   request?: string;
   /** The turn's writes become proposals on one card. Off: no writes at all. */
   proposes: boolean;
+  /** Only these writing tools are offered (a nest's panel); unset: every one. */
+  writes?: ReadonlySet<string>;
   /** The thread a channel turn was asked in, rendered (ask-nest.ts). */
   conversation?: string;
   /** A nest agent answering instead of Hootie (crew.ts). */
@@ -135,6 +137,7 @@ export async function prepareTurn(r: TurnRequest): Promise<PreparedTurn | null> 
     request: r.request ?? message,
     ...(r.shared ? { shared: true } : {}),
     ...(proposals ? { proposals } : {}),
+    ...(r.writes ? { writesOnly: r.writes } : {}),
     ...(colleagues ? { people: colleagues } : {}),
     ...(r.crew ? { crew: r.crew } : {}),
     // Helpers run as child turns of this one, on its model route (task-provider.ts).

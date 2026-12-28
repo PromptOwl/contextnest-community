@@ -192,7 +192,7 @@ describeTask("task fields over MCP", () => {
     await bad({ due: "2026-02-31" }, /due must be a date/);
     await bad({ due: 20261031 }, /due must be a string or null/);
     await bad({ priority: "p1" }, /priority must be one of/);
-    await bad({ parent: "nodes/nope" }, /doesn't exist/);
+    await bad({ parent: "nodes/nope" }, /parent not found/);
     await bad({ parent: id }, /own parent/);
     // And on create — nothing is written when a field is refused.
     const r = await mcp(owner.apiKey, "context_create", {

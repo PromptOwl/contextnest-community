@@ -10,6 +10,7 @@ import { emailNestDdl, emailNestR2Ddl, emailNestR2Data, EMAIL_NEST_R2_COLUMNS } 
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
 import { DISTILL_JOB_COLUMNS, DISTILL_JOB_SCHEDULE_COLUMNS, DISTILL_JOB_SCHEDULE_INDEX, DISTILL_SCHEDULE_COLUMNS, DISTILL_SCHEDULES_DDL } from "../distill/schema-ddl.js";
 import { CONNECTIONS_DDL } from "../connections/schema-ddl.js";
+import { MEMORY_COLUMNS, MEMORY_DDL } from "../memory/schema-ddl.js";
 import { controlRoomLedgerIndexesAndBackfill } from "./control-room-ddl.js";
 import { runTotals } from "../workflow/run-totals.js";
 import { ORPHAN_CHAT_MEMBERSHIPS_BACKFILL } from "../chat/orphan-memberships.js";
@@ -3253,6 +3254,17 @@ export function runMigrations(db: Database.Database): void {
     const have = new Set((db.prepare("PRAGMA table_info(user_onboarding)").all() as Array<{ name: string }>).map((c) => c.name));
     if (!have.has("recipe_pick")) db.exec("ALTER TABLE user_onboarding ADD COLUMN recipe_pick TEXT");
     recordMigration("126_onboarding_recipe_pick");
+  }
+
+  // 127: Memory rules (one Memory screen). Shared DDL with Postgres
+  //   (src/memory/schema-ddl.ts): the rules, the nest budget and cap, the
+  //   ledger; a digest's lines on its deletion request; a distill's source nest.
+  if (!hasMigration("127_memory_rules")) {
+    db.transaction(() => {
+      db.exec(MEMORY_DDL);
+      addColumnsIfMissing(db, MEMORY_COLUMNS);
+    })();
+    recordMigration("127_memory_rules");
   }
 
   // 128: covering index for the document list reads (PO-2058). The status,

@@ -9,10 +9,9 @@ export const meta: PageMeta = {
   icon: Inbox,
   order: 2,
   group: "work",
-  // Things waiting on the user — the one-row read's total plus the tasks
-  // assigned to them is the badge.
+  // Things waiting on the user: the count read's totals (PO-2078).
   badge: {
-    options: () => reads.myWork({ limit: 1 }),
+    options: () => reads.myWorkCount(),
     count: (d) => waitingOnMeCount(d),
     tone: "primary",
   },

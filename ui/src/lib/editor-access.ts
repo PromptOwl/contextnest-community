@@ -25,6 +25,10 @@ export interface EditorAccessInput {
   nodeRoles: string[];
   /** Caller's share grant on this document, if any. */
   grant: "read" | "write" | null;
+  /** Caller is a person added to the nest (GET /nests/:id `member` — owner,
+   *  collaborator, team member, or steward; false for visibility-only
+   *  readers and server admins acting solely via override). */
+  isMember?: boolean;
   /** Nest is archived — forces read-only regardless of role, mirroring
    *  deriveNestCaps' early return in lib/nest-caps. */
   isArchived?: boolean;
@@ -36,6 +40,7 @@ export interface EditorAccess {
   isViewOnly: boolean;
   isReviewerOnly: boolean;
   canEditContent: boolean;
+  canComment: boolean;
 }
 
 export function resolveEditorAccess(input: EditorAccessInput): EditorAccess {
@@ -47,6 +52,7 @@ export function resolveEditorAccess(input: EditorAccessInput): EditorAccess {
     nestStewards,
     nodeRoles,
     grant,
+    isMember,
     isArchived,
   } = input;
 
@@ -88,6 +94,21 @@ export function resolveEditorAccess(input: EditorAccessInput): EditorAccess {
     !nodeRoles.includes("editor") &&
     !hasAdminApprove;
 
+  // Commenting is a read-tier action on the server (app.ts isAnnotationAction
+  // / isCommentAction), not an edit action — read collaborators, reviewer/
+  // viewer stewards, and share grantees all comment. Visibility-only readers
+  // (non-members on a public/org nest with no grant or steward row) do not.
+  const canComment = isArchived
+    ? false
+    : isOwner ||
+      isAdmin ||
+      permission === "owner" ||
+      permission === "admin" ||
+      permission === "write" ||
+      !!isMember ||
+      nodeRoles.length > 0 ||
+      !!grant;
+
   // Authoring controls (tag editor, type picker, the editing surface). Distinct
   // from isViewOnly: a reviewer or viewer steward can hold write access to the
   // nest — they may approve or comment here, never author.
@@ -97,5 +118,6 @@ export function resolveEditorAccess(input: EditorAccessInput): EditorAccess {
     isViewOnly,
     isReviewerOnly,
     canEditContent: !isViewOnly && !isReviewerOnly,
+    canComment,
   };
 }

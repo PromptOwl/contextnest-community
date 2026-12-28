@@ -7,9 +7,8 @@
  * never reached an agent (S01 had 35 REST comments, MCP showed none), and a
  * comment posted with MCP context_comment never reached REST GET …/comments.
  *
- * Both reads now go through one function (annotations/node-comments.ts) with
- * one access gate: canReadNode (which also keeps a non-member server admin out
- * of chat), archived, and chat-off.
+ * Both reads return both stores, and a flat comment's thread can be replied
+ * to and resolved over MCP.
  *
  *   EX-1  a REST-posted comment appears in MCP context_comments
  *   EX-2  an MCP-posted comment appears in REST GET …/comments
@@ -17,7 +16,6 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { setupTestEnv, createTestApp, registerUser, jsonRequest, resetAuthRateLimit } from "./helpers.js";
-import { asFlatComments } from "../src/annotations/node-comments.js";
 
 type User = { apiKey: string; userId: string; email: string };
 
@@ -143,6 +141,15 @@ describe("a REST comment's thread works over MCP", () => {
     expect(rows.find((c) => c.id === rootId)).toMatchObject({ status: "resolved", resolvedBy: owner.email });
   });
 
+  it("flat thread: a read-only collaborator resolves it over MCP, as REST allows; it can't be reopened", async () => {
+    const posted = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${FLAT}/comments`, { body: "viewer closes this" }, owner.apiKey);
+    const rootId = posted.data.comment.id as string;
+    expect(await callTool(app, mcp, "context_resolve_comment", { thread: rootId }, viewer.apiKey)).toContain("Resolved");
+    expect(await callTool(app, mcp, "context_resolve_comment", { thread: rootId, reopen: true }, viewer.apiKey)).toContain("can't be reopened");
+    const rows = (await restComments(FLAT, owner)).data.comments as Array<any>;
+    expect(rows.find((c) => c.id === rootId)).toMatchObject({ status: "resolved", resolvedBy: viewer.email });
+  });
+
   it("flat thread: a caller who cannot read the node can neither reply nor resolve", async () => {
     const posted = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${DRAFT}/comments`, { body: "draft gate" }, owner.apiKey);
     const rootId = posted.data.comment.id as string;
@@ -151,28 +158,6 @@ describe("a REST comment's thread works over MCP", () => {
     const rows = (await restComments(DRAFT, owner)).data.comments as Array<any>;
     expect(rows.map((c) => c.body)).not.toContain("sneak");
     expect(rows.find((c) => c.id === rootId).status).toBe("open");
-  });
-});
-
-describe("asFlatComments", () => {
-  it("leaves out a deleted channel message, and its replies hang off the first one kept", () => {
-    const flat = asFlatComments({
-      flat: [],
-      threads: [
-        {
-          id: "t1", nestId: "n", nodeId: "nodes/channels/ops", snapshotVersion: null, anchor: null, status: "open",
-          createdBy: "a@x", createdAt: "2026-12-23 10:00:00.000", resolvedBy: null, resolvedAt: null,
-          comments: [
-            { id: "m1", author: "a@x", body: "", createdAt: "2026-12-23 10:00:00.000", deleted: true },
-            { id: "m2", author: "b@x", body: "still here", createdAt: "2026-12-23 10:01:00.000" },
-            { id: "m3", author: "c@x", body: "reply", createdAt: "2026-12-23 10:02:00.000" },
-          ],
-        },
-      ],
-    });
-    expect(flat.map((c) => c.id)).toEqual(["m2", "m3"]);
-    expect(flat[0].parentId).toBeUndefined();
-    expect(flat[1].parentId).toBe("m2");
   });
 });
 
@@ -205,10 +190,16 @@ describe("access parity: one gate on both surfaces", () => {
   });
 
   it("access: an archived node answers not found to a reader on both surfaces", async () => {
+    const rootId = (await restComments(APPROVED, owner)).data.comments.find((c: any) => c.body === REST_NOTE).id as string;
     expect((await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${APPROVED}/archive`, {}, owner.apiKey)).status).toBeLessThan(300);
     expect((await restComments(APPROVED, viewer)).status).toBe(404);
     const text = await mcpComments(APPROVED, viewer);
     expect(text).not.toContain(REST_NOTE);
     expect(text).not.toContain(MCP_NOTE);
+    expect(await callTool(app, mcp, "context_comment", { thread: rootId, body: "late" }, viewer.apiKey)).toMatch(/not found/i);
+    expect(await callTool(app, mcp, "context_resolve_comment", { thread: rootId }, viewer.apiKey)).toMatch(/not found/i);
+    const rows = (await restComments(APPROVED, owner)).data.comments as Array<any>;
+    expect(rows.map((c) => c.body)).not.toContain("late");
+    expect(rows.find((c) => c.id === rootId).status).toBe("open");
   });
 });
