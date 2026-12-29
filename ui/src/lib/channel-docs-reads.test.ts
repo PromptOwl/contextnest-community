@@ -109,6 +109,13 @@ describe("document reads and channel nodes", () => {
     expect(c.recent.map((r) => r.id)).toEqual(["nodes/channels/meeting-notes", "nodes/launch-plan"]);
   });
 
+  it("po-1998 EX-1: tag names come with the census, channel-only tags included, without /overview", async () => {
+    setChannelsOn(true);
+    const res = await qc.fetchQuery(reads.census(NEST));
+    expect(res.tagNames).toEqual(["archived", "channel", "gtm"]);
+    expect(calls.some((c) => c.includes("/overview"))).toBe(false);
+  });
+
   it("someone who is not on the nest keeps the nodes as documents", async () => {
     setChannelsOn(true);
     member = false;

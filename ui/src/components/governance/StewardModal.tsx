@@ -124,7 +124,7 @@ export function StewardModal({
             const list = Array.isArray(res?.nodes) ? res.nodes : [];
             setNodes(list as Array<{ id: string; title: string }>);
           })
-        : qc.fetchQuery(reads.tags(nestId)).then((list) => {
+        : qc.fetchQuery(reads.census(nestId)).then(({ tagNames: list }) => {
             if (cancelled) return;
             setTags(list);
             // No tags means tag scope can never be satisfied — drop back to

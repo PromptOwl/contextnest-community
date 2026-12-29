@@ -1678,8 +1678,8 @@ export function DocumentEditor({
   }, [tagInput, tags]);
 
   // Nest tag vocabulary for the tag field's suggestions (cached reference read).
-  const { data: nestTags } = useQuery({ ...reads.tags(nestId), enabled: !!nestId && canEditContent });
-  const suggestedTags = useMemo(() => tagSuggestions(nestTags ?? [], tags), [nestTags, tags]);
+  const { data: nestCensus } = useQuery({ ...reads.census(nestId), enabled: !!nestId && canEditContent });
+  const suggestedTags = useMemo(() => tagSuggestions(nestCensus?.tagNames ?? [], tags), [nestCensus, tags]);
 
   // Save just the tags where that publishes cleanly (CU-wdqcq02a1q). Saves run
   // one at a time off the latest base version, so quick clicks don't conflict.
