@@ -71,7 +71,7 @@ export class PayloadTooLargeError extends AppError {
 /** A role change would take the server past its pricing plan (402). */
 export class PlanLimitError extends AppError {
   constructor(
-    public limit: "users" | "subscribers" | "account_owners",
+    public limit: "users" | "account_owners",
     public max: number,
     message: string,
   ) {
@@ -95,6 +95,15 @@ export class ConflictError extends AppError {
   constructor(message: string) {
     super(409, message);
     this.name = "ConflictError";
+  }
+}
+
+/** The node's head moved past the version the caller saw (a compare-and-set
+ *  write's `base_version` / expectHead). Carries the head it found. */
+export class VersionConflictError extends ConflictError {
+  constructor(message: string, public currentVersion: number) {
+    super(message);
+    this.name = "VersionConflictError";
   }
 }
 

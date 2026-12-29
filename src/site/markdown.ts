@@ -14,6 +14,7 @@
 import MarkdownIt from "markdown-it";
 type Token = ReturnType<MarkdownIt["parse"]>[number];
 import { contextLinkTarget } from "@promptowl/contextnest-engine";
+import { CANT_OPEN_ONE, checklistLinkLines, linkNodeId } from "../shared/linked-lines.js";
 
 export interface Heading {
   level: number;
@@ -123,6 +124,24 @@ export function rewriteDocumentLinks(body: string, resolve: (target: string) => 
         return url ? `[${label}](${url}${frag})` : label;
       }),
   );
+}
+
+/**
+ * A checklist line that is only a `[[link]]` the reader can't open (a task
+ * PO-1854 made, written `- [ ] [[id|title]]`) shows "1 item you can't open"
+ * instead of its label: the label is the task's title (PO-1855 EX-19). Other
+ * links keep PO-1641's rule (their written label).
+ */
+export function maskUnopenableTaskLines(body: string, canOpen: (target: string) => boolean): string {
+  return body.replace(checklistLinkLines(), (line, prefix: string, inner: string) =>
+    canOpen(linkNodeId(inner)) ? line : `${prefix}${CANT_OPEN_ONE}`,
+  );
+}
+
+/** Every `[[link]]` `canOpen` refuses, in a task line or not, as "1 item you
+ *  can't open": for an agent told that hidden links are never named. */
+export function maskUnopenableLinks(body: string, canOpen: (target: string) => boolean): string {
+  return body.replace(/\[\[([^[\]\n]+)\]\]/g, (link, inner: string) => (canOpen(linkNodeId(inner)) ? link : CANT_OPEN_ONE));
 }
 
 export function renderMarkdown(

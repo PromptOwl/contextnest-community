@@ -8,6 +8,7 @@
  *   POST /onboarding/dismiss                  Skip / Done
  *   POST /onboarding/reopen                   "Getting started" on Home
  *   POST /onboarding/nest      {name?}        "Create my nest" (idempotent)
+ *   POST /onboarding/recipe    {recipe}       "Pick what this nest is for" (once)
  *   GET  /onboarding/connection?nest_id=&since=   the connect proof
  *   POST /onboarding/distill   {nest_id, url} start a distill
  *   GET  /onboarding/distill/:jobId           its progress
@@ -19,6 +20,7 @@ import { personalGate } from "../auth/personal-gate.js";
 import { requestBaseUrl } from "../shared/base-url.js";
 import { credentialMayContribute } from "../governance/org-contribution.js";
 import {
+  applyMyNestRecipe,
   assertCanReadNest,
   connectionEvidence,
   createMyNest,
@@ -38,7 +40,7 @@ onboardingRoutes.use(
     what: "onboarding",
     // /slack/start begins an install, so it counts as a write although it is a GET.
     writes: (c) => c.req.method !== "GET" || c.req.path.endsWith("/slack/start"),
-    createsContent: (c) => c.req.method === "POST" && /\/(nest|distill)$/.test(c.req.path),
+    createsContent: (c) => c.req.method === "POST" && /\/(nest|distill|recipe)$/.test(c.req.path),
   }),
 );
 
@@ -77,6 +79,19 @@ onboardingRoutes.post("/nest", async (c) => {
     // A recipe applies only to a nest this call makes: say so when it was not.
     const ignored = recipe && !nest.created ? { recipe_ignored: "You already have a nest, so the recipe was not applied. Apply it with POST /surfaces/seeds/apply." } : {};
     return c.json({ nest, ...ignored, state: await getOnboardingState(c.get("userId"), requestBaseUrl(c.req.url)) }, nest.created ? 201 : 200);
+  } catch (err) {
+    return fail(c, err);
+  }
+});
+
+// The first run's recipe step: the recipe goes on the nest "Create my nest"
+// made, after its first drafts (PO-1411 recipes, applied later in the flow).
+onboardingRoutes.post("/recipe", async (c) => {
+  try {
+    if (!credentialMayContribute(c)) return c.json({ error: "Setting up your nest needs your own full credential (a browser session or a read-write key)." }, 403);
+    const b = (await c.req.json().catch(() => ({}))) as { recipe?: unknown };
+    const out = await applyMyNestRecipe(c.get("userId"), parseRecipeRef(b.recipe), c.get("apiKeyId") ?? null);
+    return c.json({ ...out, state: await getOnboardingState(c.get("userId"), requestBaseUrl(c.req.url)) });
   } catch (err) {
     return fail(c, err);
   }

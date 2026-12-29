@@ -13,6 +13,8 @@ import { repeatTiming, type RepeatForm } from "../../lib/distill";
 import { DistillAgentPrompt, DistillProgress, useDistillJob } from "./DistillProgress";
 import { ScheduleFields } from "./ScheduleFields";
 import { ConnectModal } from "../ConnectModal";
+import { useAuth } from "../../auth/AuthContext";
+import { nestDeepLink, nestKeyMcpUrl } from "../../../../src/shared/connect-copy";
 import { CopyButton } from "@/components/ui/copy-button";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -39,6 +41,7 @@ export function DistillForm({
   onScheduled,
   initialRepeat = false,
   drafts,
+  from,
 }: {
   /** The value of the nest picker (it can be NEW_NEST). null: no nest to distill into. */
   nestId: string | null;
@@ -58,8 +61,11 @@ export function DistillForm({
   initialRepeat?: boolean;
   /** What shows under a job that is done. */
   drafts: (job: api.DistillJobView) => ReactNode;
+  /** The screen that shows the form, for analytics. */
+  from: api.DistillFormOrigin;
 }) {
   const qc = useQueryClient();
+  const { mcpOauthEnabled, authMode } = useAuth();
   const [tab, setTab] = useState(distillSources.find((s) => s.kind === initial.source)?.kind ?? distillSources[0]!.kind);
   const [starting, setStarting] = useState(false);
   const [problem, setProblem] = useState<{ message: string; code: string | null } | null>(null);
@@ -110,7 +116,7 @@ export function DistillForm({
         onScheduled?.();
         return;
       }
-      const out = await api.startDistillSource(into.id, source);
+      const out = await api.startDistillSource(into.id, source, from);
       if (out.mode === "server") {
         onJobId(out.job.id);
         void qc.invalidateQueries({ queryKey: DISTILL_JOBS_KEY });
@@ -125,7 +131,9 @@ export function DistillForm({
   };
 
   const failed = problem ?? (job?.status === "failed" ? { message: job.error ?? "The distill failed.", code: job.error_code } : null);
-  const mcpUrl = agentPrompt ? `${window.location.origin}/nests/${agentPrompt.nestId}/mcp` : "";
+  // The same address the Connect dialog leads with: the sign-in deep link when agents can sign in, else the key URL.
+  const mcpUrl = !agentPrompt ? ""
+    : (mcpOauthEnabled && authMode !== "open" ? nestDeepLink : nestKeyMcpUrl)(window.location.origin, agentPrompt.nestId);
 
   return (
     <div className="space-y-4" data-testid="distill-form">

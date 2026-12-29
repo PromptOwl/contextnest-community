@@ -15,7 +15,7 @@ Setting the key up for the first time is covered in [README.md → License setup
 ## The short version
 
 - Every server runs on a **PromptOwl Community License key** (`pk_...`). The key decides the **plan**. A server with no key behaves like **Free**: it accepts writes while it has 10 or fewer users, and goes read-only past that until a key is installed.
-- The plan sets how many **users**, **editors** and **Account Owners** the server may have. **Readers of public nests are free. Everyone with access to a private nest takes a seat.**
+- The plan sets how many **seats** and **Account Owners** the server may have. A seat is anyone who writes or approves (nest owners, admins, reviewers and **editors**), and everyone with access to a private nest. **Readers of public nests, agents and access keys are always free.**
 - Each person is counted **once**, at their **highest role on any nest**.
 - When a change would take the server past its plan, that change is refused. **Nothing you already have is ever taken away.**
 - **AI models** (Hootie, workflow agents) run on **PromptOwl credits** by default. The credits are one balance on the license owner's PromptOwl account, bought as needed. Enterprise servers may use their own model key instead.
@@ -29,11 +29,10 @@ Setting the key up for the first time is covered in [README.md → License setup
 | | **Free** | **Self-Hosted** | **Enterprise** |
 |---|---|---|---|
 | Price | $0, no card | $10 a seat a month, 30 seats or more ([buy online](#getting-a-key-and-changing-plan)) | Talk to us |
-| **Users** (nest owners, admins, reviewers, Account Owners, everyone with access to a private nest) | 10 | The number of seats you bought | Unlimited |
+| **Seats** (nest owners, admins, reviewers, editors, Account Owners, everyone with access to a private nest) | 10 | The number of seats you bought | Unlimited |
 | **Account Owners** (license owner + server admins) | 1 | Unlimited | Unlimited |
-| **Editors** | None | Billed per person, $1 each | Unlimited |
 | **Readers of public nests** | Unlimited, free | Unlimited, free | Unlimited, free |
-| **PromptOwl credits** | Buy as needed (from $10) | Buy as needed (from $10) | Buy as needed, or your own model key |
+| **PromptOwl credits** (free ones once for each account every 30 days) | 10,000 free, then buy from $10 | 150,000 free, then buy from $10 | 150,000 free, then buy from $10, or your own model key |
 | **Your own model key** (BYOK) | No | No | Yes |
 | **Sign-in** with email or Google | Yes | Yes | Yes |
 | **Enterprise single sign-on** (Entra ID, Okta, any OIDC provider; licence feature `sso`) | No | No | Yes |
@@ -69,26 +68,25 @@ Each person is counted **once**, at the highest role they hold on **any** nest o
 
 | Counts as | Roles |
 |---|---|
-| **User** | Owns a nest, nest admin, steward **reviewer** or **admin**, server admin (superadmin), license owner, **any role on a private or organization nest** |
-| **Editor** (subscriber) | On a **public** nest: collaborator with **write**, steward **editor**, a **write** grant |
+| **Seat** | Owns a nest, nest admin, steward **reviewer**, **editor** or **admin**, nest collaborator with **write**, a **write** grant, server admin (superadmin), license owner, **any role on a private or organization nest** |
 | **Viewer** (free) | On a **public** nest: read-only access. Or no role at all |
 
-On **Self-Hosted**, editors have no limit, but each one is counted and billed per person. PromptOwl bills them from the counts your server sends on each [license check](#what-each-check-sends).
+Editors take a seat like everyone else who writes or approves (po-1807). There is no separate editor count.
 
 **Private and organization nests.** Everyone with access to a nest at `private` or `org` visibility takes a user seat, whatever their role: a reader, a document grant, a steward, or a member of a team shared onto the nest. A nest at `org` is readable by every account on the server, so while one nest is at `org`, every account takes a seat. Hootie's own system nest and the private nest of a channel or a direct message do not count this way.
 
 Some examples:
 
-- Someone who can read one private nest is **one** user.
-- Someone who reviews on three nests is **one** user.
-- Someone who edits on one nest and reviews on another is **one user**, since reviewer is higher.
+- Someone who can read one private nest is **one** seat.
+- Someone who reviews on three nests is **one** seat.
+- Someone who edits on one nest and reviews on another is **one** seat.
 - A team role counts only once the team is **shared onto a nest**. Until then it reaches no nest, so it costs nothing.
 - When you write a document, the server makes you its reviewer automatically. That row does **not** take a seat. A reviewer role that someone else gives you does.
 - **Access keys, named systems and key agents** are API identities. They never take a seat. Only a nest owner, nest admin or server admin can make an access key or a named system. A person with write access can hire a key agent, and a person can make an API key that acts as themselves.
 - **Do not share one key among people to avoid seats.** The license terms do not allow it. Each person who reads a private or organization nest needs their own seat.
 - **Signing up never takes a seat**, except while a nest is at `org` visibility: then every account, a new one too, can read that nest and takes a seat. A new account is a viewer until someone gives it a role.
 
-To see the live counts, open **Settings → License**. The **Users** and **Editors** rows show *used of allowed*, and the info icon next to each explains what is counted.
+To see the live counts, open **Settings → License**. The **Seats** row shows *used of allowed*, and the info icon next to it explains what is counted.
 
 ---
 
@@ -108,7 +106,7 @@ If the change would go past the plan, it is refused and the person sees why:
 - **A server admin** reads that the plan is full, with a pointer to **Settings → License** to upgrade. On Free or a trial, the message has a **Buy seats** button that opens the Self-Hosted checkout for this key.
 - **Anyone else** reads that the plan is full and that they should ask their server admin.
 
-Apps and scripts receive `402` with `{ "code": "plan_limit", "limit": "users" | "subscribers" | "account_owners", "max": <n> }`.
+Apps and scripts receive `402` with `{ "code": "plan_limit", "limit": "users" | "account_owners", "max": <n> }`. `users` is the seat limit.
 
 **Never refused:**
 
@@ -123,13 +121,13 @@ Apps and scripts receive `402` with `{ "code": "plan_limit", "limit": "users" | 
 
 ## Confirming a price increase
 
-A change that gives someone a priced role asks first, even when the plan has room (and on unlimited plans). Making someone an **Editor** or a **User** opens a confirmation that names each person with the role this change starts from and the new one. Nothing is saved until you choose **Confirm**. Cancel leaves everything as it was.
+A change that gives someone a priced role asks first, even when the plan has room (and on unlimited plans). Giving someone a **seat** (editor, reviewer, admin or owner) opens a confirmation that names each person with the role this change starts from and the new one. Nothing is saved until you choose **Confirm**. Cancel leaves everything as it was.
 
 The confirmation is about this change, not about the person: it asks even when the person already holds that role somewhere else on the server, and it looks the same whether or not they have an account yet. A server can host several organizations, and a prompt that changed with someone's role elsewhere would tell one organization about another's people. Billing does not change: each person is billed once, at their highest role, so confirming a role someone already pays for costs nothing.
 
 This covers every action listed under [Reaching a limit](#reaching-a-limit) except **creating your own nest**, which only checks the plan limit. Giving viewer access on a public nest and lowering a role never ask. The plan limit is checked once you confirm, so a change the plan can't fit is refused after the confirmation.
 
-Apps and scripts receive `409` with `{ "code": "billing_confirm", "changes": [{ "email", "from", "to" }] }`, where `from` / `to` are `viewer`, `subscriber` (Editor) or `user`, and `from` is where this grant starts (`viewer` for a new one). Send the same request again with the header `X-Confirm-Billing: true` to confirm. MCP agents get a `BILLING_CONFIRMATION_REQUIRED` tool error naming the people, and confirm by calling the tool again with `confirm_billing: true` once the user has agreed. The header and the flag are a safeguard against raising someone's price by accident, not proof that a person agreed: the server can't tell whether an app or agent asked before setting them.
+Apps and scripts receive `409` with `{ "code": "billing_confirm", "changes": [{ "email", "from", "to" }] }`, where `from` / `to` are `viewer` or `user` (a seat), and `from` is where this grant starts (`viewer` for a new one). Send the same request again with the header `X-Confirm-Billing: true` to confirm. MCP agents get a `BILLING_CONFIRMATION_REQUIRED` tool error naming the people, and confirm by calling the tool again with `confirm_billing: true` once the user has agreed. When the plan has no seat left, MCP agents get a `PLAN_LIMIT` tool error with `limit` and `max`, the same refusal as the `402`. The header and the flag are a safeguard against raising someone's price by accident, not proof that a person agreed: the server can't tell whether an app or agent asked before setting them.
 
 ---
 
@@ -187,7 +185,7 @@ Does the license include "byok" (Enterprise)?
 Each check tells PromptOwl:
 
 - the key;
-- the number of billed users and editors;
+- the number of seats in use (`users`; editors included, `subscribers` is always 0);
 - the number of nests;
 - the server version;
 - `PUBLIC_BASE_URL`, if set.

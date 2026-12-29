@@ -9,7 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
-import type { MouseEvent as ReactMouseEvent } from "react";
+import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import * as api from "../lib/api";
 import { DOCUMENT_SHARED_EVENT, type DocumentShared } from "../lib/mention-invite";
@@ -38,6 +38,8 @@ import { useRovingFocus } from "../lib/use-roving-focus";
 import { resolveEditorAccess } from "../lib/editor-access";
 import { isNestArchived } from "../lib/nest-caps";
 import {
+  COMMENTS_RAIL_DEFAULT,
+  clampCommentsWidth,
   nextCommentsOpen,
   readDocPagePrefs,
   writeDocPagePrefs,
@@ -177,8 +179,11 @@ import { DocumentPickerModal } from "./DocumentPickerModal";
 import { useAuth } from "../auth/AuthContext";
 import type { BreadcrumbEntry } from "../App";
 import { RequestAccessDialog } from "./RequestAccessDialog";
+import { TitleClashDialog } from "./TitleClashDialog";
 import type { AccessOffer } from "../lib/access-requests";
 import { Fragment } from "react";
+import { EmbedScopeContext, type EmbedScope } from "./WikiEmbed";
+import { useConvertSelection } from "./useConvertSelection";
 
 /** HTML if it starts with a tag; else markdown. */
 function looksLikeHtml(s: string): boolean {
@@ -420,6 +425,7 @@ export function DocumentEditor({
   const [assignee, setAssignee] = useState<string | undefined>(undefined);
   const [taskPriority, setTaskPriority] = useState<string | undefined>(undefined);
   const [taskDue, setTaskDue] = useState<string | undefined>(undefined);
+  const [taskCompletedAt, setTaskCompletedAt] = useState<string | undefined>(undefined);
   const [status, setStatus] = useState<string | null>(null);
   // How the last review ended, for the badge: Sent back or Rejected (W-3).
   const [resolutionKind, setResolutionKind] = useState<"changes" | "reject" | null>(null);
@@ -461,6 +467,10 @@ export function DocumentEditor({
   const isArchived = isNestArchived(nestMeta.data?.nest);
   // This one document is archived (spec §1.13): frozen, like an archived nest.
   const [archivedDoc, setArchivedDoc] = useState<api.ArchivedDocument | null>(null);
+  // po-1813: the title a restored document now shares with a live one; non-null opens the rename dialog.
+  const [clashTitle, setClashTitle] = useState<string | null>(null);
+  // po-1814: a create refused because an archived document has this title — its id, for Restore.
+  const [archivedTitleId, setArchivedTitleId] = useState<string | null>(null);
   const [showArchive, setShowArchive] = useState(false);
   // Every edit/approve affordance below gates on these — see editor-access.ts
   // for the rules and ui/src/lib/editor-access.test.ts for the role matrix.
@@ -470,6 +480,7 @@ export function DocumentEditor({
     isViewOnly,
     isReviewerOnly,
     canEditContent,
+    canComment,
   } = resolveEditorAccess({
     isNew,
     isOwner,
@@ -478,6 +489,7 @@ export function DocumentEditor({
     nestStewards: myStewards,
     nodeRoles: myNodeRoles,
     grant: myGrant,
+    isMember: nestMeta.data?.member,
     isArchived: isArchived || archivedDoc !== null,
   });
   // Creator's display name from the nest roster (same cached read the comments
@@ -639,6 +651,35 @@ export function DocumentEditor({
     setCommentsOpenState(open);
     writeDocPagePrefs(localStorage, { commentsOpen: open });
   };
+  // Rail width: drag its left edge (or arrow keys); remembered per browser.
+  const [commentsWidth, setCommentsWidth] = useState(() =>
+    clampCommentsWidth(readDocPagePrefs(localStorage).commentsWidth, window.innerWidth),
+  );
+  const saveCommentsWidth = (w: number) => {
+    setCommentsWidth(w);
+    writeDocPagePrefs(localStorage, { commentsWidth: w });
+  };
+  const startCommentsResize = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const el = e.currentTarget;
+    el.setPointerCapture(e.pointerId);
+    const startX = e.clientX;
+    // The width on screen: CSS may cap it below the saved one.
+    const startW = el.parentElement!.offsetWidth;
+    let w = commentsWidth;
+    const move = (ev: PointerEvent) => {
+      w = clampCommentsWidth(startW + startX - ev.clientX, window.innerWidth);
+      setCommentsWidth(w);
+    };
+    const up = (ev: PointerEvent) => {
+      el.releasePointerCapture(ev.pointerId);
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerup", up);
+      saveCommentsWidth(w);
+    };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", up);
+  };
   // Outline for the right rail: view mode, markdown body, real structure.
   const outlineHeadings = useMemo(
     () => (mode === "view" && !looksLikeHtml(content) ? extractHeadings(content) : []),
@@ -740,11 +781,22 @@ export function DocumentEditor({
     const srcIdx = content.indexOf(quote);
     const line = srcIdx >= 0 ? content.slice(0, srcIdx).split("\n").length : undefined;
     stagedAnchorRef.current = { quote, before, after, line };
+    // Comment mode promises "select any text to pin a comment": the selection
+    // pins the next comment, with no extra click (PO-1899).
+    if (commentMode) setPendingAnchor(stagedAnchorRef.current);
 
     const rect = range.getBoundingClientRect();
     // Anchor the button just above the selection (viewport/fixed coords).
     setSelPopover({ x: rect.left + rect.width / 2, y: rect.top });
-  }, [content]);
+  }, [content, commentMode]);
+
+  // A drag that ends past the text fires mouseup outside the surface; the
+  // handler checks the selection is inside the document, so listen page-wide.
+  useEffect(() => {
+    if (!commentMode) return;
+    document.addEventListener("mouseup", onDocMouseUp);
+    return () => document.removeEventListener("mouseup", onDocMouseUp);
+  }, [commentMode, onDocMouseUp]);
 
   // Consume the anchor snapshotted at mouseup (selection was live then) and
   // pin the pending comment to it.
@@ -1246,6 +1298,7 @@ export function DocumentEditor({
       setAssignee((node as any)?.assignee ?? undefined);
       setTaskPriority((node as any)?.priority ?? undefined);
       setTaskDue((node as any)?.due ?? undefined);
+      setTaskCompletedAt((node as any)?.completed_at ?? undefined);
       setStatus(node?.status ?? null);
       setResolutionKind(((node as any)?.resolutionKind as "changes" | "reject" | undefined) ?? null);
       setArchivedDoc(((node as any)?.archived ?? null) as api.ArchivedDocument | null);
@@ -1504,7 +1557,10 @@ export function DocumentEditor({
 
   // Editing the title or body is the user fixing what the last error asked
   // for, so the stale banner goes (CU-wdqcq06fjw).
-  useEffect(() => setError(null), [title, content]);
+  useEffect(() => {
+    setError(null);
+    setArchivedTitleId(null);
+  }, [title, content]);
 
   // Set once the user has answered the leave dialog and the navigation is
   // going through — the browser-level guards below must not ask a second time.
@@ -1624,8 +1680,8 @@ export function DocumentEditor({
   }, [tagInput, tags]);
 
   // Nest tag vocabulary for the tag field's suggestions (cached reference read).
-  const { data: nestTags } = useQuery({ ...reads.tags(nestId), enabled: !!nestId && canEditContent });
-  const suggestedTags = useMemo(() => tagSuggestions(nestTags ?? [], tags), [nestTags, tags]);
+  const { data: nestCensus } = useQuery({ ...reads.census(nestId), enabled: !!nestId && canEditContent });
+  const suggestedTags = useMemo(() => tagSuggestions(nestCensus?.tagNames ?? [], tags), [nestCensus, tags]);
 
   // Save just the tags where that publishes cleanly (CU-wdqcq02a1q). Saves run
   // one at a time off the latest base version, so quick clicks don't conflict.
@@ -1650,6 +1706,7 @@ export function DocumentEditor({
           setBaseVersion(v);
         }
         setUpdatedAt(res?.node?.updated_at ?? new Date().toISOString());
+        if (res?.node) setTaskCompletedAt(res.node.completed_at ?? undefined);
         initialSnapshotRef.current = { ...initialSnapshotRef.current, tags: [...next] };
         setTags((cur) => [...cur]); // re-run isDirty against the new snapshot
         return "saved" as const;
@@ -1802,6 +1859,7 @@ export function DocumentEditor({
       if (outcome !== "pending" && typeof nextStatus === "string") setStatus(nextStatus);
       // The top bar's "Edited …" reads this; the save just moved it.
       setUpdatedAt((res as any)?.node?.updated_at ?? new Date().toISOString());
+      if ((res as any)?.node) setTaskCompletedAt((res as any).node.completed_at ?? undefined);
       savedId = nodeId;
     }
     initialSnapshotRef.current = {
@@ -1816,6 +1874,52 @@ export function DocumentEditor({
     setRestoredDraftAt(null);
     return { ok: true, savedId, ...(isNew ? { createdStatus } : {}) };
   };
+
+  // ── Planning in a document (PO-1854/1855) ─────────────────────────────
+  // The server changed the text (Make tasks, Undo): show it, as saved.
+  const applyServerBody = (next: string, version: number) => {
+    setContent(next);
+    setBaseVersion(version);
+    baseVersionRef.current = version;
+    initialSnapshotRef.current = { ...initialSnapshotRef.current, content: next };
+    setTouched(false);
+    clearDraft(nestId, nodeId);
+    editorRef.current?.replaceContent(next);
+  };
+  const convertSelection = useConvertSelection({
+    nestId,
+    nodeId,
+    save: async () => !isDirty || (await persistCurrent()).ok,
+    apply: applyServerBody,
+    lock: (locked) => editorRef.current?.setLocked(locked),
+  });
+  // Ticking a plain checklist line in a document with no other edits saves it
+  // (there is no Save to press for a tick); with other edits it waits for Save.
+  const isDirtyRef = useRef(isDirty);
+  isDirtyRef.current = isDirty;
+  // A plain checkbox ticked on a clean page saves itself once the tick lands.
+  const tickPending = useRef(0);
+  useEffect(() => {
+    if (!isDirty || Date.now() - tickPending.current > 1000) return;
+    tickPending.current = 0;
+    persistCurrent().catch((err: any) => toast.error(err?.message || "Couldn't save the tick"));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- one save per tick
+  }, [isDirty]);
+  const handleWikiLinkClickRef = useRef<(t: string, id: string | null, d?: string | null) => unknown>(() => {});
+  const embedScope = useMemo<EmbedScope | null>(
+    () =>
+      isNew
+        ? null
+        : {
+            nestId,
+            depth: 0,
+            ancestors: [nodeId],
+            openLink: (target) => void handleWikiLinkClickRef.current(target, null, undefined),
+            canEditTasks: !isViewOnly && !isReviewerOnly,
+            readsAll: canAuthorNew,
+          },
+    [isNew, nestId, nodeId, isViewOnly, isReviewerOnly, canAuthorNew],
+  );
 
   // Pending nav stashed behind unsaved-changes confirm; runs after Save/Discard.
   const [leaveIntent, setLeaveIntent] = useState<{
@@ -1841,6 +1945,7 @@ export function DocumentEditor({
     }
     setSaving(true);
     setError(null);
+    setArchivedTitleId(null);
     try {
       const { savedId, noop, createdStatus } = await persistCurrent();
       // Skip the "Saved" checkmark on a no-op — the toast already told the
@@ -1891,6 +1996,8 @@ export function DocumentEditor({
         );
       } else {
         setError(err.message);
+        // po-1814: the title belongs to an archived document; the error banner offers Restore.
+        setArchivedTitleId(err.body?.code === "archived_title" ? (err.body.node_id ?? null) : null);
       }
     } finally {
       setSaving(false);
@@ -2220,6 +2327,7 @@ export function DocumentEditor({
   // node list and let decideWikiLinkAction decide navigate/create/blocked —
   // a broken link then always falls through to create (or a permission
   // message) instead of a dead end (CU-wdqcq02g17).
+  handleWikiLinkClickRef.current = (t, id, d) => handleWikiLinkClick(t, id, d);
   const handleWikiLinkClick = async (
     linkTitle: string,
     _id: string | null,
@@ -2413,6 +2521,16 @@ export function DocumentEditor({
       {accessOffer && (
         <RequestAccessDialog offer={accessOffer} onClose={() => setAccessOffer(null)} />
       )}
+      <TitleClashDialog
+        title={clashTitle}
+        onClose={() => setClashTitle(null)}
+        onRename={async (next) => {
+          await api.updateNode(nestId, nodeId, { title: next });
+          toast.success("Renamed");
+          setClashTitle(null);
+          await loadNode();
+        }}
+      />
       {!isNew && (
         <ReasonDialog
           open={showArchive}
@@ -3117,7 +3235,28 @@ export function DocumentEditor({
             {error && (
               <Alert variant="destructive" className="mb-4">
                 <AlertCircle className="h-4 w-4" />
-                <AlertDescription>{error}</AlertDescription>
+                <AlertDescription className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span>{error}</span>
+                  {archivedTitleId && (
+                    <button
+                      type="button"
+                      className="font-medium underline underline-offset-2 hover:no-underline"
+                      data-testid="restore-archived-title"
+                      onClick={async () => {
+                        try {
+                          await api.unarchiveNode(nestId, archivedTitleId);
+                          setArchivedTitleId(null);
+                          setError(null);
+                          toast.success("Restored. It is back in this nest's documents. Pick another title to save this one too.");
+                        } catch (err) {
+                          toast.error(err instanceof Error ? err.message : "Failed to restore");
+                        }
+                      }}
+                    >
+                      Restore it
+                    </button>
+                  )}
+                </AlertDescription>
               </Alert>
             )}
 
@@ -3135,9 +3274,11 @@ export function DocumentEditor({
                     data-testid="restore-archived-document"
                     onClick={async () => {
                       try {
-                        await api.unarchiveNode(nestId, nodeId);
-                        toast.success("Restored");
+                        const restored = await api.unarchiveNode(nestId, nodeId);
+                        if (restored.title_clash) toast.warning(`Restored. Another document in this folder is also called "${restored.title_clash.title}".`);
+                        else toast.success("Restored");
                         await loadNode();
+                        setClashTitle(restored.title_clash?.title ?? null);
                       } catch (err) {
                         toast.error(err instanceof Error ? err.message : "Failed to restore");
                       }
@@ -3855,11 +3996,13 @@ export function DocumentEditor({
                     tags={tags}
                     priority={taskPriority}
                     due={taskDue}
+                    completedAt={taskCompletedAt}
                     canEdit={canEditContent && !isArchived}
                     onSaved={(n) => {
                       if (typeof n?.version === "number") setBaseVersion(n.version);
                       setTaskPriority(n?.priority ?? undefined);
                       setTaskDue(n?.due ?? undefined);
+                      setTaskCompletedAt(n?.completed_at ?? undefined);
                       if (Array.isArray(n?.tags)) {
                         setTags(newTags([], n.tags.map((t: unknown) => tagKey(String(t)))));
                       }
@@ -4424,19 +4567,22 @@ export function DocumentEditor({
                           ) : (
                             // The title bar is right above: a first heading that
                             // repeats it is not shown again. The body keeps it.
-                            <DocumentViewer
-                              content={stripLeadingTitle(content, title)}
-                              onWikiLinkClick={(title, displayText) =>
-                                handleWikiLinkClick(title, null, displayText)
-                              }
-                              previewFor={previewFor}
-                            />
+                            <EmbedScopeContext.Provider value={embedScope}>
+                              <DocumentViewer
+                                content={stripLeadingTitle(content, title)}
+                                onWikiLinkClick={(title, displayText) =>
+                                  handleWikiLinkClick(title, null, displayText)
+                                }
+                                previewFor={previewFor}
+                              />
+                            </EmbedScopeContext.Provider>
                           )}
                         </div>
                       ) : (
                         // Clicking a painted quote while editing selects its
                         // thread (the click still places the caret).
                         <div ref={editorSurfaceRef} data-place-surface onClick={onDocClick}>
+                          <EmbedScopeContext.Provider value={embedScope}>
                           <MarkdownEditor
                             ref={editorRef}
                             content={content}
@@ -4456,6 +4602,10 @@ export function DocumentEditor({
                               return url;
                             }}
                             onWikiLinkClick={handleWikiLinkClick}
+                            onConvert={!isNew && !fieldsDisabled && !isSourceOnly && effectiveType !== "table" ? convertSelection : undefined}
+                            onCheckboxTick={() => {
+                              if (!isDirtyRef.current) tickPending.current = Date.now();
+                            }}
                             placeholder="Start writing, or select text to format it…"
                             // Nobody gets the caret on open: a new document focuses
                             // Title (see the effect below), an existing one reads as
@@ -4484,6 +4634,7 @@ export function DocumentEditor({
                               </>
                             }
                           />
+                          </EmbedScopeContext.Provider>
                         </div>
                       )}
                     </div>
@@ -4528,7 +4679,7 @@ export function DocumentEditor({
 
                 {/* Floating "Comment" button on text selection — pins a comment to
               the highlighted quote (Notion/Docs-style). */}
-                {selPopover && !isViewOnly && (
+                {selPopover && canComment && (
                   <button
                     type="button"
                     data-testid="selection-comment-button"
@@ -4803,10 +4954,30 @@ export function DocumentEditor({
             keep the in-text highlights alive. */}
         {!isNew && (
           <aside
-            className={`w-full shrink-0 border-t lg:w-80 lg:border-t-0 lg:border-l lg:sticky lg:top-28 lg:self-start lg:max-h-[calc(100vh-7rem)] flex flex-col min-h-0 max-h-[70vh] px-4 py-4${commentsOpen || showOutline ? "" : " hidden"}`}
+            className={`w-full shrink-0 border-t lg:w-[var(--comments-w)] lg:max-w-[max(50%,20rem)] lg:border-t-0 lg:border-l lg:sticky lg:top-28 lg:self-start lg:max-h-[calc(100vh-7rem)] flex flex-col min-h-0 max-h-[70vh] px-4 py-4${commentsOpen || showOutline ? "" : " hidden"}`}
+            style={{ "--comments-w": `${commentsOpen ? commentsWidth : COMMENTS_RAIL_DEFAULT}px` } as CSSProperties}
             data-testid="document-comments-rail"
             aria-hidden={!commentsOpen && !showOutline}
           >
+            {commentsOpen && (
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize comments"
+                aria-valuenow={commentsWidth}
+                tabIndex={0}
+                data-testid="document-comments-resize"
+                onPointerDown={startCommentsResize}
+                onKeyDown={(e) => {
+                  const delta = e.key === "ArrowLeft" ? 24 : e.key === "ArrowRight" ? -24 : 0;
+                  if (!delta) return;
+                  e.preventDefault();
+                  saveCommentsWidth(clampCommentsWidth(e.currentTarget.parentElement!.offsetWidth + delta, window.innerWidth));
+                }}
+                onDoubleClick={() => saveCommentsWidth(COMMENTS_RAIL_DEFAULT)}
+                className="absolute inset-y-0 -left-1 z-10 hidden w-2 cursor-col-resize hover:bg-primary/20 focus:bg-primary/30 focus:outline-none lg:block"
+              />
+            )}
             {!commentsOpen && showOutline && (
               <nav className="flex flex-col min-h-0 rounded-lg border border-border bg-card p-5" aria-label="Outline">
                 <div className="mb-4 border-b pb-3 text-sm font-semibold">Outline</div>
@@ -4835,7 +5006,7 @@ export function DocumentEditor({
             <AnnotationsPanel
               nestId={nestId}
               nodeId={nodeId}
-              readOnly={isViewOnly}
+              readOnly={!canComment}
               canPromote={canAuthorNew && !isViewOnly}
               pendingAnchor={pendingAnchor}
               onClearAnchor={() => setPendingAnchor(null)}

@@ -9,7 +9,7 @@ import { setupTestEnv, createTestApp, registerUser, jsonRequest } from "./helper
 const OWNER = "tst-pl-owner@promptowl.ai";
 const ADMIN = "tst-pl-admin@promptowl.ai";
 const MEMBER = "tst-pl-member@promptowl.ai";
-const FULL = "This server's plan includes 2 users (nest owners, admins, reviewers and everyone with access to a private nest), and all are in use.";
+const FULL = "This server's plan includes 2 seats (people who author or approve, and everyone with access to a private nest), and all are in use.";
 
 describe("plan_limit message by audience", () => {
   let env: ReturnType<typeof setupTestEnv>;
@@ -21,7 +21,7 @@ describe("plan_limit message by audience", () => {
     app = await createTestApp("key", {
       ownerEmail: OWNER,
       superAdmins: [ADMIN],
-      entitlement: { plan: "self_hosted", maxUsers: 2, maxAccountOwners: null, maxSubscribers: null },
+      entitlement: { plan: "self_hosted", maxUsers: 2, maxAccountOwners: null },
       credits: null,
     });
     owner = await registerUser(app, OWNER);

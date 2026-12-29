@@ -5,7 +5,7 @@
  * row says how to build your first app".
  */
 import { describe, it, expect } from "vitest";
-import { appsEmptyActions, appsEmptyText, canWriteNest, homeAppsTarget, hootieAvailable, HOOTIE_APP_QUESTION } from "./app-pins";
+import { appsEmptyActions, appsEmptyText, appsInCensus, canWriteNest, homeAppsTarget, hootieAvailable, HOOTIE_APP_QUESTION } from "./app-pins";
 
 const on = { docPinsEnabled: true, appCount: 0, canWrite: true, hootieEnabled: true };
 
@@ -31,9 +31,23 @@ describe("appsEmptyActions", () => {
   });
 });
 
+describe("po-1884: the nest has apps, none pinned", () => {
+  it("says to pin one instead of to build a first one", () => {
+    expect(appsEmptyActions({ ...on, appsInNest: 1 })).toEqual({ askHootie: false, newApp: false, pinHint: true });
+  });
+  it("a reader still gets no line", () => {
+    expect(appsEmptyActions({ ...on, canWrite: false, appsInNest: 1 })).toBeNull();
+  });
+  it("counts views, tables and artifacts as apps, not documents", () => {
+    expect(appsInCensus({ document: 4, view: 1, table: 2, artifact: 1 })).toBe(4);
+    expect(appsInCensus({ document: 4 })).toBe(0);
+    expect(appsInCensus(undefined)).toBe(0);
+  });
+});
+
 describe("the words", () => {
   it("names the assistant and the menu path", () => {
-    expect(appsEmptyText("Hootie")).toEqual({ lead: "Build your first app:", askHootie: "ask Hootie", newApp: "New → App" });
+    expect(appsEmptyText("Hootie")).toEqual({ lead: "Build your first app:", askHootie: "ask Hootie", newApp: "New → App", pinHint: "Pin an app to show it here: open it and choose Pin." });
     expect(appsEmptyText("Sage").askHootie).toBe("ask Sage");
   });
   it("EX-3: the question Hootie is opened with", () => {

@@ -6,6 +6,11 @@ import {
   tryDecryptSecret,
   MASTER_KEY_SETTING,
 } from "../shared/secret-box.js";
+import { EMAIL_GATE_SINCE_SETTING } from "../email-nest/schema-ddl.js";
+
+/** Rows that share server_settings but are not settings: never loaded into
+ *  process.env or the settings API, and not a sign of an existing install. */
+const NOT_SETTINGS = new Set([MASTER_KEY_SETTING, EMAIL_GATE_SINCE_SETTING]);
 
 /**
  * Durable, DB-backed store for runtime-mutable server settings — the values the
@@ -129,7 +134,7 @@ export async function loadServerSettings(): Promise<number> {
   for (const row of rows) {
     // The encryption key shares this table but is not a setting: it must
     // never reach process.env or the settings API.
-    if (row.key === MASTER_KEY_SETTING) continue;
+    if (NOT_SETTINGS.has(row.key)) continue;
     const envVal = norm(base[row.key]);
     // Credentials come out of the database sealed. One that can't be opened
     // (a lost or rotated SECRETS_KEY) is treated as absent — the setting
@@ -187,7 +192,7 @@ export async function seedNewInstallDefaults(): Promise<boolean> {
   const existing =
     (await count("SELECT COUNT(*) AS n FROM users")) +
     (await count("SELECT COUNT(*) AS n FROM nests")) +
-    (await count("SELECT COUNT(*) AS n FROM server_settings WHERE key <> ?", [MASTER_KEY_SETTING]));
+    (await count(`SELECT COUNT(*) AS n FROM server_settings WHERE key NOT IN (${[...NOT_SETTINGS].map(() => "?").join(", ")})`, [...NOT_SETTINGS]));
   if (existing > 0) return false;
   let seeded = false;
   for (const group of NEW_INSTALL_DEFAULTS) {

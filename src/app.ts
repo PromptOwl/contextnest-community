@@ -1,7 +1,7 @@
 import { serveWorkEvents } from "./me/work-events.js";
 import { signInAlertSoon } from "./surfaces/signin-alerts.js";
 import { Hono } from "hono";
-import type { Context } from "hono";
+import type { Context, MiddlewareHandler } from "hono";
 import { getSessionIdFromRequest } from "./auth/sessions.js";
 import { LinearRouter } from "hono/router/linear-router";
 import { createMiddleware } from "hono/factory";
@@ -26,8 +26,9 @@ import { agentWebhookRoutes } from "./stream/agent-webhook-routes.js";
 import { hireRoutes, recommendationRoutes } from "./hire/routes.js";
 import { promoteRoutes } from "./stream/promote-routes.js";
 import { approveAlwaysRoutes, decisionRoutes, memoryChannelRoutes, memoryThreadRoutes, nestAgentRoutes } from "./memory/routes.js";
+import { mountMemoryRuleRoutes } from "./memory/rule-routes.js";
 import { agentRoutes } from "./agents/routes.js";
-import { buildMyWork, parseMyWorkPaging, parseMyWorkSections } from "./me/my-work.js";
+import { buildMyWork, clientGone, countMyWork, parseMyWorkIssues, parseMyWorkPaging, parseMyWorkSections } from "./me/my-work.js";
 import { actingAgentHandle, markMentionDone } from "./mentions/mention-index.js";
 import { readClient } from "./shared/client-metadata.js";
 import { DOC_PINS_OFF, listHomePins } from "./nodes/doc-pins.js";
@@ -48,11 +49,15 @@ import {
 } from "./site/routes.js";
 import { siteSettingsRoutes } from "./site/settings-routes.js";
 import { nestTeamRoutes } from "./nests/nest-team-routes.js";
+import { emailPublicRoutes, emailMeRoutes, emailAccountRoutes } from "./email-nest/routes.js";
+import { serviceDeskRoutes } from "./email-nest/service-desk-routes.js";
 import { peopleRoutes } from "./nests/people-routes.js";
 import { teamRoutes } from "./governance/team-routes.js";
 import { listVisibleNests } from "./nests/service.js";
 import { listMyDrafts } from "./governance/version-service.js";
 import { streamForCaller } from "./governance/stream-read.js";
+import { addStreamPostReaction, parseStreamItemId, removeStreamPostReaction } from "./channels/reactions.js";
+import { attributeRequest } from "./shared/client-metadata.js";
 import { folderForNode } from "./governance/title-resolver.js";
 import { engineCache } from "./nodes/engine.js";
 import {
@@ -62,6 +67,7 @@ import {
   titleScore,
 } from "./nodes/search.js";
 import { resolveCallerEmail, filterAccessible, canReadNode } from "./governance/access-guard.js";
+import { swapSurfaceEditBodies } from "./nodes/readable-body.js";
 import { assertSoleNodePatchRoute, credentialMayContribute } from "./governance/org-contribution.js";
 import { contributionRoutes } from "./nests/contribution-routes.js";
 import {
@@ -72,6 +78,7 @@ import { resolveNodeGrant } from "./governance/grants-service.js";
 import { nodeRoutes } from "./nodes/routes.js";
 import { annotationRoutes } from "./annotations/routes.js";
 import { viewRoutes } from "./views/routes.js";
+import { viewWriteGuard } from "./views/guard.js";
 import { tableRowRoutes } from "./tables/row-routes.js";
 import { queryRoutes } from "./nodes/query-routes.js";
 import { pushRoutes } from "./nests/push-routes.js";
@@ -177,8 +184,8 @@ import {
   accessRequestHint,
   writeTargetForPath,
 } from "./governance/access-request-service.js";
-import { authMiddleware, type AuthEnv } from "./auth/middleware.js";
-import { nestScopedKeyGuard } from "./auth/nest-scope-guard.js";
+import { authMiddleware, isOAuthApp, type AuthEnv } from "./auth/middleware.js";
+import { nestScopedKeyGuard, nestKeyVerdict, NEST_SCOPED_KEY_CODE } from "./auth/nest-scope-guard.js";
 import { isValidTicketSub } from "./auth/sso-token.js";
 import { resolveMcpTicketUser, mcpTicketSecrets } from "./auth/mcp-ticket.js";
 import { systemRoutes, nestSystemRoutes } from "./auth/system-routes.js";
@@ -229,6 +236,8 @@ import {
   type LicenseInfo,
 } from "./auth/license.js";
 import { OutOfCreditsError, outOfCreditsBody } from "./shared/out-of-credits.js";
+import { markOAuthAppUser, runWithRequestCache } from "./shared/request-cache.js";
+import { runWithServerTiming, serverTimingHeader, startPhase } from "./shared/server-timing.js";
 import { countBilled, assertCanGrant, assertCanAddAccountOwner, planLimitMessage, billingConfirmed, withSeatLock } from "./auth/seats.js";
 import { hasEntitlement } from "./auth/entitlements.js";
 import {
@@ -239,7 +248,7 @@ import {
   modelProvider,
 } from "./shared/model-credential.js";
 import { NEUTRAL_READ_ONLY, canSeeLicenseDetail, isLicenseOwnerUser, offlineLockMessage } from "./auth/license-copy.js";
-import { tryConsume } from "./shared/rate-limit.js";
+import { tryConsume, retryAfterSeconds } from "./shared/rate-limit.js";
 import { clientIp } from "./shared/request-ip.js";
 import { FREE_TIER_EXCEEDED_MESSAGE, licensedReadsAllowed, withinFreeTier, writesAllowed } from "./auth/free-tier.js";
 import { SERVICE_VERSION } from "./shared/version.js";
@@ -251,15 +260,21 @@ import {
   protectedResourceMetadata,
   authorizationServerMetadata,
   mcpChallenge,
+  audienceOf,
+  SCOPE_READ,
+  SCOPE_WRITE,
+  type Audience,
 } from "./auth/oauth-metadata.js";
 import { oauthRoutes } from "./auth/oauth-routes.js";
-import { resolveAccessToken } from "./auth/oauth-store.js";
+import { appAttribution, isRegisteredClientOrigin, resolveAccessToken } from "./auth/oauth-store.js";
 import { isEnterpriseIssuer, isOidcReady } from "./auth/oidc.js";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { fileURLToPath } from "node:url";
 import { dirname, join, relative } from "node:path";
 import { existsSync } from "node:fs";
 import { noModelKeyReason } from "./shared/model-key-copy.js";
+import { docLink } from "./governance/title-resolver.js";
+import { requestBaseUrl } from "./shared/base-url.js";
 
 // Resolve UI static files. In built mode this file lives at dist/index.js,
 // so siblings of __dirname include dist/web3. In dev (`tsx src/index.ts`)
@@ -397,6 +412,16 @@ const SYSTEM_DENIED_RESOURCES = new Set([
   "pins",
 ]);
 
+/** A live view's page or one of its block frames; group 1 is the nest id. */
+const VIEW_PAGE_PATH = /^\/nests\/([^/]+)\/nodes\/.+\/view\/(?:hosted|blocks\/[^/]+\/hosted)$/;
+/** What an app signed in with OAuth (PO-1969) may read but never change —
+ *  each one steers the nest's agents or runs them, and would outlive
+ *  disconnecting the app: the standing instructions every agent loads, the
+ *  nest agent, agent profiles, and a channel's watch (a scheduled agent) and
+ *  approve-always (needs a person signed in in a browser, SF-8). The resource
+ *  segment: /nests/:id/<it>, or /nests/:id/channels/:name/<it>. */
+const APP_REFUSED_WRITES = new Set(["instructions", "nest-agent", "agent-profiles", "watch", "approve-always"]);
+
 // Unauth GETs in key mode: allow read-only access to a specific nest
 // (/nests/:id and its sub-routes) so public nests work without login.
 // The bare /nests list is excluded — anon callers must not discover the
@@ -435,20 +460,49 @@ function hasSessionCookie(c: Context<AuthEnv>): boolean {
  *
  * Deliberately narrow:
  * - Only when a credential is entirely absent. A stale OAuth access token is
- *   answered by mcpOAuthBearer with `error="invalid_token"`, which tells the
+ *   answered by oauthBearer with `error="invalid_token"`, which tells the
  *   client to refresh or re-authorize; other bad credentials get the
  *   ordinary rejection.
  * - Never in open mode, where there is no credential to ask for.
  * - Never while MCP_OAUTH_ENABLED is off, so the flag-off behaviour of this
  *   endpoint is byte-identical to before.
  */
+/** A nest deep link's path (`/mcp/nests/<uuid>`), the shape the route serves. */
+const NEST_MCP_PATH = /^\/mcp\/nests\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The MCP path a challenge or metadata document describes. */
+function mcpPathOf(path: string): string {
+  const p = path.replace(/\/+$/, "");
+  return NEST_MCP_PATH.test(p) ? p : "/mcp";
+}
+
+/**
+ * In front of every `/mcp/*` path (the nest deep link, §5.9): anything that
+ * isn't `/mcp/nests/<uuid>` is 404 before any auth, and a person who opens the
+ * link in a browser lands on the nest with the Connect panel open — the same
+ * rule as nestPageRedirect, ahead of the challenge.
+ */
+const nestMcpLinkGate = createMiddleware<AuthEnv>(async (c, next) => {
+  const path = c.req.path.replace(/\/+$/, "");
+  if (path === "/mcp") return next();
+  if (!NEST_MCP_PATH.test(path)) return c.json({ error: "Not found" }, 404);
+  if (c.req.method === "GET" && isCredentialFreePageLoad(c)) {
+    const nestId = path.slice("/mcp/nests/".length);
+    const link = docLink(nestId, undefined, requestBaseUrl(c.req.url));
+    return c.redirect(link ? `${link}&connect=1` : `${nestWebPath(nestId)}?connect=1`, 302);
+  }
+  return next();
+});
+
 const mcpOAuthChallenge = createMiddleware<AuthEnv>(async (c, next) => {
   if (!config.MCP_OAUTH_ENABLED || config.AUTH_MODE === "open")
     return next();
   if (!config.PUBLIC_BASE_URL) return next();
   const hasAuth = !!c.req.header("Authorization");
   if (hasAuth || hasSessionCookie(c)) return next();
-  c.header("WWW-Authenticate", mcpChallenge(config.PUBLIC_BASE_URL));
+  // A nest deep link points at its own metadata document (§5.9). The same
+  // answer for any UUID: it says nothing about which nests exist.
+  c.header("WWW-Authenticate", mcpChallenge(config.PUBLIC_BASE_URL, undefined, mcpPathOf(c.req.path)));
   return c.json(
     {
       error: "Authentication required — authorize this client to continue.",
@@ -458,55 +512,136 @@ const mcpOAuthChallenge = createMiddleware<AuthEnv>(async (c, next) => {
   );
 });
 
-/**
- * Accept an access token this server issued, and resolve it to its user.
- *
- * Runs after the challenge and before the ticket path. A credential that is
- * not 64 hex is passed through untouched, so `cnst_` keys and MCP tickets keep
- * working exactly as before. A 64-hex token that does not resolve is one of
- * ours gone stale, and gets a 401 with `error="invalid_token"`.
- *
- * The user id set here is what `buildNestIndex` gates on, which is the whole
- * point: the caller now arrives as a person rather than as whoever owns a
- * pasted key.
- */
-const mcpOAuthBearer = createMiddleware<AuthEnv>(async (c, next) => {
-  const fallThrough = () => flexAuthWithPromptowlTicket(c, next);
-  if (!config.MCP_OAUTH_ENABLED) return fallThrough();
+/** Our OAuth access tokens are 64 hex chars and share no prefix with cnst_
+ *  keys or the dotted JWT tickets. null = not one of ours. */
+function oauthAccessToken(c: Context<AuthEnv>): string | null {
   const header = c.req.header("Authorization") || "";
-  if (!header.startsWith("Bearer ")) return fallThrough();
+  if (!header.startsWith("Bearer ")) return null;
   const token = header.slice("Bearer ".length);
-  // Our access tokens are 64 hex chars and share no prefix with cnst_ keys or
-  // the dotted JWT tickets, so this check costs one lookup at most.
-  if (!/^[0-9a-f]{64}$/.test(token)) return fallThrough();
+  return /^[0-9a-f]{64}$/.test(token) ? token : null;
+}
 
-  const grant = await resolveAccessToken(token);
-  // Expired, revoked, or its user removed. Nothing else is 64 hex, so this is
-  // a stale token of ours: answer with the challenge so the client refreshes
-  // or re-authorizes (MCP authorization spec; RFC 6750 §3.1).
-  if (!grant) {
-    if (config.PUBLIC_BASE_URL)
-      c.header("WWW-Authenticate", mcpChallenge(config.PUBLIC_BASE_URL, "invalid_token"));
-    return c.json(
-      { error: "This connection has expired or was revoked — reconnect to continue.", code: "invalid_token" },
-      401,
-    );
-  }
+/** 403 insufficient_scope (RFC 6750 §3.1) for an app whose grant lacks
+ *  `scope`, pointing at the REST resource's metadata when there is a base URL. */
+function insufficientScope(c: Context<AuthEnv>, scope: string, error: string) {
+  const base = config.PUBLIC_BASE_URL.replace(/\/+$/, "");
+  c.header(
+    "WWW-Authenticate",
+    `Bearer error="insufficient_scope", scope="${scope}"` +
+      (base ? `, resource_metadata="${base}/.well-known/oauth-protected-resource"` : ""),
+  );
+  return c.json({ error, code: "insufficient_scope" }, 403);
+}
 
-  c.set("userId", grant.userId);
-  // OAuth grants are never narrowed to one nest: the whole point is that one
-  // connection reads across everything the person can see.
-  c.set("nestScope", null);
-  // OAuth grants are narrowed by oauthScope at tool dispatch, not by a key
-  // capability: the credential itself is the person's (full tier).
-  c.set("keyCapability", "write");
-  // What the person actually consented to. Enforced at tool dispatch — a
-  // consent screen that says "read" while write tools still work is a lie.
-  c.set("oauthScope", grant.scope.split(" ").filter(Boolean));
-  return next();
-});
+/** The metadata a refused token is pointed at: the REST API's own document on
+ *  /nests and /me/stream (not a nest's MCP transport), else the MCP one. */
+function challengePathOf(path: string): string {
+  const rest = /^\/(nests(\/|$)|me\/stream$)/.test(path) && !/^\/nests\/[^/]+\/mcp\/?$/.test(path);
+  return rest ? "" : mcpPathOf(path);
+}
 
-const flexAuthMiddleware = createMiddleware<AuthEnv>(async (c, next) => {
+/** Requests per minute one app may make for one person on REST (SF-12). */
+const OAUTH_REST_RATE_LIMIT = { max: 1000, windowMs: 60_000 };
+export const OAUTH_NEST_LIMITED = "This connection is limited to one nest.";
+
+/**
+ * Accept an access token this server issued, for the audiences this mount
+ * serves (RFC 8707; PO-1969), and resolve it to its user.
+ *
+ * A credential that is not 64 hex goes to `fallThrough` untouched, so `cnst_`
+ * keys, MCP tickets and cookies keep working exactly as before. A 64-hex token
+ * DECIDES: the cookie riding along is never consulted, and a token that does
+ * not resolve, or was minted for another audience, is a 401 with
+ * `error="invalid_token"` — never a fall back to the cookie (SF-4).
+ *
+ * - MCP audience (`/mcp`, `/index`): the person, person-wide, narrowed by
+ *   oauthScope at tool dispatch.
+ * - REST audience (`/nests/*`, `/index`, `/me/stream`): the person, with the
+ *   key capability its scope gives (nests:read → the read-only key gate), a
+ *   nest-bound token fenced by the nest-key allowlist (nestKeyVerdict), a
+ *   per-app rate limit, and "via <app>" attribution. Never a browser session:
+ *   principalKind and apiKeyId stay unset, so session-only acts refuse it
+ *   (SF-8).
+ */
+function oauthBearer(accepts: ReadonlyArray<Audience["kind"]>, fallThrough: MiddlewareHandler<AuthEnv>) {
+  return createMiddleware<AuthEnv>(async (c, next) => {
+    if (!config.MCP_OAUTH_ENABLED) return fallThrough(c, next);
+    const token = oauthAccessToken(c);
+    if (!token) return fallThrough(c, next);
+
+    // Stale, revoked, foreign or wrong-audience: the challenge, so the client
+    // refreshes or re-authorizes (MCP authorization spec; RFC 6750 §3.1).
+    const refuse = (error: string) => {
+      if (config.PUBLIC_BASE_URL)
+        c.header("WWW-Authenticate", mcpChallenge(config.PUBLIC_BASE_URL, "invalid_token", challengePathOf(c.req.path)));
+      return c.json({ error, code: "invalid_token" }, 401);
+    };
+    const grant = await resolveAccessToken(token);
+    if (!grant) return refuse("This connection has expired or was revoked — reconnect to continue.");
+    const audience = audienceOf(grant.resource, config.PUBLIC_BASE_URL);
+    if (!audience || !accepts.includes(audience.kind))
+      return refuse(
+        audience?.kind === "mcp" && accepts.includes("rest")
+          ? "This token is for /mcp. Ask for the REST resource."
+          : audience?.kind === "rest"
+            ? "This token is for the REST API, not MCP. Ask for the /mcp resource."
+            : "This token was not issued for this endpoint.",
+      );
+
+    const scopes = grant.scope.split(" ").filter(Boolean);
+    c.set("userId", grant.userId);
+    // What the person actually consented to — a consent screen that says
+    // "read" while writes still work is a lie.
+    c.set("oauthScope", scopes);
+    if (audience.kind === "mcp") {
+      // An MCP app reaches nests as the person is in them, never through the
+      // admin override (SF-10), in every tool. REST applies it per route at
+      // the nest gate, so an admin's app keeps nest metadata there (EX-7).
+      markOAuthAppUser(grant.userId);
+      // MCP grants are person-wide (a deep link only points the client at a
+      // nest) and narrowed by oauthScope at tool dispatch, not a capability.
+      c.set("nestScope", null);
+      c.set("keyCapability", "write");
+      return next();
+    }
+
+    // REST needs nests:read or nests:write; a grant of offline_access alone
+    // reads nothing (RV-4).
+    if (!scopes.includes(SCOPE_READ) && !scopes.includes(SCOPE_WRITE))
+      return insufficientScope(c, SCOPE_READ, "This app was not given access to your nests. Reconnect it with nests:read.");
+    // Per process: the limiter is an in-memory Map, so N instances behind a
+    // load balancer allow up to N × the limit. Enforce a global cap at the proxy.
+    const bucket = `oauth-rest:${grant.userId}:${grant.clientId}`;
+    if (!tryConsume(bucket, OAUTH_REST_RATE_LIMIT)) {
+      c.header("Retry-After", String(retryAfterSeconds(bucket, OAUTH_REST_RATE_LIMIT)));
+      return c.json({ error: "Too many requests from this app. Retry later.", code: "rate_limited" }, 429);
+    }
+    // A nest-bound token is a nest key in everything but its shape: the same
+    // allowlist, so the nest-level routes (create, rename, delete, the list)
+    // are fenced before any route sees them (SF-1). One addition: the
+    // document stream, which narrows itself to the token's nest.
+    if (
+      audience.nestId &&
+      c.req.path !== "/me/stream" &&
+      !nestKeyVerdict(c.req.method, c.req.path, audience.nestId).allowed
+    )
+      return c.json({ error: OAUTH_NEST_LIMITED, code: NEST_SCOPED_KEY_CODE }, 403);
+    c.set("nestScope", audience.nestId);
+    c.set("keyCapability", scopes.includes(SCOPE_WRITE) ? "write" : "read");
+    // Who did it, in the trace and the version history (SF-9). The name is the
+    // client's own choice, so the client id rides along, and a name claiming
+    // to be ContextNest/PromptOwl is marked unverified (as on the consent page).
+    c.set("apiKeyLabel", appAttribution(grant.clientName, grant.clientId));
+    return next();
+  });
+}
+
+const flexAuthMiddleware = createMiddleware<AuthEnv>(async (c, proceed) => {
+  const signedIn = startPhase("auth");
+  const next = () => {
+    signedIn();
+    return proceed();
+  };
   const hasBearer = c.req.header("Authorization")?.startsWith("Bearer cnst_");
   if (hasBearer || hasSessionCookie(c)) {
     return authMiddleware(c, next);
@@ -522,6 +657,16 @@ const flexAuthMiddleware = createMiddleware<AuthEnv>(async (c, next) => {
 
   if (isPublicReadEligiblePath(c.req.method, c.req.path)) {
     const anonId = await ensureAnonymousUser();
+    // A live view's page and frames, on a nest that isn't public, ask an
+    // anonymous caller to sign in (Tracker 0 EX-70) instead of the not-found
+    // the nest gate would give. A public nest's views stay open to everyone.
+    const viewNest = VIEW_PAGE_PATH.exec(c.req.path)?.[1];
+    if (viewNest && (await resolveNestAccess(viewNest, anonId)).visibility !== "public") {
+      return c.json(
+        { error: "Authentication required — sign in or provide an API key.", code: "missing_credentials" },
+        401,
+      );
+    }
     c.set("userId", anonId);
     c.set("nestScope", null);
     c.set("keyCapability", "write");
@@ -654,6 +799,41 @@ export function createApp(): Hono<AuthEnv> {
   // tokens work. In open mode there are no credentials to exfiltrate, so
   // "*" is acceptable.
   const corsOrigins = config.CORS_ORIGINS;
+  // Apps signed in with OAuth (PO-1969 SF-4) call the REST API from their own
+  // origin with a bearer token. That origin is answered by a separate,
+  // bearer-only policy: only the REST paths, only an origin some registered
+  // client redirects to, and never with credentials — so the person's cookie
+  // is never readable cross-origin, and no app origin ever has to be added to
+  // CORS_ORIGINS (which grants credentialed access to everything).
+  app.use("*", async (c, next) => {
+    const origin = c.req.header("Origin");
+    if (
+      !origin ||
+      !config.MCP_OAUTH_ENABLED ||
+      corsOrigins === "*" ||
+      corsOrigins.includes(origin) ||
+      origin === config.PUBLIC_BASE_URL.replace(/\/+$/, "") ||
+      !/^\/(nests(\/|$)|index$|me\/stream$)/.test(c.req.path) ||
+      !(await isRegisteredClientOrigin(origin))
+    )
+      return next();
+    const allow = (h: Headers) => {
+      h.set("Access-Control-Allow-Origin", origin);
+      h.delete("Access-Control-Allow-Credentials");
+      h.append("Vary", "Origin");
+    };
+    if (c.req.method === "OPTIONS" && c.req.header("Access-Control-Request-Method")) {
+      const res = new Response(null, { status: 204 });
+      allow(res.headers);
+      res.headers.set("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, PATCH, DELETE");
+      res.headers.set("Access-Control-Allow-Headers", "Authorization, Content-Type, Range, If-Range");
+      res.headers.set("Access-Control-Max-Age", "600");
+      return res;
+    }
+    await next();
+    allow(c.res.headers);
+    c.res.headers.set("Access-Control-Expose-Headers", "WWW-Authenticate, Content-Range, Accept-Ranges, Retry-After, ETag");
+  });
   app.use(
     "*",
     corsOrigins === "*"
@@ -664,6 +844,17 @@ export function createApp(): Hono<AuthEnv> {
   // Pricing spec v21: a role change that raises someone's billed class needs
   // explicit confirmation; apps and scripts give it with this header.
   app.use("*", (c, next) => withSeatLock(() => billingConfirmed.run(c.req.header("X-Confirm-Billing") === "true", next)));
+  // Where the time went (po-1998). Not on a refusal: its timings could hint
+  // that something the caller may not see exists.
+  app.use("*", (c, next) =>
+    runWithServerTiming(async () => {
+      await next();
+      const timing = c.res.status < 400 && !c.req.path.startsWith("/assets/") ? serverTimingHeader() : null;
+      if (timing) c.header("Server-Timing", timing);
+    }),
+  );
+  // One access lookup per (nest, user) per request (PO-2025).
+  app.use("*", (_c, next) => runWithRequestCache(next));
 
   // Clickjacking guard — only the origins in config.FRAME_ANCESTORS may frame
   // this server. CORS does not cover this: it governs who may *read* our
@@ -782,6 +973,8 @@ export function createApp(): Hono<AuthEnv> {
       // Presence only: the publish dialog hides the email/invite gates when
       // this server cannot send mail, because their only way in is a mailed link.
       email_configured: isEmailConfigured(),
+      // The share dialog's daily-limit notice names the sharer's welcome cap.
+      welcome_emails_per_sharer_day: config.WELCOME_EMAILS_PER_SHARER_DAY,
       // Who may create nests (admins | everyone) — the Nests page hides the
       // create buttons from non-admins when it's admins-only.
       nest_creation: config.NEST_CREATION,
@@ -964,7 +1157,6 @@ export function createApp(): Hono<AuthEnv> {
     const isOwner = await isLicenseOwnerUser(c.get("userId"));
     return c.json({
       plan: ent.plan,
-      subscribers: { licensed: ent.maxSubscribers, used: billed.subscribers },
       max_account_owners: ent.maxAccountOwners,
       valid: !!lic?.valid,
       tier: lic?.tier || "none",
@@ -2646,6 +2838,9 @@ export function createApp(): Hono<AuthEnv> {
   if (!getConnector("slack")) registerConnector(createSlackConnector());
   registerSurfacesLifecycle();
   app.route("/surfaces/slack", slackPublicRoutes);
+  // Email a nest (PRD §5.5.2): the unsubscribe page. Public — the signed
+  // token in the link is the credential — so mounted before any auth.
+  app.route("/email", emailPublicRoutes);
   app.use("/surfaces/*", flexAuthMiddleware);
   app.route("/surfaces", surfacesRoutes);
   // A signed-out (or expired-session) browser GET gets a sign-in page, not 401 JSON.
@@ -2667,9 +2862,20 @@ export function createApp(): Hono<AuthEnv> {
   // Home's briefing (PO-1654): what changed and what waits, at Home open.
   app.post("/hootie/briefing", briefingRoute);
 
-  app.use("/me/*", flexAuthMiddleware);
+  // POST /me/seen is the app's "I'm here" beacon (Email a nest, prd-s4 §5):
+  // a browser session only. A key or an OAuth token is an agent, never "here",
+  // so it is refused before auth (an OAuth token isn't a /me credential).
+  app.use("/me/seen", async (c, next) => {
+    if (c.req.method === "POST" && c.req.header("authorization")) return c.json({ error: "Only the app, signed in in a browser, can say you're here." }, 403);
+    await next();
+  });
+  // GET /me/stream is the one /me route an app with a REST token reaches
+  // (PO-1969): a nest-bound one streams its nest only.
+  const meStreamAuth = oauthBearer(["rest"], flexAuthMiddleware);
+  app.use("/me/*", (c, next) => (c.req.path === "/me/stream" ? meStreamAuth(c, next) : flexAuthMiddleware(c, next)));
   // Saved messages and cross-nest message search (PO-1196); each 404s while
   // the channels switch is off.
+  app.route("/me", emailAccountRoutes);
   app.route("/me", meChatRoutes);
   // Team chat C2 (PO-1197): preferences and the app-wide unread summary.
   app.route("/me/chat", meTeamChatRoutes);
@@ -2689,16 +2895,44 @@ export function createApp(): Hono<AuthEnv> {
       mentions_limit: c.req.query("mentions_limit"),
       mentions_offset: c.req.query("mentions_offset"),
     });
-    return c.json(
-      await buildMyWork({
-        userId: c.get("userId"),
-        ...paging,
-        sections: parseMyWorkSections(c.req.query("sections")),
-        actingAs: actingAgentHandle(readClient(c)),
-        // ?assigned_done=1 — My Work's "Done" / "All" task filter.
-        includeDoneTasks: c.req.query("assigned_done") === "1",
-      }),
-    );
+    const sections = parseMyWorkSections(c.req.query("sections"));
+    const signal = c.req.raw.signal;
+    try {
+      return c.json(
+        await buildMyWork({
+          userId: c.get("userId"),
+          ...paging,
+          sections,
+          actingAs: actingAgentHandle(readClient(c)),
+          // ?assigned_done=1 — My Work's "Done" / "All" task filter.
+          includeDoneTasks: c.req.query("assigned_done") === "1",
+          // ?sections=issues&include_done=1&cursor=… — MCP's issues options.
+          issues: sections?.includes("issues")
+            ? parseMyWorkIssues({ include_done: c.req.query("include_done"), cursor: c.req.query("cursor") })
+            : undefined,
+          signal,
+        }),
+      );
+    } catch (err) {
+      return clientGone(signal, err);
+    }
+  });
+  // GET /me/work/count?today=YYYY-MM-DD — the badge's read (PO-2078): the
+  // totals /me/work sends, from the same code, without building its lists.
+  app.get("/me/work/count", async (c) => {
+    const signal = c.req.raw.signal;
+    try {
+      return c.json(
+        await countMyWork({
+          userId: c.get("userId"),
+          actingAs: actingAgentHandle(readClient(c)),
+          today: c.req.query("today") ?? null,
+          signal,
+        }),
+      );
+    } catch (err) {
+      return clientGone(signal, err);
+    }
   });
 
   // POST /me/work/mentions/:threadId/done { for_agent? } — "mark done"
@@ -2816,6 +3050,10 @@ export function createApp(): Hono<AuthEnv> {
     const page = await streamForCaller({
       userId,
       userEmail: await resolveCallerEmail(userId),
+      // A nest-bound app token (PO-1969) streams its own nest only, and any
+      // app token streams what the person reads as a member, not as an admin.
+      onlyNest: c.get("nestScope") ?? undefined,
+      asMember: isOAuthApp(c),
       filters: {
         nest: list("nest"),
         tag: list("tag"),
@@ -2831,6 +3069,67 @@ export function createApp(): Hono<AuthEnv> {
       facets: c.req.query("facets") !== "0" && c.req.query("facets") !== "false",
       // items=0: the poll needs only `total` — no page, review or summary work.
       items: c.req.query("items") !== "0" && c.req.query("items") !== "false",
+    });
+    return c.json(page);
+  });
+
+  // POST /me/stream/reactions & /me/stream/reactions/remove (po-1223, AC-RX-02)
+  // React or unreact on a document stream post (`item_id`: `${nestId}:${nodeId}@${version}`).
+  for (const action of ["add", "remove"] as const) {
+    const path = action === "add" ? "/me/stream/reactions" : "/me/stream/reactions/remove";
+    app.post(path, async (c) => {
+      if (!config.EXPERIMENTAL_DOC_STREAM) {
+        return c.json({ error: "The document stream is not enabled on this server." }, 404);
+      }
+      const userId = c.get("userId");
+      // Outside /nests, so the nest gate's read-only server check is repeated here.
+      const denial = await readOnlyDenial(userId);
+      if (denial) return c.json({ error: denial.error, ...denial.extra }, 503);
+      const userEmail = await resolveCallerEmail(userId);
+      const body = await c.req
+        .json<{ item_id?: unknown; emoji?: unknown; client?: unknown }>()
+        .catch((): { item_id?: unknown; emoji?: unknown; client?: unknown } => ({}));
+      const parsed = parseStreamItemId(body.item_id);
+      if (!parsed) return c.json({ error: "item_id must be in the form <nestId>:<nodeId>@<version>" }, 400);
+      const caller = {
+        nestId: parsed.nestId,
+        userId,
+        userEmail,
+        client: attributeRequest(c, body.client),
+      };
+      const result =
+        action === "add"
+          ? await addStreamPostReaction(caller, parsed.nodeId, parsed.version, body.emoji)
+          : await removeStreamPostReaction(caller, parsed.nodeId, parsed.version, body.emoji);
+      return c.json(result);
+    });
+  }
+
+  // GET /me/agent-changes — documents agents changed in my name (PO-1699):
+  // what I wrote through an agent, and what the agents I hired wrote, across
+  // every nest I still read, newest first. ?agent= ?nest= ?limit= ?offset=.
+  // The stream's own reader and access rule; not behind its switch.
+  app.get("/me/agent-changes", async (c) => {
+    const userId = c.get("userId");
+    if (!(await licensedReadsAllowed())) {
+      const denial = await readOnlyDenial(userId);
+      if (denial) return c.json({ error: denial.error, ...denial.extra }, 503);
+    }
+    const { agentAddressesHiredBy } = await import("./agents/principals.js");
+    const email = await resolveCallerEmail(userId);
+    const nest = c.req.query("nest");
+    const agent = c.req.query("agent")?.trim();
+    const page = await streamForCaller({
+      userId,
+      userEmail: email,
+      filters: {
+        ...(nest ? { nest: [nest] } : {}),
+        documentsOnly: true,
+        inMyName: { email, agentAuthors: await agentAddressesHiredBy(userId), ...(agent ? { agent } : {}) },
+      },
+      limit: c.req.query("limit") ? Number(c.req.query("limit")) : 25,
+      offset: c.req.query("offset") ? Number(c.req.query("offset")) : undefined,
+      facets: false,
     });
     return c.json(page);
   });
@@ -2977,7 +3276,10 @@ export function createApp(): Hono<AuthEnv> {
           if (matches.length === 0) return [];
           // Per-nest stewardship filtering, same call the nest-scoped route
           // makes — a hit never leaks a doc the caller couldn't open directly.
-          const accessible = await filterAccessible(nest.id, userId, userEmail, matches);
+          // A withheld draft or pending Surfaces edit is matched on its approved body (po-1568).
+          const readable = await filterAccessible(nest.id, userId, userEmail, matches);
+          const swapped = await swapSurfaceEditBodies(nest.id, userId, readable);
+          const accessible = swapped === readable ? readable : matchDocuments(swapped, q);
           return accessible.map((n) => ({
             ...toSearchHit(n, q),
             nest_id: nest.id,
@@ -3049,10 +3351,14 @@ export function createApp(): Hono<AuthEnv> {
   // Same three-way auth as /mcp: an OAuth access token, an MCP ticket, or a
   // cnst_ key. /index is the grounded nest list the MCP tools read from, so a
   // token that works on one must work on the other.
-  app.use("/index", mcpOAuthBearer);
+  // A REST token (PO-1969) works here too: a nest-bound one lists its nest.
+  app.use("/index", oauthBearer(["mcp", "rest"], flexAuthWithPromptowlTicket));
   app.route("/index", nestIndexRoutes);
-  app.use("/mcp", mcpOAuthChallenge);
-  app.use("/mcp", mcpOAuthBearer);
+  // "/mcp/*" covers /mcp itself and the nest deep link /mcp/nests/<id>
+  // (Email a nest §5.9); "/mcp" alone would match only /mcp.
+  app.use("/mcp/*", nestMcpLinkGate);
+  app.use("/mcp/*", mcpOAuthChallenge);
+  app.use("/mcp/*", oauthBearer(["mcp"], flexAuthWithPromptowlTicket));
   app.route("/mcp", serverMcpRoutes);
 
   // Named systems (CU-wdqcq0538g). Admin-gated in the service layer
@@ -3114,6 +3420,12 @@ export function createApp(): Hono<AuthEnv> {
   nestsApp.get("/:nestId/mcp", nestPageRedirect);
   nestsApp.get("/:nestId/context", nestPageRedirect);
 
+  // Memory (Setup › Memory, its digests' decide, the Control room tab) answers
+  // every principal with its own access codes, so it sits ahead of the
+  // generic auth and access gate below (src/memory/rule-routes.ts).
+  // readOnlyDenial is defined below; it is only called once a request arrives.
+  mountMemoryRuleRoutes(nestsApp, app, flexAuthMiddleware, (userId) => readOnlyDenial(userId));
+
   // Use flexible auth: open mode = no key needed, key mode = key required.
   // Three per-nest paths additionally honor PromptOwl service tickets —
   // POST :id/context (deterministic retrieval for prompt data sources),
@@ -3124,16 +3436,20 @@ export function createApp(): Hono<AuthEnv> {
   // permission gate below applies to tickets too, and every mutating tool
   // re-checks its own permission inside runTool. Everything else under
   // /nests still requires real credentials.
+  // An OAuth token minted for the REST resource (PO-1969) is accepted on every
+  // /nests path but a nest's MCP transport, which takes no OAuth token at all
+  // (agents use /mcp).
+  const nestsRestOAuth = oauthBearer(["rest"], flexAuthMiddleware);
+  const nestsRestOAuthOrTicket = oauthBearer(["rest"], flexAuthWithPromptowlTicket);
+  const nestMcpTransportAuth = oauthBearer([], flexAuthWithPromptowlTicket);
   nestsApp.use("*", async (c, next) => {
     const parts = nestPathParts(c.req.path);
+    if (parts.length === 2 && parts[1] === "mcp") return nestMcpTransportAuth(c, next);
     const ticketEligible =
       parts.length === 2 &&
       ((c.req.method === "POST" && parts[1] === "context") ||
-        (c.req.method === "GET" && parts[1] === "nodes") ||
-        parts[1] === "mcp");
-    return ticketEligible
-      ? flexAuthWithPromptowlTicket(c, next)
-      : flexAuthMiddleware(c, next);
+        (c.req.method === "GET" && parts[1] === "nodes"));
+    return ticketEligible ? nestsRestOAuthOrTicket(c, next) : nestsRestOAuth(c, next);
   });
 
   // Why a write is refused on a read-only server — suspended by PromptOwl, or
@@ -3188,6 +3504,34 @@ export function createApp(): Hono<AuthEnv> {
   // Access control for nest-scoped routes
   nestsApp.use("*", async (c, next) => {
     const parts = nestPathParts(c.req.path);
+    // HEAD is a GET without the body (Hono answers it with the GET route), so
+    // every tier decision below treats it as one (PO-1969 SF-7).
+    const isGetLike = c.req.method === "GET" || c.req.method === "HEAD";
+    // An app signed in with OAuth (PO-1969) works in a nest; it never
+    // administers one. Whatever the person may do, the app may not touch the
+    // surfaces that would outlive disconnecting it — people, keys, sharing,
+    // visibility, automation, the nest's lifecycle (the system-key list, every
+    // method; public links excepted, they are in scope) — nor the server-admin
+    // unsynced namespace. Nor may it change what steers the nest's agents
+    // (APP_REFUSED_WRITES; reading them is fine). Checked before any switch so
+    // "off" never answers first.
+    if (
+      isOAuthApp(c) &&
+      (parts[0] === "unsynced" ||
+        (parts.length === 1 && (c.req.method === "DELETE" || c.req.method === "POST")) ||
+        parts[1] === "sync" ||
+        (SYSTEM_DENIED_RESOURCES.has(parts[1]) && parts[1] !== "publications") ||
+        (!isGetLike && APP_REFUSED_WRITES.has(parts[1] === "channels" ? parts[3] : parts[1])))
+    ) {
+      return c.json(
+        {
+          error:
+            "An app connected with OAuth can't manage this nest's people, keys, sharing, settings or automation, or create, delete or archive nests. Use the web app.",
+          code: "oauth_app_refused",
+        },
+        403,
+      );
+    }
     // Nest-level writes (create, rename, delete: /nests, /nests/:id) and the
     // unsynced-folder actions skip the per-nest checks below, but a read-only
     // server must refuse them too.
@@ -3198,7 +3542,11 @@ export function createApp(): Hono<AuthEnv> {
     if (parts.length < 2) return next();
     // One access read per request: the chat checks below and the gate share it.
     let accessP: ReturnType<typeof resolveNestAccess> | undefined;
-    const nestAccess = () => (accessP ??= resolveNestAccess(parts[0], c.get("userId")));
+    // An app signed in with OAuth reaches a nest as the person is in it, never
+    // through the server-admin override (SF-10): one leaked app token must not
+    // read every nest.
+    const nestAccess = () =>
+      (accessP ??= resolveNestAccess(parts[0], c.get("userId"), { asMember: isOAuthApp(c) }));
 
     // Experimental document pins (CU-wdqcq02crw): while the switch is off the
     // routes do not exist — 404 before the license gate, the permission merge
@@ -3278,7 +3626,9 @@ export function createApp(): Hono<AuthEnv> {
       parts[1] === "agent-profiles" ||
       parts[1] === "handoffs" ||
       (parts[1] === "threads" && parts.length === 4 && (parts[3] === "handoff" || parts[3] === "propose"));
-    if (isConversationRoute && !config.EXPERIMENTAL_AGENT_STREAM) {
+    // POST /ask is the exception: without a place it needs only Hootie (Email
+    // a nest §5.8), and askNest itself refuses a place while channels are off.
+    if (isConversationRoute && parts[1] !== "ask" && !config.EXPERIMENTAL_AGENT_STREAM) {
       return c.json({ error: "Not found" }, 404);
     }
     // Agent profiles are management, not chat content: a server admin keeps them.
@@ -3342,10 +3692,18 @@ export function createApp(): Hono<AuthEnv> {
       // body-reading strategy upstream ever changes, id echoing degrades to
       // null — never a thrown error.
       let id: string | number | null = null;
+      let tool: unknown;
       try {
-        id = (await c.req.json())?.id ?? null;
+        const body = await c.req.json();
+        id = body?.id ?? null;
+        tool = body?.params?.name;
       } catch {
         /* unparseable body — id stays null */
+      }
+      // context_memory_rules answers no access, and another nest's key, as a
+      // missing nest with its own code (Memory access table §7.3).
+      if (tool === "context_memory_rules" && (status === 404 || (nestScope && nestScope !== nestId))) {
+        return c.json({ jsonrpc: "2.0", id, error: { code: -32000, message: "not_found: Nest not found." } }, 404);
       }
       // Fold the human-facing `reason` into the message — the envelope's
       // `message` string is all most MCP clients display.
@@ -3366,7 +3724,7 @@ export function createApp(): Hono<AuthEnv> {
 
     // Kill switch or offline limit: block writes but allow reads
     // Only admins hear why; everyone else gets the neutral read-only line.
-    if ((isSuspended() || getOfflineLock()) && c.req.method !== "GET") {
+    if ((isSuspended() || getOfflineLock()) && !isGetLike) {
       const denial = await readOnlyDenial(userId);
       if (denial) return deny(503, denial.error, denial.extra);
     }
@@ -3455,7 +3813,7 @@ export function createApp(): Hono<AuthEnv> {
       // the license buys; draining what it already holds must never be.
       const isPushRelease = path.includes("/pending-pushes");
       const needsLicense =
-        !isPushRelease && (c.req.method !== "GET" || isGovernance);
+        !isPushRelease && (!isGetLike || isGovernance);
       if (needsLicense && !(await licensedReadsAllowed())) {
         const denial = await readOnlyDenial(userId);
         if (denial) return deny(503, denial.error, denial.extra);
@@ -3521,7 +3879,7 @@ export function createApp(): Hono<AuthEnv> {
     // node access, so a doc grantee only ever resolves what they can read.
     const isReadQuery =
       parts.length === 2 &&
-      ["context", "query", "search", "export", "chat", "cards"].includes(parts[1]);
+      ["context", "query", "table-query", "search", "export", "chat", "cards"].includes(parts[1]);
     // Checking a title or folder against the structure rules reads, never
     // writes: viewers check names in the new-document form. The handler asks
     // for owner/admin itself when the body carries draft rules.
@@ -3550,13 +3908,27 @@ export function createApp(): Hono<AuthEnv> {
         "A system key can't manage this nest's people, settings, publishing, keys or automation.",
       );
     }
+    // A hired agent's key (a service identity) may read these, never change
+    // them: a writer's invite right must not pass to the agent (PO-1692).
+    if (
+      c.get("principalKind") === "service" &&
+      c.req.method !== "GET" &&
+      c.req.method !== "HEAD" &&
+      SYSTEM_DENIED_RESOURCES.has(parts[1])
+    ) {
+      return deny(403, "An agent key can't change this nest's people, settings, publishing, keys or automation.");
+    }
 
     if (c.get("keyCapability") === "read") {
       const isPureRead =
-        c.req.method === "GET" ||
+        isGetLike ||
         // chat can post a mention comment and spends model credits — not a read.
         (isReadQuery && parts[1] !== "chat") ||
         isMcpTransport;
+      // An app's token with nests:read only (PO-1969): the same gate, in the
+      // words of RFC 6750 §3.1, naming the scope that would do.
+      if (!isPureRead && isOAuthApp(c))
+        return insufficientScope(c, SCOPE_WRITE, "This app was connected to read only. Reconnect it with nests:write to make changes.");
       if (!isPureRead) {
         return deny(
           403,
@@ -3647,6 +4019,11 @@ export function createApp(): Hono<AuthEnv> {
         // to "read" for exactly this class of route; this is the middleware
         // half of that same rule.
         grantNestVisible = access.hasGrant;
+      } else if (parts[1] === "assets" && parts.length === 3 && isGetLike) {
+        // GET /nests/:id/assets/<file> — media is per nest, not per document
+        // (PO-1969 decision, 2026-12-19): the images and video embedded in the
+        // documents a grantee was shared load for them too.
+        grantNestVisible = access.hasGrant;
       } else if (
         (parts[1] === "definitions" || parts[1] === "fields") &&
         parts.length === 2 &&
@@ -3735,11 +4112,13 @@ export function createApp(): Hono<AuthEnv> {
     //   POST …/annotations                        → create thread
     //   POST …/annotations/:id/{comments,resolve,reopen}
     //   POST …/annotations/:id/comments/:commentId/{edit,delete}
+    //   POST …/annotations/:id/comments/:commentId/reactions[/remove]
     const isAnnotationAction =
       isPost &&
       (/\/annotations$/.test(path) ||
         /\/annotations\/[^/]+\/(comments|resolve|reopen)$/.test(path) ||
-        /\/annotations\/[^/]+\/comments\/[^/]+\/(edit|delete)$/.test(path));
+        /\/annotations\/[^/]+\/comments\/[^/]+\/(edit|delete)$/.test(path) ||
+        /\/annotations\/[^/]+\/comments\/[^/]+\/reactions(\/remove)?$/.test(path));
     // Marking a channel read (PO-1189) is the caller's own bookmark, like a
     // pin: anyone who can read the channel may, a read-only member most of
     // all. The handler checks channel access. Exact segments.
@@ -3795,6 +4174,9 @@ export function createApp(): Hono<AuthEnv> {
     //   POST /nests/:id/agents/recommendations/:id/dismiss
     const isRecommendationDismiss =
       parts.length === 5 && parts[1] === "agents" && parts[2] === "recommendations" && parts[4] === "dismiss" && c.req.method === "POST";
+    // A person's own email switch for the nest (PRD §5.5.2): read tier, like
+    // the rest of what is theirs alone.
+    const isOwnEmailSwitch = parts.length === 3 && parts[1] === "email" && parts[2] === "me";
     // Commenting is a read-tier collaboration action: anyone who can see the
     // node may leave or resolve a comment. Don't bump these POSTs to "write"
     // (that would block read-only reviewers — the people most likely to
@@ -3932,7 +4314,7 @@ export function createApp(): Hono<AuthEnv> {
       // privilege escalation.
       required = "write";
     } else if (
-      c.req.method !== "GET" &&
+      !isGetLike &&
       !isStewardActionPath &&
       !isPushDecisionPath &&
       !isCommentAction &&
@@ -3953,6 +4335,7 @@ export function createApp(): Hono<AuthEnv> {
       !isMemoryAction &&
       !isConversationMemberAction &&
       !isRecommendationDismiss &&
+      !isOwnEmailSwitch &&
       !isReadQuery &&
       !isStructureCheck &&
       !isMcpTransport
@@ -4089,12 +4472,19 @@ export function createApp(): Hono<AuthEnv> {
       return deny(
         403,
         hint
-          ? `You don't have edit access here. Your permission: '${permission}'. You can request write access from the nest owner or an admin (POST /nests/${nestId}/access-requests).`
-          : `You don't have access to perform this action on this nest. Required permission: '${required}', your permission: '${permission}'. Ask the nest owner or a server admin to grant you ${required} access.`,
+          ? // Words a person reads: how to ask, not the route (the hint fields carry that for agents).
+            `You don't have edit access here. Your permission: '${permission}'. You can ask the nest owner or an admin for write access.`
+          : resource === "settings" && required === "admin"
+            ? // The settings route's own refusal (nests/routes.ts), said here
+              // since this tier check answers first (Email a nest §11).
+              "Only a nest admin, the nest owner, or the server license-admin can update nest settings."
+            : `You don't have access to perform this action on this nest. Required permission: '${required}', your permission: '${permission}'. Ask the nest owner or a server admin to grant you ${required} access.`,
         {
           required_permission: required,
           your_permission: permission,
           ...hint,
+          // For agents and scripts: where the ask goes (people get the words above).
+          ...(hint ? { request_access: `POST /nests/${nestId}/access-requests` } : {}),
         },
       );
     }
@@ -4136,6 +4526,10 @@ export function createApp(): Hono<AuthEnv> {
     assertSafeNodeId(c.req.param("nodeId")!);
     return next();
   });
+
+  // A write a live view's bridge sent (X-CN-Via-View): re-checked here, after
+  // the access gate, so the header only ever narrows what the caller may do.
+  nestsApp.use("*", viewWriteGuard);
 
   // A browser opening a node's API URL (a pasted or agent-written link) gets
   // the app's document page, not raw JSON. Such links often drop the `nodes/`
@@ -4291,6 +4685,9 @@ export function createApp(): Hono<AuthEnv> {
   // Hootie chat — read-tier like /context (it IS /context plus a model call).
   nestsApp.route("/:nestId", hootieRoutes);
   nestsApp.route("/:nestId", sharingRoutes);
+  nestsApp.route("/:nestId", emailMeRoutes);
+  // Service desk (SERVICE_DESK_ENABLED): requests, replies, notes, held mail, settings.
+  nestsApp.route("/:nestId/service-desk", serviceDeskRoutes);
   nestsApp.route("/:nestId", headlessRoutes);
   nestsApp.route("/:nestId", brandingRoutes);
   nestsApp.route("/:nestId", instructionsRoutes);
@@ -4382,6 +4779,16 @@ export function createApp(): Hono<AuthEnv> {
   // request Host is both spoofable and wrong behind a proxy. 503 (not 404)
   // because the feature is configured-but-unusable, which is an operator
   // problem worth surfacing, not a missing endpoint.
+  // The REST API (PO-1969) is a protected resource of its own, at the base.
+  app.get("/.well-known/oauth-protected-resource", (c) => {
+    if (!config.MCP_OAUTH_ENABLED) return c.json({ error: "Not found" }, 404);
+    if (!config.PUBLIC_BASE_URL)
+      return c.json(
+        { error: "PUBLIC_BASE_URL must be set to serve OAuth metadata" },
+        503,
+      );
+    return c.json(protectedResourceMetadata(config.PUBLIC_BASE_URL, ""));
+  });
   app.get("/.well-known/oauth-protected-resource/mcp", (c) => {
     if (!config.MCP_OAUTH_ENABLED) return c.json({ error: "Not found" }, 404);
     if (!config.PUBLIC_BASE_URL)
@@ -4390,6 +4797,18 @@ export function createApp(): Hono<AuthEnv> {
         503,
       );
     return c.json(protectedResourceMetadata(config.PUBLIC_BASE_URL));
+  });
+  // A nest deep link's metadata (§5.9): the same document with the link as
+  // its resource. It never checks the nest exists, so it reveals nothing.
+  app.get("/.well-known/oauth-protected-resource/mcp/nests/:nestId", (c) => {
+    if (!NEST_MCP_PATH.test(`/mcp/nests/${c.req.param("nestId")}`)) return c.json({ error: "Not found" }, 404);
+    if (!config.MCP_OAUTH_ENABLED) return c.json({ error: "Not found" }, 404);
+    if (!config.PUBLIC_BASE_URL)
+      return c.json(
+        { error: "PUBLIC_BASE_URL must be set to serve OAuth metadata" },
+        503,
+      );
+    return c.json(protectedResourceMetadata(config.PUBLIC_BASE_URL, `/mcp/nests/${c.req.param("nestId")}`));
   });
   app.get("/.well-known/oauth-authorization-server", (c) => {
     if (!config.MCP_OAUTH_ENABLED) return c.json({ error: "Not found" }, 404);

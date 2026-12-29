@@ -8,6 +8,8 @@ import {
 } from "../governance/teams-service.js";
 import { teamRoleToPermission } from "../governance/roles.js";
 import { ANON_USER_ID } from "./constants.js";
+import { isOAuthAppUser, requestAccessCache } from "./request-cache.js";
+import { startPhase } from "./server-timing.js";
 import { config } from "../config.js";
 import { parseAgentPrincipalEmail } from "../agents/principals.js";
 
@@ -100,6 +102,11 @@ export interface NestAccess {
   archived: boolean;
   /** Reaches the nest ONLY because it is public (approved content only). */
   isPublicReader: boolean;
+  /** po-1568: a member whose standing here is read only (viewer collaborator,
+   *  team viewer, viewer steward, read share grantee). Served approved content
+   *  wherever the working copy is an unpublished draft. Unlike isPublicReader
+   *  it changes no outsider rule (chat, emails, watchers). */
+  viewOnly?: boolean;
   /** The caller is a headless access key's service identity for this nest
    *  (CU-wdqcq0314u) — approved-content-only 'read' while the nest is
    *  published headless, nothing when it isn't. */
@@ -125,6 +132,19 @@ export interface NestAccess {
    *  not a chat member and gets no chat content (Misha 2026-11-28: "server
    *  admins should not see everyone's chat") — see isChatMember. */
   serverAdmin?: boolean;
+  /** A server admin who was also ADDED to the nest: the rank that their own
+   *  rows give them, capped for an archived nest. `permission` stays 'admin'. */
+  memberPermission?: NestPermission;
+}
+
+/**
+ * What this caller may do with the nest's CONTENT. Server admin is an operator
+ * role, not a membership: alone it gives nothing here, and an admin who was
+ * added holds the rank they were added with. A read-only credential reads.
+ */
+export function contentPermission(access: NestAccess, capability?: "read" | "write"): NestPermission {
+  const held = access.serverAdmin ? "none" : (access.memberPermission ?? access.permission);
+  return capability === "read" && PERMISSION_LEVELS[held] > PERMISSION_LEVELS.read ? "read" : held;
 }
 
 /**
@@ -151,16 +171,22 @@ const higher = (
  * `ownerId` is deliberately left raw, so the routes that must still work on an
  * archived nest — restore, delete, honouring an archive request — gate on
  * ownership rather than on the capped permission (see nests/routes.ts).
+ *
+ * Memoised per request (request-cache.ts): a change made by another request
+ * is seen from the next request, not mid-request.
  */
 export async function resolveNestAccess(
   nestId: string,
   userId: string,
+  opts: { asMember?: boolean } = {},
 ): Promise<NestAccess> {
-  const access = await resolveNestAccessRaw(nestId, userId);
+  const asMember = opts.asMember ?? isOAuthAppUser(userId);
+  const access = await cachedNestAccessRaw(nestId, userId, { asMember });
   return {
     ...access,
     rawPermission: access.permission,
     permission: capForArchive(access.permission, access.archived),
+    ...(access.memberPermission ? { memberPermission: capForArchive(access.memberPermission, access.archived) } : {}),
   };
 }
 
@@ -238,11 +264,39 @@ export function capForArchive(
     : permission;
 }
 
+/** Sealed-nest refusals that resolveNestAccessRaw audit-logged. */
+const auditedRefusals = new WeakSet<object>();
+
+/** resolveNestAccessRaw, once per (nest, user) within one request (PO-2025).
+ *  An audited sealed refusal served from the memo is audited again, so every
+ *  check, parallel ones included, still logs one refusal. */
+async function cachedNestAccessRaw(
+  nestId: string,
+  userId: string,
+  opts: { asMember?: boolean } = {},
+): Promise<Omit<NestAccess, "rawPermission">> {
+  const memo = requestAccessCache();
+  if (!memo) return resolveNestAccessRaw(nestId, userId, opts);
+  const key = `${nestId}\u0000${userId}\u0000${opts.asMember ? 1 : 0}`;
+  const shared = memo.get(key) as Promise<Omit<NestAccess, "rawPermission">> | undefined;
+  if (shared) {
+    const a = await shared;
+    if (auditedRefusals.has(a)) void auditSealedRefusal(nestId, userId);
+    return a;
+  }
+  const resolved = startPhase("access");
+  const fresh = resolveNestAccessRaw(nestId, userId, opts).finally(resolved);
+  memo.set(key, fresh);
+  fresh.catch(() => { if (memo.get(key) === fresh) memo.delete(key); });
+  return fresh;
+}
+
 /** The merge itself. `rawPermission` is the wrapper's to add — it is the same
  *  value as `permission` here, before any cap. */
 async function resolveNestAccessRaw(
   nestId: string,
   userId: string,
+  opts: { asMember?: boolean },
 ): Promise<Omit<NestAccess, "rawPermission">> {
   const row = (await getDb().get(
     `SELECT n.user_id      AS owner_id,
@@ -259,6 +313,11 @@ async function resolveNestAccessRaw(
             (SELECT 1 FROM grants g
                WHERE g.nest_id = n.id AND g.user_id = ?
                LIMIT 1) AS grant_hit,
+            (SELECT 1 FROM stewards s
+               WHERE s.nest_id = n.id AND s.is_active = 1 AND s.scope = 'nest'
+                 AND s.role IN ('editor', 'reviewer')
+                 AND LOWER(s.user_email) = LOWER(u.email)
+               LIMIT 1) AS steward_edit_hit,
             n.headless     AS headless,
             n.org_contributions AS org_contributions,
             n.org_domains  AS org_domains,
@@ -288,6 +347,7 @@ async function resolveNestAccessRaw(
         /** 2 = a nest-scope row, 1 = document/tag rows only, null = none. */
         steward_hit: number | string | null;
         grant_hit: number | boolean | null;
+        steward_edit_hit: number | boolean | null;
         headless: number | null;
         headless_hit: number | boolean | null;
         org_contributions: string | null;
@@ -383,7 +443,11 @@ async function resolveNestAccessRaw(
 
   // 2. The ungoverned commons: the license admin keeps full control of an
   //    anon-owned nest even once it is private — anon has no login path.
-  if (row.owner_id === ANON_USER_ID && licenseAdmin) {
+  //    `asMember` (an app signed in with OAuth, PO-1969 SF-10): the admin
+  //    overrides in steps 2 and 3 never apply; the caller resolves as the
+  //    person they are in this nest (step 4 on). The sealed refusal and its
+  //    audit still do.
+  if (row.owner_id === ANON_USER_ID && licenseAdmin && !opts.asMember) {
     return { ...base, permission: "owner", isPublicReader: false };
   }
 
@@ -394,42 +458,38 @@ async function resolveNestAccessRaw(
   //    content access at all — `none`, flagged `sealedAdmin` — and every such
   //    resolution is audit-logged (counts only). Nothing below step 3 changes,
   //    and non-sealed nests are exactly as before.
-  if (licenseAdmin || (email && isSuperAdmin(email))) {
-    if (await sealedNest(nestId)) {
-      void auditSealedRefusal(nestId, userId);
-      return { ...base, permission: "none", isPublicReader: false, sealedAdmin: true };
-    }
+  const serverAdmin = licenseAdmin || (!!email && isSuperAdmin(email));
+  if (serverAdmin && (await sealedNest(nestId))) {
+    void auditSealedRefusal(nestId, userId);
+    const refused = { ...base, permission: "none" as NestPermission, isPublicReader: false, sealedAdmin: true };
+    auditedRefusals.add(refused);
+    return refused;
+  }
+  if (serverAdmin && !opts.asMember) {
     // Admin through the override alone, or also added to the nest? Only the
     // first is flagged: an admin who is a collaborator, steward or team member
     // is a chat member like anyone else added. Only a NEST steward counts.
-    const added =
-      !!row.collab_permission ||
-      Number(row.steward_hit) === 2 ||
-      (await resolveTeamRolesFromShared(parseSharedTeams(row.shared_teams), userId)).length > 0;
-    return { ...base, permission: "admin", isPublicReader: false, ...(added ? {} : { serverAdmin: true }) };
+    const { best, viaTeam } = await collaboratorOrTeamRank(row, userId);
+    const steward = Number(row.steward_hit) === 2;
+    const added = !!row.collab_permission || steward || viaTeam;
+    return {
+      ...base,
+      permission: "admin",
+      isPublicReader: false,
+      ...(added ? { memberPermission: steward ? higher(best, "read") : best } : { serverAdmin: true }),
+    };
   }
 
   // 4. Below owner/admin several sources can grant access at once (direct
   //    collaborator, team membership, steward, public visibility). They
   //    combine highest-wins, not first-match: a 'read' collaborator who is
   //    also an 'admin'-role member of a shared team resolves to 'admin'.
-  let best: NestPermission = higher("none", row.collab_permission);
-
-  // 'admin' is the ceiling below owner, so nothing left can raise it — skip
-  // the team query entirely.
-  if (best !== "admin") {
-    const teamRoles = await resolveTeamRolesFromShared(
-      parseSharedTeams(row.shared_teams),
-      userId,
-    );
-    for (const role of teamRoles) {
-      best = higher(best, teamRoleToPermission(role) as NestPermission);
-    }
-    // Reaching the nest through a team is a membership path, not public
-    // visibility — such a caller sees drafts like any collaborator.
-    if (teamRoles.length > 0) {
-      return { ...base, permission: best, isPublicReader: false };
-    }
+  const joined = await collaboratorOrTeamRank(row, userId);
+  let best = joined.best;
+  // Reaching the nest through a team is a membership path, not public
+  // visibility — such a caller sees drafts like any collaborator.
+  if (joined.viaTeam) {
+    return { ...base, permission: best, isPublicReader: false, viewOnly: viewOnlyAt(best, row) };
   }
   if (best === "admin") {
     return { ...base, permission: best, isPublicReader: false };
@@ -479,7 +539,27 @@ async function resolveNestAccessRaw(
       emailVerified: !!row.caller_email_verified_at,
     });
 
-  return { ...base, permission: best, isPublicReader, orgContributor };
+  return { ...base, permission: best, isPublicReader, orgContributor, viewOnly: !isPublicReader && viewOnlyAt(best, row) };
+}
+
+/** The higher of a collaborator row and the caller's team roles on the nest. */
+async function collaboratorOrTeamRank(
+  row: { collab_permission: NestPermission | null; shared_teams: string | null },
+  userId: string,
+): Promise<{ best: NestPermission; viaTeam: boolean }> {
+  let best: NestPermission = higher("none", row.collab_permission);
+  // 'admin' is the ceiling below owner, so nothing left can raise it — skip
+  // the team query entirely.
+  if (best === "admin") return { best, viaTeam: false };
+  const teamRoles = await resolveTeamRolesFromShared(parseSharedTeams(row.shared_teams), userId);
+  for (const role of teamRoles) best = higher(best, teamRoleToPermission(role) as NestPermission);
+  return { best, viaTeam: teamRoles.length > 0 };
+}
+
+/** po-1568: read at most, before the archive cap, and no nest-scope editor or
+ *  reviewer steward row (which may see drafts while holding only read). */
+function viewOnlyAt(best: NestPermission, row: { steward_edit_hit: number | boolean | null }): boolean {
+  return config.AUTH_MODE !== "open" && PERMISSION_LEVELS[best] <= PERMISSION_LEVELS.read && !row.steward_edit_hit;
 }
 
 /**
@@ -582,4 +662,11 @@ export function permissionLevel(p: NestPermission): number {
  */
 export async function isPublicReader(nestId: string, userId: string): Promise<boolean> {
   return (await resolveNestAccess(nestId, userId)).isPublicReader;
+}
+
+/** po-1568: never served a draft at nest level — a visibility-only reader or a
+ *  view-only member. For whole-nest choices (the bundle's includeDrafts). */
+export async function readsApprovedOnly(nestId: string, userId: string): Promise<boolean> {
+  const a = await resolveNestAccess(nestId, userId);
+  return a.isPublicReader || !!a.viewOnly;
 }

@@ -72,6 +72,72 @@ export async function upsertClient(c: OAuthClient): Promise<void> {
        last_seen_at = ${nowExpr(db)}`,
     [c.client_id, c.client_name, JSON.stringify(c.redirect_uris), c.kind],
   );
+  clientOrigins = null;
+}
+
+/** The https origins registered clients redirect to, read at most once a
+ *  minute (and again after a registration on this instance), so a stream of
+ *  unauthenticated cross-origin requests never scans the table per request
+ *  (PO-1969 RV-8). */
+const CLIENT_ORIGINS_TTL_MS = 60_000;
+let clientOrigins: { at: number; origins: Set<string> } | null = null;
+
+async function registeredClientOrigins(): Promise<Set<string>> {
+  if (clientOrigins && Date.now() - clientOrigins.at < CLIENT_ORIGINS_TTL_MS) return clientOrigins.origins;
+  const rows = (await getDb().all("SELECT redirect_uris FROM oauth_clients")) as { redirect_uris: string }[];
+  const origins = new Set<string>();
+  for (const row of rows) {
+    let uris: unknown;
+    try {
+      uris = JSON.parse(row.redirect_uris);
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(uris)) continue;
+    for (const uri of uris) {
+      if (typeof uri !== "string") continue;
+      try {
+        const u = new URL(uri);
+        if (u.protocol === "https:") origins.add(u.origin);
+      } catch {
+        // not a URL: no origin
+      }
+    }
+  }
+  clientOrigins = { at: Date.now(), origins };
+  return origins;
+}
+
+/** Registration is open (RFC 7591), so a client_name is whatever the
+ *  registering party typed. One that claims to be ContextNest or PromptOwl is
+ *  a warning sign wherever the name is shown: the consent page and the
+ *  "via <app>" attribution in history (PO-1969). */
+export function claimsToBeUs(clientName: string): boolean {
+  return /context\s*nest|prompt\s*owl/i.test(clientName);
+}
+
+/** How an app is named in the trace and version history: its own name, with
+ *  the client id alongside, flagged unverified when the name claims to be us. */
+export function appAttribution(clientName: string, clientId: string): string {
+  return claimsToBeUs(clientName)
+    ? `via "${clientName}" (unverified, ${clientId})`
+    : `via ${clientName} (${clientId})`;
+}
+
+/**
+ * Is `origin` where some registered client sends its users back to (an https
+ * redirect URI's origin)? The REST API's bearer-only CORS policy (PO-1969
+ * SF-4) answers such an origin — never with credentials.
+ */
+export async function isRegisteredClientOrigin(origin: string): Promise<boolean> {
+  let parsed: URL;
+  try {
+    parsed = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:" || parsed.origin !== origin) return false;
+  return (await registeredClientOrigins()).has(origin);
 }
 
 export async function getClient(
@@ -281,6 +347,9 @@ export interface ResolvedToken {
   id: string;
   userId: string;
   clientId: string;
+  /** The name the client registered with: attacker-chosen, so only ever shown
+   *  beside the client id (attribution, PO-1969). */
+  clientName: string;
   scope: string;
   resource: string | null;
 }
@@ -297,7 +366,7 @@ export async function resolveAccessToken(
   const row = (await getDb().get(
     // JOIN users: a token outlives nothing — a removed user's token is dead
     // even on a database whose FK predates ON DELETE CASCADE.
-    `SELECT t.id, t.user_id, t.client_id, t.scope, t.resource, t.expires_at, t.revoked_at
+    `SELECT t.id, t.user_id, t.client_id, t.client_name, t.scope, t.resource, t.expires_at, t.revoked_at
        FROM oauth_tokens t JOIN users u ON u.id = t.user_id
       WHERE t.access_token_hash = ?`,
     [hash(token)],
@@ -306,6 +375,7 @@ export async function resolveAccessToken(
         id: string;
         user_id: string;
         client_id: string;
+        client_name: string;
         scope: string;
         resource: string | null;
         expires_at: string;
@@ -327,6 +397,7 @@ export async function resolveAccessToken(
     id: row.id,
     userId: row.user_id,
     clientId: row.client_id,
+    clientName: row.client_name,
     scope: row.scope,
     resource: row.resource,
   };
@@ -334,7 +405,7 @@ export async function resolveAccessToken(
 
 export type RefreshResult =
   | { ok: true; tokens: IssuedTokens }
-  | { ok: false; reason: "invalid" };
+  | { ok: false; reason: "invalid" | "invalid_target" };
 
 /**
  * Exchange a refresh token for a new pair, rotating it.
@@ -348,9 +419,18 @@ export type RefreshResult =
 export async function rotateRefreshToken(
   token: string,
   clientId: string,
+  /** The grant's resource must pass this, or nothing is spent: the refresh
+   *  token stays usable and the answer is `invalid_target` (RFC 8707). */
+  resourceOk: (granted: string | null) => boolean = () => true,
 ): Promise<RefreshResult> {
   const db = getDb();
   const h = hash(token);
+
+  const live = (await db.get(
+    "SELECT resource FROM oauth_tokens WHERE refresh_token_hash = ? AND revoked_at IS NULL AND client_id = ?",
+    [h, clientId],
+  )) as { resource: string | null } | undefined;
+  if (live && !resourceOk(live.resource)) return { ok: false, reason: "invalid_target" };
 
   // Same atomic claim as consumeCode, for the same reason: revoking the old
   // row IS the act of taking it, so two concurrent refreshes cannot both be

@@ -6,11 +6,11 @@ import { countBilled } from "./seats.js";
  *
  * The published Free tier is "free for up to 10 users, on our cloud or your
  * servers", so a server with no valid license keeps accepting writes while it
- * has FREE_TIER_MAX_USERS or fewer billed users, counted by role (owners,
- * admins, reviewers, server admins). Access to a private or org nest is not
- * counted here (PO-1868 EX-7: an upgrade takes nothing away), so sign-ups alone
- * can't close the gate even with an org nest. New grants still meet the
- * private-nest rule in assertCanGrant.
+ * has FREE_TIER_MAX_USERS or fewer seats, counted by role (countBilled byRole:
+ * owners, admins, reviewers, editors, server admins). Read access to a private
+ * or org nest is not counted here (PO-1868 EX-7: an upgrade takes nothing
+ * away), so sign-ups alone can't close the gate even with an org nest. New
+ * grants still meet the private-nest rule in assertCanGrant.
  * Past that, the license gate applies exactly as before.
  *
  * Every write gate (REST nest routes, server-level and per-nest MCP, workflow
@@ -24,9 +24,9 @@ export const FREE_TIER_EXCEEDED_MESSAGE =
   `Install a license (POST /license/install) or bring the server back to ${FREE_TIER_MAX_USERS} or fewer users.`;
 
 /**
- * True when the server has no more billed users than the Free tier allows.
+ * True when the server has no more seats in use than the Free tier allows.
  * ponytail: count and write aren't atomic, same as assertCanGrant — a burst at
- * the limit can briefly pass; editors stay capped by Free's maxSubscribers: 0.
+ * the limit can briefly pass.
  */
 export async function withinFreeTier(): Promise<boolean> {
   return (await countBilled({ byRole: true })).users <= FREE_TIER_MAX_USERS;

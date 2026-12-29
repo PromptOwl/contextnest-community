@@ -72,6 +72,9 @@ import {
   serverMcpUrl,
 } from "../lib/connect";
 import { useAuth } from "../auth/AuthContext";
+import { CONNECT_COPY, claudeCodeAddCommand, connectSlug, nestDeepLink } from "../../../src/shared/connect-copy";
+import { NestEmailSelect } from "./NestEmailSelect";
+import { ConnectAgentSection } from "./ConnectAgentSection";
 
 interface ConnectModalProps {
   isOpen: boolean;
@@ -90,7 +93,8 @@ export function ConnectModal({
   nestName,
   onManageKeys,
 }: ConnectModalProps) {
-  const { authenticated, authMode, mcpOauthEnabled } = useAuth();
+  const { authenticated, authMode, mcpOauthEnabled, emailConfigured, hootieEnabled, hootieBrand, adminStatus } = useAuth();
+  const assistantName = hootieBrand.name;
   const serverUrl =
     typeof window !== "undefined"
       ? window.location.origin
@@ -108,6 +112,10 @@ export function ConnectModal({
   // Export / portability / nest-id are utilities, not part of connecting —
   // collapsed by default too.
   const [showMore, setShowMore] = useState(false);
+  // API keys and per-client setup sit under "Use an API key instead" (mock
+  // screen 6): the deep link leads, so a new invitee is never told to make
+  // a key first.
+  const [showKeys, setShowKeys] = useState(false);
 
   const [error, setError] = useState<string | null>(null);
 
@@ -203,11 +211,24 @@ export function ConnectModal({
   // Config-building logic lives in lib/connect.ts (pure, unit-tested there) —
   // see claudeDesktopConfig / claudeCodeCommand / mcpHttpConfig.
   const claudeConfig = claudeDesktopConfig(nestName, mcpUrl, isOpenMode);
-  const claudeCodeCmd = claudeCodeCommand(nestName, mcpUrl, isOpenMode);
+  // With agent sign-in on, Claude Code uses the deep link and signs in (no key, no header).
+  const claudeCodeCmd = mcpOauthEnabled && !isOpenMode
+    ? claudeCodeAddCommand(connectSlug(nestName), nestDeepLink(serverUrl, nestId))
+    : claudeCodeCommand(nestName, mcpUrl, isOpenMode);
   const mcpConfig = mcpHttpConfig(nestName, mcpUrl, isOpenMode);
 
   const showOpenModeBanner = isOpenMode;
   const showLoginBanner = !authenticated && authMode === "key";
+  // Signed in on a server with sign-in: the agent section leads; keys are
+  // the fallback below. Open mode or signed out: the key-and-client view as before.
+  const showAgentSection = authenticated && !isOpenMode;
+  const keysVisible = !showAgentSection || showKeys;
+  const useKey = () => {
+    setShowKeys(true);
+    if (typeof document !== "undefined") {
+      requestAnimationFrame(() => document.getElementById("connect-keys")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+    }
+  };
 
   const authHeaderFlag = showOpenModeBanner
     ? ""
@@ -237,10 +258,13 @@ export function ConnectModal({
       <Dialog open={isOpen} onOpenChange={onClose}>
         <DialogContent className="sm:max-w-[640px] max-h-[85vh] flex flex-col overflow-hidden [&>*]:min-w-0">
           <DialogHeader>
-            <DialogTitle>Connect to {nestName}</DialogTitle>
+            <DialogTitle>{showAgentSection ? CONNECT_COPY.title : `Connect to ${nestName}`}</DialogTitle>
             <DialogDescription>
-              Use this nest in the app you already have. New to this? Start on
-              the Hootie tab — it's the quickest way in.
+              {showAgentSection
+                ? mcpOauthEnabled
+                  ? CONNECT_COPY.oauthLead
+                  : CONNECT_COPY.oauthOff
+                : `Use this nest in the app you already have. New to this? Start on the ${assistantName} tab — it's the quickest way in.`}
             </DialogDescription>
           </DialogHeader>
 
@@ -250,6 +274,44 @@ export function ConnectModal({
               sections below it sat outside the scroll area, so a short
               window squeezed the tab content into a sliver (or nothing). */}
           <div className="flex-1 overflow-y-auto overflow-x-hidden min-w-0 space-y-4">
+          {showAgentSection && (
+            <ConnectAgentSection
+              serverUrl={serverUrl}
+              nestId={nestId}
+              nestName={nestName}
+              oauth={mcpOauthEnabled}
+              hootie={hootieEnabled}
+              assistantName={assistantName}
+              who={adminStatus?.me?.email ?? null}
+              onUseKey={useKey}
+            />
+          )}
+          {authenticated && authMode !== "open" && emailConfigured && <NestEmailSelect nestId={nestId} />}
+
+          {error && (
+            <div className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 p-2 text-xs text-red-900">
+              <AlertCircle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          {showAgentSection && (
+            <button
+              id="connect-keys"
+              type="button"
+              onClick={() => setShowKeys((v) => !v)}
+              aria-expanded={showKeys}
+              className="flex w-full items-center justify-between rounded-lg border px-3 py-2.5 text-sm hover:bg-muted/40"
+            >
+              <span className="font-medium">{mcpOauthEnabled ? CONNECT_COPY.keyMore : "More ways to connect"}</span>
+              <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                Keys · {assistantName} · Claude · Cursor · CLI
+                <ChevronDown className={`h-4 w-4 transition-transform ${showKeys ? "rotate-180" : ""}`} />
+              </span>
+            </button>
+          )}
+          {keysVisible && (
+          <>
           {/* Primary path: paste one of these into your AI agent/harness — it
               self-installs, connects, and asks you for the key. Per-client
               config is the fallback (collapsed below). */}
@@ -258,7 +320,7 @@ export function ConnectModal({
               Now paste into your AI agent or harness
             </p>
             <p className="mb-3 mt-0.5 text-xs text-muted-foreground">
-              Drop one of these into Claude, Cursor, Hootie, or any agent. It
+              Drop one of these into Claude, Cursor, {assistantName}, or any agent. It
               self-installs, connects, and asks you for your API key — one
               paste, all-purpose.
             </p>
@@ -297,13 +359,6 @@ export function ConnectModal({
                 can read/write without a key. The snippets below omit the
                 Authorization header.
               </span>
-            </div>
-          )}
-
-          {error && (
-            <div className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 p-2 text-xs text-red-900">
-              <AlertCircle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
-              <span>{error}</span>
             </div>
           )}
 
@@ -431,7 +486,7 @@ export function ConnectModal({
             >
               <span className="font-medium">Configure a specific client</span>
               <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                Hootie · Claude · Cursor · CLI
+                {assistantName} · Claude · Cursor · CLI
                 <ChevronDown
                   className={`h-4 w-4 transition-transform ${showClients ? "rotate-180" : ""}`}
                 />
@@ -442,7 +497,7 @@ export function ConnectModal({
               <TabsList className="grid w-full grid-cols-5 sticky top-0 z-10">
                 <TabsTrigger value="hootie">
                   <Bot className="h-3.5 w-3.5 mr-1" />
-                  Hootie
+                  {assistantName}
                 </TabsTrigger>
                 <TabsTrigger value="claude">
                   <Monitor className="h-3.5 w-3.5 mr-1" />
@@ -460,7 +515,7 @@ export function ConnectModal({
               <TabsContent value="hootie" className="space-y-4 pt-4">
                 <div>
                   <p className="text-sm mb-3">
-                    In Hootie, open{" "}
+                    In {assistantName}, open{" "}
                     <strong>
                       Settings → ContextNest Vault → Remote Server
                     </strong>{" "}
@@ -475,7 +530,7 @@ export function ConnectModal({
                   )}
                 </div>
                 <ol className="text-xs text-muted-foreground space-y-1 list-decimal list-inside">
-                  <li>Open Hootie</li>
+                  <li>Open {assistantName}</li>
                   <li>Click the gear icon (Settings)</li>
                   <li>Scroll to ContextNest Vault</li>
                   <li>Switch tab to "Remote Server"</li>
@@ -499,13 +554,15 @@ export function ConnectModal({
                     or Cowork): <em>Settings → Connectors → Add custom
                     connector</em>, and paste this URL.
                   </p>
-                  <Snippet label="Connector URL" value={serverMcpUrl(serverUrl)} />
+                  {/* With sign-in on, the nest's deep link (Email a nest §5.9):
+                      the same address the welcome email gives. */}
+                  <Snippet label="Connector URL" value={mcpOauthEnabled ? nestDeepLink(serverUrl, nestId) : serverMcpUrl(serverUrl)} />
                   {mcpOauthEnabled ? (
                     <p className="text-xs text-muted-foreground">
-                      Claude sends you here to sign in, then reads as{" "}
-                      <strong>you</strong> — every nest you can see, this one
-                      included, with your permissions. No key to paste or
-                      share: everyone who adds it signs in as themselves.
+                      Claude sends you here to sign in, then opens on this
+                      nest and reads as <strong>you</strong>, with your
+                      permissions. No key to paste or share: everyone who adds
+                      it signs in as themselves.
                     </p>
                   ) : (
                     <div className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">
@@ -575,7 +632,8 @@ export function ConnectModal({
                     <strong>Claude Code</strong> (the CLI) registers a server with
                     one command — it persists the config itself, no file to find
                     or edit.
-                    {!showOpenModeBanner && (
+                    {mcpOauthEnabled && !showOpenModeBanner && <> {CONNECT_COPY.claudeCodeThen} You sign in as yourself; no key.</>}
+                    {!showOpenModeBanner && !mcpOauthEnabled && (
                       <>
                         {" "}
                         Replace{" "}
@@ -880,6 +938,9 @@ export function ConnectModal({
                 </div>
               </div>
             )}
+
+          </>
+          )}
 
           <button
             type="button"

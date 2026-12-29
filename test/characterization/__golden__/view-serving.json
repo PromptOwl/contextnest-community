@@ -6,7 +6,7 @@
     "xContentTypeOptions": "nosniff",
     "referrerPolicy": "no-referrer",
     "xArtifactSnapshot": "1",
-    "cacheControl": null,
+    "cacheControl": "private, no-store",
     "bodySha256": "3de33dc3c06cfb7df1bc2e879e1da9ef43e48b2fd6081cc472ed7c0829141513",
     "bodyLength": 210
   },
@@ -17,7 +17,7 @@
     "xContentTypeOptions": "nosniff",
     "referrerPolicy": "no-referrer",
     "xArtifactSnapshot": "1",
-    "cacheControl": null,
+    "cacheControl": "private, no-store",
     "bodySha256": "6de1804c72700cc4f932ec31616c57723d1b29f91125fe4989eacea896496797",
     "bodyLength": 10547
   },
@@ -28,7 +28,7 @@
     "xContentTypeOptions": "nosniff",
     "referrerPolicy": "no-referrer",
     "xArtifactSnapshot": "1",
-    "cacheControl": null,
+    "cacheControl": "private, no-store",
     "bodySha256": "3de33dc3c06cfb7df1bc2e879e1da9ef43e48b2fd6081cc472ed7c0829141513",
     "bodyLength": 210
   },
@@ -61,7 +61,7 @@
     "xContentTypeOptions": "nosniff",
     "referrerPolicy": "no-referrer",
     "xArtifactSnapshot": null,
-    "cacheControl": null,
+    "cacheControl": "private, no-store",
     "bodySha256": "3de33dc3c06cfb7df1bc2e879e1da9ef43e48b2fd6081cc472ed7c0829141513",
     "bodyLength": 210
   },
@@ -72,7 +72,7 @@
     "xContentTypeOptions": "nosniff",
     "referrerPolicy": "no-referrer",
     "xArtifactSnapshot": null,
-    "cacheControl": null,
+    "cacheControl": "private, no-store",
     "bodySha256": "1d5405048d5725af597fc5dd974ef44a6c8e39a4636a73991ba72b86d507de4e",
     "bodyLength": 449
   },

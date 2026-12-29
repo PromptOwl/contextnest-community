@@ -59,11 +59,34 @@ DropdownMenuSubContent.displayName =
 const DropdownMenuContent = React.forwardRef<
   React.ElementRef<typeof DropdownMenuPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Content>
->(({ className, sideOffset = 4, ...props }, ref) => (
+>(({ className, sideOffset = 4, onPointerDownOutside, ...props }, ref) => {
+  const contentRef = React.useRef<HTMLDivElement | null>(null)
+  // Stable, or Radix would detach and attach its own refs on every render.
+  const setRef = React.useCallback(
+    (node: HTMLDivElement | null) => {
+      contentRef.current = node
+      if (typeof ref === "function") ref(node)
+      else if (ref) ref.current = node
+    },
+    [ref]
+  )
+  return (
   <DropdownMenuPrimitive.Portal>
     <DropdownMenuPrimitive.Content
-      ref={ref}
+      ref={setRef}
       sideOffset={sideOffset}
+      // A menu that is fading out still closes on an outside press, which undid
+      // a reopen from its own trigger (PO-1856). Radix sets aria-controls on the
+      // trigger only while the menu is open, so a press that closes it is not kept.
+      onPointerDownOutside={(e) => {
+        onPointerDownOutside?.(e)
+        const trigger = (e.target as Element).closest?.("[aria-controls]")
+        if (
+          e.detail.originalEvent.button === 0 &&
+          trigger?.getAttribute("aria-controls") === contentRef.current?.id
+        )
+          e.preventDefault()
+      }}
       className={cn(
         "z-50 min-w-[8rem] overflow-hidden rounded-md border bg-popover p-1 text-popover-foreground shadow-md data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2",
         className
@@ -71,7 +94,8 @@ const DropdownMenuContent = React.forwardRef<
       {...props}
     />
   </DropdownMenuPrimitive.Portal>
-))
+  )
+})
 DropdownMenuContent.displayName = DropdownMenuPrimitive.Content.displayName
 
 const DropdownMenuItem = React.forwardRef<

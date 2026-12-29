@@ -11,6 +11,7 @@ import { ChangePasswordDialog } from "../../../components/ChangePasswordDialog";
 import { BrowserAlertsSetting } from "../../../components/BrowserAlertsSetting";
 import { SlackConnectionSetting } from "../../../components/SlackConnectionSetting";
 import { HootieInstructions } from "../../../components/HootieInstructions";
+import { EmailSetting } from "../../../components/EmailSetting";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -18,7 +19,7 @@ import { Input } from "@/components/ui/input";
 import { PageTitle } from "@/components/ui/page-title";
 
 export default function AccountPage() {
-  const { adminStatus, isAdmin, refresh, hootieEnabled } = useAuth();
+  const { adminStatus, isAdmin, refresh, hootieEnabled, emailConfigured, authMode } = useAuth();
   const me = adminStatus?.me ?? null;
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState("");
@@ -118,6 +119,8 @@ export default function AccountPage() {
       >
         <span className="tracking-widest text-muted-foreground" aria-hidden>••••••••••••</span>
       </Row>
+
+      {emailConfigured && authMode !== "open" && <EmailSetting />}
 
       <BrowserAlertsSetting />
 

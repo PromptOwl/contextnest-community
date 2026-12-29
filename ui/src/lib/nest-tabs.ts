@@ -68,7 +68,7 @@ export type SetupSection = (typeof SETUP_SECTIONS)[number];
 export const SETUP_SECTION_TITLES: Record<SetupSection, string> = {
   template: "Template",
   sources: "Sources: what fills this nest",
-  agents: "Metacognition agents",
+  agents: "Memory",
   access: "Who can read it, and how changes are reviewed",
   "opens-on": "Where it opens",
 };
@@ -80,12 +80,14 @@ export const SETUP_SECTION_TITLES: Record<SetupSection, string> = {
  * current; Settings (review settings, team chat, fields, the danger zone) and
  * the activity log sit under More settings, below the five.
  */
-export const SETUP_PARTS = ["collaborators", "instructions", "settings", "activity"] as const;
+export const SETUP_PARTS = ["collaborators", "instructions", "settings", "activity", "memory"] as const;
 export type SetupPart = (typeof SETUP_PARTS)[number];
 export type SetupAnchor = SetupSection | SetupPart;
 const PART_SECTION: Record<SetupPart, SetupSection | "more"> = {
   collaborators: "access",
   instructions: "agents",
+  // Setup › Memory (/nest/:id/setup/memory): the screen in section 3.
+  memory: "agents",
   settings: "more",
   activity: "more",
 };

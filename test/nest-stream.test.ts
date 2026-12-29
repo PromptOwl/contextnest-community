@@ -165,7 +165,9 @@ describe("EX-11 (denied): a member without review rights sees the items, no deci
       expect(r.status).toBe(200);
       expect(r.data.needs_decision).toBe(0);
       const docs = r.data.pending.map((p: any) => p.document_id);
-      expect(docs).toEqual(expect.arrayContaining([JUNIPER, ONBOARDING]));
+      // PO-1568: the viewer does not see Juniper, a never-approved draft; the writer does.
+      expect(docs).toEqual(expect.arrayContaining(who === "vic" ? [ONBOARDING] : [JUNIPER, ONBOARDING]));
+      if (who === "vic") expect(docs).not.toContain(JUNIPER);
       expect(r.data.pending.every((p: any) => p.can_decide === false)).toBe(true);
       expect((await stream(u, "?filter=needs")).data.pending).toEqual([]);
       expect((await stream(u, "?count=1")).data).toEqual({ needs_decision: 0 });

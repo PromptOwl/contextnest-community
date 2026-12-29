@@ -7,12 +7,13 @@
 
 import { announceReviewChange } from "../me/work-events.js";
 import { v4 as uuid } from "uuid";
+import { DocumentNotFoundError, withVaultLock } from "@promptowl/contextnest-engine";
 import { getDb } from "../db/client.js";
 import type { Querier } from "../db/adapter.js";
 import type { ClientMetadata } from "../shared/client-metadata.js";
 import { personalNestRefusal, surfacesPersonalOwner } from "../surfaces/draft-visibility.js";
 import { adminFolderRefusal } from "../surfaces/admin-folders.js";
-import { CodedError, ConflictError, ReviewMoved, ReviewRefusal, ValidationError } from "../shared/errors.js";
+import { CodedError, ConflictError, NotFoundError, ReviewMoved, ReviewRefusal, ValidationError } from "../shared/errors.js";
 import { surfacesReviewEvent } from "../surfaces/review-dm-hook.js";
 import { assertDeletionRequestable } from "../structure/writes.js";
 import {
@@ -23,7 +24,6 @@ import {
 } from "./notify-service.js";
 import { dispatchEvent } from "../notify/dispatch.js";
 import { notifyNestEvent } from "../notify/notify.js";
-import { sendEmailToRecipient } from "../notify/email.js";
 import { insertOrReplace, nowExpr } from "../db/sql.js";
 import { withNodeWriteLock, withNodeWriteLocks, nodeWriteKey } from "../shared/node-write-lock.js";
 import { engineCache, engineApi, opContext } from "../nodes/engine.js";
@@ -47,7 +47,7 @@ import type {
   ReviewRequestStatus,
   ResolvedSteward,
 } from "./types.js";
-import { insertNotification, personLabel } from "../notify/inbox.js";
+import { insertNotification, personLabel, type NotificationKind } from "../notify/inbox.js";
 import { withWriteStats } from "../nodes/io-stats.js";
 
 // ─── Submit for Review ──────────────────────────────────────────────────
@@ -168,12 +168,18 @@ export async function submitForReview(params: {
   // is the exact drift `version-chain-graft.test.ts` exists to catch: an author
   // save landing between the read below and the seal would let the chain be
   // appended against a version that had already moved.
+  // The vault lock inside it keeps the append out of a running checkpoint, which
+  // would record this version with the previous one's hash, and out of a move.
+  const { storage: vault } = await engineCache.get(params.nestId);
   const { id, version } = await withNodeWriteLock(
     nodeWriteKey(params.nestId, params.nodeId),
-    async () => {
+    () => withVaultLock(vault.root, async () => {
       // Under the lock archiveNode takes, so an archive can't land between this and the seal.
-      const { storage: vault } = await engineCache.get(params.nestId);
-      const live = await vault.readDocument(params.nodeId).catch(() => null);
+      const live = await vault.readDocument(params.nodeId).catch((err) => {
+        // Moved or deleted while this waited: a review row here would have no document.
+        if (err instanceof DocumentNotFoundError) throw new NotFoundError(`Node not found: ${params.nodeId}`);
+        return null;
+      });
       if (live?.frontmatter.archived) {
         throw new ValidationError("This document is archived. Restore it first.");
       }
@@ -259,7 +265,7 @@ export async function submitForReview(params: {
       }
 
       return { id, version };
-    },
+    }),
   );
 
   // Notifications run OUTSIDE the lock: they are I/O against Slack, Teams and
@@ -291,44 +297,24 @@ export async function submitForReview(params: {
 
   // Fan out to watchers of this doc + of agents flowing into it (HITL tags).
   // Best-effort inside notifyReviewRequested — never fails the submission.
+  // Every reviewer steward gets the row too, so the people who can approve it
+  // know it's waiting (the email gate's "needs you" email). Skip the submitter.
+  let reviewers: string[] = [];
+  try {
+    const stewards = await resolveStewardsForNode(params.nestId, params.nodeId);
+    reviewers = [...new Set(stewards.filter((s) => s.steward.role === "reviewer").map((s) => s.steward.userEmail.toLowerCase()))].filter(
+      (email) => email !== params.requestedBy.toLowerCase(),
+    );
+  } catch (err) {
+    console.error("[notify] reviewer lookup failed", params.nestId, params.nodeId, err);
+  }
   await notifyReviewRequested({
     nestId: params.nestId,
     nodeId: params.nodeId,
     requestedBy: params.requestedBy,
     reviewId: id,
+    reviewers,
   });
-
-  // Email every reviewer steward so the people who can approve it know it's
-  // waiting — one send to the whole list, best-effort, complementing the
-  // team-channel digest + inbox fan-out above. Skip the submitter.
-  try {
-    const stewards = await resolveStewardsForNode(params.nestId, params.nodeId);
-    const reviewers = [
-      ...new Set(
-        stewards
-          .filter((s) => s.steward.role === "reviewer")
-          .map((s) => s.steward.userEmail.toLowerCase()),
-      ),
-    ].filter((email) => email !== params.requestedBy.toLowerCase());
-    if (reviewers.length > 0) {
-      void sendEmailToRecipient(reviewers, {
-        status: "pending_review",
-        docTitle: reviewCtx.docTitle,
-        path: reviewCtx.path,
-        link: reviewCtx.link,
-        actor: params.requestedBy,
-        version,
-        note: params.note || null,
-      }, { nestId: params.nestId });
-    }
-  } catch (err) {
-    console.error(
-      "[notify] reviewer email fan-out failed",
-      params.nestId,
-      params.nodeId,
-      err,
-    );
-  }
 
   // Approvals in Slack (PO-1762 A1): each eligible reviewer with a linked
   // Slack account gets a DM. Background; never fails the submission.
@@ -911,6 +897,15 @@ async function notifyApproved(p: {
   deciderKeyId?: string | null;
 }): Promise<void> {
   void announceReviewChange(p.nestId, p.pending.requested_by);
+  // A Forget rule's agent document: approval activates the rule or its edit (Memory §11.12).
+  if (p.nodeId.startsWith("nodes/agents/memory/")) {
+    try {
+      const { ruleDocumentApproved } = await import("../memory/service.js");
+      await ruleDocumentApproved(p.nestId, p.nodeId);
+    } catch (err) {
+      console.error("[review] memory rule activation failed", p.nestId, p.nodeId, err instanceof Error ? err.message : err);
+    }
+  }
   const ctx = await buildDocContext(p.nestId, p.nodeId, p.baseUrl);
   const verdict = p.withEdits ? "edited and approved" : "approved";
   void dispatchEvent({
@@ -948,25 +943,10 @@ async function notifyApproved(p: {
       actor: p.approvedBy,
       version: p.version,
     },
-    // The verdict emails the submitter directly (below), not the shared
-    // NOTIFY_EMAIL_TO team inbox — skip the team-channel email; Slack/Teams fire.
+    // The submitter hears through their inbox row (the email gate), not the
+    // shared NOTIFY_EMAIL_TO team inbox — skip the team-channel email; Slack/Teams fire.
     { skipEmail: true },
   );
-
-  // Email the submitter their verdict, unless they approved it themselves.
-  // …and only a submitter with an address: an agent (hootie, team chat C7)
-  // submits under its handle.
-  if (p.pending.requested_by?.includes("@") && p.pending.requested_by.toLowerCase() !== p.approvedBy.toLowerCase()) {
-    void sendEmailToRecipient(p.pending.requested_by, {
-      status: "approved",
-      docTitle: ctx.docTitle,
-      path: ctx.path,
-      link: ctx.link,
-      actor: p.approvedBy,
-      version: p.version,
-      note: p.note || null,
-    }, { nestId: p.nestId });
-  }
 
   // Approvals in Slack (PO-1762 C1, C2): reviewer DMs update in place; the
   // submitter, if linked, hears the verdict.
@@ -1049,22 +1029,9 @@ export async function reject(params: {
       version: version,
       note: params.note || null,
     },
-    // Verdict emails the submitter directly (below), not the team inbox.
+    // The submitter hears through their inbox row, not the team inbox.
     { skipEmail: true },
   );
-
-  // Email the submitter their verdict, unless they rejected it themselves.
-  if (pending.requested_by?.includes("@") && pending.requested_by.toLowerCase() !== params.rejectedBy.toLowerCase()) {
-    void sendEmailToRecipient(pending.requested_by, {
-      status: "rejected",
-      docTitle: rejectCtx.docTitle,
-      path: rejectCtx.path,
-      link: rejectCtx.link,
-      actor: params.rejectedBy,
-      version: version,
-      note: params.note || null,
-    }, { nestId: params.nestId });
-  }
 
   void wakeProposer(params.nestId, params.nodeId, pending.id, "rejected", params.rejectedBy, params.deciderKeyId);
 
@@ -1216,7 +1183,8 @@ export async function withdrawReviewAsSystem(params: {
 
 // ─── Queue ──────────────────────────────────────────────────────────────
 
-export async function getReviewQueue(params: {
+/** The filters of a review queue read. */
+interface ReviewQueueFilter {
   nestId?: string;
   nestIds?: string[];
   status?: ReviewRequestStatus | ReviewRequestStatus[];
@@ -1231,10 +1199,11 @@ export async function getReviewQueue(params: {
   priority?: ReviewRequestPriority;
   /** Only this document's requests (the review pane reading the one it shows). */
   nodeId?: string;
-  limit?: number;
-  offset?: number;
-}): Promise<{ requests: ReviewRequest[]; total: number }> {
-  const db = getDb();
+}
+
+/** Which review requests a queue read means: the filters, as SQL (one
+ *  definition for the queue and its count). Null: an empty nest set, no rows. */
+function reviewQueueWhere(params: ReviewQueueFilter): { where: string; args: any[] } | null {
   let whereClauses: string[] = [];
   const args: any[] = [];
 
@@ -1248,7 +1217,7 @@ export async function getReviewQueue(params: {
   // rather than emit `IN ()`, which is invalid SQL and would otherwise scan
   // every nest before the caller filters them out anyway.
   if (params.nestIds) {
-    if (params.nestIds.length === 0) return { requests: [], total: 0 };
+    if (params.nestIds.length === 0) return null;
     whereClauses.push(
       `nest_id IN (${params.nestIds.map(() => "?").join(",")})`,
     );
@@ -1283,16 +1252,29 @@ export async function getReviewQueue(params: {
   const where =
     whereClauses.length > 0 ? `WHERE ${whereClauses.join(" AND ")}` : "";
 
-  // Number(): Postgres returns COUNT(*) as a string (bigint); coerce so
-  // callers (e.g. /me/work's pagination.total) get a real number, not "3".
-  const total = Number(
-    (
-      (await db.get(
-        `SELECT COUNT(*) as c FROM review_requests ${where}`,
-        args,
-      )) as { c: number }
-    ).c,
+  return { where, args };
+}
+
+/** How many review requests a queue read would find, without reading them
+ *  (My Work's totals, PO-2078). */
+export async function countReviewQueue(params: ReviewQueueFilter): Promise<number> {
+  const q = reviewQueueWhere(params);
+  if (!q) return 0;
+  // Number(): Postgres returns COUNT(*) as a string (bigint).
+  return Number(
+    ((await getDb().get(`SELECT COUNT(*) as c FROM review_requests ${q.where}`, q.args)) as { c: number }).c,
   );
+}
+
+export async function getReviewQueue(params: ReviewQueueFilter & {
+  limit?: number;
+  offset?: number;
+}): Promise<{ requests: ReviewRequest[]; total: number }> {
+  const db = getDb();
+  const q = reviewQueueWhere(params);
+  if (!q) return { requests: [], total: 0 };
+  const { where, args } = q;
+  const total = await countReviewQueue(params);
 
   const limit = params.limit || 50;
   const offset = params.offset || 0;
@@ -1444,17 +1426,19 @@ export async function nestAdminEmails(nestId: string): Promise<string[]> {
 /** Inbox rows for /me/work. Best-effort by contract, like every other
  *  notification path here — a delivery failure must never fail the action. */
 export async function inboxInsert(
-  nestId: string,
+  nestId: string | null,
   recipients: string[],
-  kind: string,
+  kind: NotificationKind,
   subjectId: string,
   message: string,
+  /** Who acted (the submitter, the reviewer): the gated emails name them. */
+  from: string | null = null,
 ): Promise<void> {
   const db = getDb();
   const now = new Date().toISOString();
   for (const email of recipients) {
     try {
-      await insertNotification({ nestId, userEmail: email, kind, subjectId, message, createdAt: now });
+      await insertNotification({ nestId, userEmail: email, kind, subjectId, message, createdAt: now }, { from });
     } catch (err) {
       console.error(`[notify] ${kind} inbox insert failed`, nestId, email, err);
     }
@@ -1526,6 +1510,7 @@ async function notifyDeletionRequested(
       isArchiveRequest
         ? `${ctx.noun} "${ctx.docTitle}" was requested to be archived by ${request.requestedBy} — "${request.reason}"`
         : `${ctx.noun === "document" ? "" : `${ctx.noun} `}"${ctx.docTitle}" was flagged for deletion by ${request.requestedBy} — "${request.reason}"`,
+      request.requestedBy,
     );
 
     void dispatchEvent({
@@ -1546,20 +1531,10 @@ async function notifyDeletionRequested(
         actor: request.requestedBy,
         note: request.reason,
       },
-      // The admins are emailed directly below; don't also hit the shared
-      // NOTIFY_EMAIL_TO team inbox with the same event.
+      // The admins hear through their inbox rows (the email gate); don't also
+      // hit the shared NOTIFY_EMAIL_TO team inbox with the same event.
       { skipEmail: true },
     );
-    if (admins.length > 0) {
-      void sendEmailToRecipient(admins, {
-        status: "deletion_requested",
-        docTitle: ctx.docTitle,
-        path: ctx.path,
-        link: ctx.link,
-        actor: request.requestedBy,
-        note: request.reason,
-      }, { nestId: request.nestId });
-    }
   } catch (err) {
     console.error(
       "[notify] deletion request fan-out failed",
@@ -1612,21 +1587,22 @@ export async function notifyDeletionResolved(params: {
     // approve/decline, so the ask doesn't keep reading as still-open.
     await markNotificationsReadBySubject(params.requestId, "deletion_requested");
 
-    // An honoured NEST deletion has no inbox row to write: notifications are
-    // nest-scoped and cascade with the nest that just went away. Email and the
-    // connectors carry that verdict instead — they aren't rows.
-    const canInbox = !(params.targetType === "nest" && outcome === "deleted");
+    // An honoured NEST deletion can't keep a nest-scoped row (it would cascade
+    // with the nest that just went away): the verdict is an account-level row
+    // instead, which the email gate puts in the requester's digest.
+    const nestGone = params.targetType === "nest" && outcome === "deleted";
 
     // Nothing to tell someone about their own click.
-    if (canInbox && recipient !== resolvedBy.toLowerCase()) {
+    if (recipient !== resolvedBy.toLowerCase()) {
       await inboxInsert(
-        params.nestId,
+        nestGone ? null : params.nestId,
         [recipient],
-        `deletion_${outcome}`,
+        archivedInstead ? "deletion_archived" : outcome === "deleted" ? "deletion_deleted" : "deletion_declined",
         params.requestId,
         outcome === "deleted"
           ? `"${params.docTitle}" was ${archivedInstead ? "archived" : "deleted"} by ${resolvedBy} — your request was accepted`
           : `Your ${isArchiveRequest ? "archive" : "deletion"} request for "${params.docTitle}" was rejected by ${resolvedBy}${note ? ` — "${note}"` : ""}`,
+        resolvedBy,
       );
     }
 
@@ -1641,30 +1617,9 @@ export async function notifyDeletionResolved(params: {
       params.nestId,
       `${outcome === "deleted" ? ":wastebasket:" : ":no_entry_sign:"} ${line}`,
       undefined,
-      // Verdict emails the requester directly (below), not the team inbox.
+      // The requester hears through their inbox row, not the team inbox.
       { skipEmail: true },
     );
-    if (recipient !== resolvedBy.toLowerCase()) {
-      // A deleted document has no link left to offer — the nest does.
-      const link = params.baseUrl
-        ? `${params.baseUrl}/?nest=${encodeURIComponent(params.nestId)}`
-        : "";
-      void sendEmailToRecipient(recipient, {
-        // The email has to agree with the inbox row and the channel line above:
-        // an honoured archive is not a deletion, and the deletion template says
-        // the nest is gone.
-        status: archivedInstead
-          ? "deletion_archived"
-          : outcome === "deleted"
-            ? "deletion_deleted"
-            : "deletion_declined",
-        docTitle: params.docTitle,
-        path: params.nestId,
-        link: outcome === "deleted" ? link : undefined,
-        actor: resolvedBy,
-        note: note || null,
-      }, { nestId: params.nestId });
-    }
   } catch (err) {
     console.error(
       "[notify] deletion verdict fan-out failed",
@@ -1759,8 +1714,10 @@ export async function getDeletionRequest(
   id: string,
 ): Promise<DeletionRequest | null> {
   const db = getDb();
+  // A Memory digest (target_type document_archive) is decided line by line on
+  // its own route (src/memory), never declined or withdrawn as one request.
   const row = (await db.get(
-    "SELECT * FROM deletion_requests WHERE id = ?",
+    "SELECT * FROM deletion_requests WHERE id = ? AND target_type <> 'document_archive'",
     [id],
   )) as any;
   return row ? rowToDeletionRequest(row) : null;
@@ -1776,7 +1733,8 @@ export async function listDeletionRequests(params: {
 }): Promise<DeletionRequest[]> {
   const db = getDb();
   const status = params.status || "pending";
-  const where: string[] = [];
+  // Memory digests are listed by src/memory (their lines, their reviewer).
+  const where: string[] = ["target_type <> 'document_archive'"];
   const args: any[] = [];
   if (params.nestId) {
     where.push("nest_id = ?");

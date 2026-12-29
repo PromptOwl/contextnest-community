@@ -28,6 +28,7 @@ import {
   createCipheriv,
   createDecipheriv,
   createHash,
+  createHmac,
   randomBytes,
 } from "crypto";
 import { getDb } from "../db/client.js";
@@ -182,4 +183,13 @@ async function loadOrCreateKey(id: string): Promise<Buffer> {
 /** Enough to tell one test suite's database from the next. */
 function dbIdentity(db: { dialect: string }): string {
   return process.env.DATABASE_URL || process.env.DATA_ROOT || db.dialect;
+}
+
+/**
+ * A stable signing key for one purpose, derived from the master key — for a
+ * feature whose own secret is optional (e.g. EMAIL_UNSUB_SECRET). Distinct
+ * per `purpose`, so one derived key never doubles as another.
+ */
+export async function derivedKey(purpose: string): Promise<Buffer> {
+  return createHmac("sha256", await masterKey()).update(`derived|${purpose}`).digest();
 }

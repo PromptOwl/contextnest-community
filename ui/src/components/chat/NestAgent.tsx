@@ -688,7 +688,7 @@ export function SuggestionCard({ card, messageId, agentName }: { card: ChannelSu
                 Edit first
               </Button>
               <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => void run("dismiss")} data-testid="suggestion-dismiss">
-                {isEdit ? "Not right" : "Not worth saving"}
+                Not worth saving
               </Button>
               {card.can_approve_always && !card.error && !askAlways && (
                 <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => setAskAlways(true)} data-testid="suggestion-approve-always">

@@ -18,6 +18,18 @@ import logger from '../../helper/logger/logger.js';
 // 'Browser alerts' is the browser notification switch (PO-1542).
 export const ACCOUNT_ROWS = ['Profile photo', 'Name', 'Email address', 'Password', 'Browser alerts'];
 
+/**
+ * The rows for a server, in order. 'Email' (how often ContextNest emails you,
+ * Email a nest prd-s4 §7.4, components/EmailSetting.tsx) sits after Password,
+ * and only when /health says email is configured and auth is not open.
+ * @param {{ email_configured?: boolean, auth_mode?: string }} health
+ */
+export function accountRows(health = {}) {
+  if (health.email_configured !== true || health.auth_mode === 'open') return ACCOUNT_ROWS;
+  const i = ACCOUNT_ROWS.indexOf('Password') + 1;
+  return [...ACCOUNT_ROWS.slice(0, i), 'Email', ...ACCOUNT_ROWS.slice(i)];
+}
+
 class AccountPage {
   /**
    * @param {import('@playwright/test').Page} page
@@ -37,6 +49,8 @@ class AccountPage {
     this.avatar = this.root.locator('span.rounded-full').first();
     this.adminBadge = this.root.getByText('Admin', { exact: true });
     this.notSet = this.root.getByText('Not set — your email is shown instead');
+    // The Email row renders once GET /me/email-settings answers.
+    this.emailSetting = page.getByTestId('email-setting');
 
     // ── Name editor ───────────────────────────────────────────────────────
     this.editName = page.getByTestId('account-edit-name');

@@ -5,8 +5,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { RESIZABLE_DIALOG, TaskForm } from "./CreateTaskDialog";
 
 vi.mock("../MarkdownEditor", () => ({
-  MarkdownEditor: (p: { editable?: boolean; nestId?: string; className?: string }) => (
-    <div data-testid="rich-editor" data-editable={String(p.editable)} data-nest={p.nestId} data-class={p.className} />
+  MarkdownEditor: (p: { editable?: boolean; nestId?: string; className?: string; hideOutline?: boolean }) => (
+    <div data-testid="rich-editor" data-editable={String(p.editable)} data-nest={p.nestId} data-class={p.className} data-hide-outline={String(!!p.hideOutline)} />
   ),
 }));
 
@@ -40,6 +40,10 @@ describe("TaskForm", () => {
     const editor = readFileSync(fileURLToPath(new URL("../MarkdownEditor/MarkdownEditor.tsx", import.meta.url)), "utf8");
     expect(editor).toContain('compact && "flex flex-col"');
     expect(editor).toContain('compact ? "min-h-0 flex-1 overflow-y-auto"');
+  });
+  it("po-1563: the description gets the room (taller field) and no Outline popover over it", () => {
+    expect(html()).toContain('data-hide-outline="true"');
+    expect(html().match(/aria-label="Description" class="([^"]*)"/)?.[1].split(" ")).toContain("h-80");
   });
   it("po-1204: the description is the rich editor of this nest, locked while saving", () => {
     expect(html()).toContain('data-testid="rich-editor" data-editable="true" data-nest="n1"');

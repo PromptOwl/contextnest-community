@@ -121,6 +121,33 @@ export async function channelOfNests(nestIds: string[]): Promise<Map<string, Cha
   );
 }
 
+/**
+ * A one-on-one's shared nest (PO-1556), for its Collaborators page (po-1774):
+ * whether it was stopped, and the two people in the conversation. Its readers
+ * are synced from the conversation, never listed as collaborators. Null for
+ * any other nest.
+ */
+export async function oneOnOneOf(
+  nestId: string,
+): Promise<{ stopped: boolean; people: Array<{ email: string; name: string | null }> } | null> {
+  const db = getDb();
+  const link = (await db.get(
+    `SELECT cn.parent_nest_id, cn.container_id, c.status
+       FROM container_nests cn
+       LEFT JOIN container_nest_consents c ON c.parent_nest_id = cn.parent_nest_id AND c.container_id = cn.container_id
+      WHERE cn.nest_id = ? AND cn.kind = 'dm'`,
+    [nestId],
+  )) as { parent_nest_id: string; container_id: string; status: string | null } | undefined;
+  if (!link) return null;
+  const people = (await db.all(
+    `SELECT u.email, u.name FROM grants g JOIN users u ON u.id = g.user_id
+      WHERE g.nest_id = ? AND g.target_type = 'document' AND g.target = ?
+      ORDER BY u.email`,
+    [link.parent_nest_id, link.container_id],
+  )) as Array<{ email: string; name: string | null }>;
+  return { stopped: link.status === "stopped", people: people.map((p) => ({ email: p.email, name: p.name ?? null })) };
+}
+
 /** "#leads" for a channel container, "this conversation" for a dm. */
 export function containerLabel(link: Pick<ChatNestLink, "container_id" | "kind">): string {
   if (link.kind === "dm") return "this conversation";

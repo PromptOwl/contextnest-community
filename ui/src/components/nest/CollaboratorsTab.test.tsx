@@ -5,7 +5,7 @@
  */
 import { describe, it, expect } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { StewardshipNote } from "./CollaboratorsTab";
+import { OneOnOneNote, StewardshipNote } from "./CollaboratorsTab";
 
 const noop = () => {};
 const text = (html: string) => html.replace(/<[^>]+>/g, "").replace(/&amp;/g, "&");
@@ -28,5 +28,26 @@ describe("StewardshipNote", () => {
     const html = renderToStaticMarkup(<StewardshipNote stewardshipEnabled canManageGovernance onOpenSettings={noop} />);
     expect(text(html)).toContain("Use the Reviewer switch");
     expect(text(html)).not.toContain("Turn on");
+  });
+});
+
+describe("OneOnOneNote (po-1774)", () => {
+  const people = [
+    { email: "alex@fernhill.test", name: "Alex Rivera" },
+    { email: "dana@fernhill.test", name: null },
+  ];
+
+  it("a stopped one-on-one says it is read-only and names both readers, with no access error", () => {
+    const t = text(renderToStaticMarkup(<OneOnOneNote stopped people={people} />));
+    expect(t).toContain("This shared nest was stopped. It is read-only");
+    expect(t).toContain("Both people in the conversation can still read it: Alex Rivera and dana@fernhill.test.");
+    expect(t).not.toContain("don't have access");
+    expect(t).not.toContain("Nobody's been added yet");
+  });
+
+  it("a running one-on-one names its readers too", () => {
+    const t = text(renderToStaticMarkup(<OneOnOneNote stopped={false} people={people} />));
+    expect(t).toContain("shared by the two people in a direct conversation");
+    expect(t).not.toContain("stopped");
   });
 });

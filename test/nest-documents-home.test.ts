@@ -129,6 +129,20 @@ describe("AC-NH-02/07: the census feed carries the editor", () => {
   });
 });
 
+describe("po-1998: chat does not push documents out of the census feed", () => {
+  it("Given five newer channels, then recent holds them and the 5 newest documents", async () => {
+    const id = (await jsonRequest(app, "POST", "/nests", { name: "Busy chat" }, owner.apiKey)).data.nest.id;
+    const add = (body: Record<string, unknown>) => jsonRequest(app, "POST", `/nests/${id}/nodes`, { content: "x", ...body }, owner.apiKey);
+    for (let i = 1; i <= 6; i++) expect((await add({ title: `Doc ${i}` })).status).toBe(201);
+    for (let i = 1; i <= 5; i++) expect((await add({ title: `room ${i}`, folder: "channels", tags: ["#channel"] })).status).toBe(201);
+    const { data } = await jsonRequest(app, "GET", `/nests/${id}/census`, undefined, owner.apiKey);
+    const recent = data.census.recent as any[];
+    expect(recent.filter((r) => r.id.startsWith("nodes/channels/"))).toHaveLength(5);
+    expect(recent.filter((r) => !r.id.startsWith("nodes/channels/")).map((r) => r.title)).toEqual(["Doc 6", "Doc 5", "Doc 4", "Doc 3", "Doc 2"]);
+    for (const r of recent) expect(r.last_edit?.edited_by).toBe("owner@home.test");
+  });
+});
+
 describe("review: the editor is a real edit, and the feed's time agrees with its order", () => {
   it("Given an auto-publish bump row is the newest version, then last_edit still names the last real edit", async () => {
     const rows = await listRows(owner.apiKey);
@@ -404,11 +418,9 @@ describe("context_list names the served (approved) version's editor under stewar
     expect(item.last_edit.client).toMatchObject({ agent: "agent-draft" });
   });
 
-  // Review (2026-11-16, 18:46): could a Viewer be served approved-only on the
-  // list while the census names the draft's editor? No: only a public reader,
-  // ?approved_only and an agent's context_list read approved content. A
-  // Viewer's REST list is the live nest, so it and the census agree.
-  it("Given a Viewer on the same governed nest, then the REST list and the census name the same edit", async () => {
+  // PO-1568: a Viewer reads approved content only, so the list and the census
+  // both name the approved version's edit, never the draft's.
+  it("PO-1568 Given a Viewer on the same governed nest, then the REST list and the census name the same approved edit", async () => {
     await resetAuthRateLimit();
     const viewer = await registerUser(app, "viewer@home.test", "Viewer");
     const added = await jsonRequest(
@@ -424,7 +436,8 @@ describe("context_list names the served (approved) version's editor under stewar
     const row = rows.find((r) => r.id === docId);
     const { data } = await jsonRequest(app, "GET", `/nests/${govNest}/census`, undefined, viewer.apiKey);
     const item = (data.census.recent as any[]).find((r) => r.id === docId);
-    expect(row.last_edit.client).toMatchObject({ agent: "agent-draft" });
+    expect(row.last_edit.client).toMatchObject({ agent: "agent-approved" });
+    expect(JSON.stringify(row)).not.toContain("agent-draft");
     expect(item.last_edit).toEqual(row.last_edit);
   });
 

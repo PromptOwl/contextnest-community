@@ -1,7 +1,29 @@
 import { Extension } from "@tiptap/core";
 import { Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
-import { Decoration, DecorationSet } from "@tiptap/pm/view";
+import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
+
+/**
+ * Open a link in place (PO-1855): the page tells the plugin which links get a
+ * + and which are open, and mounts the embed into the element the plugin
+ * puts under the line (MarkdownEditor portals WikiEmbed into it).
+ */
+export interface EmbedHost {
+  /** Does a link to this node get a +? */
+  canEmbed: (id: string) => boolean;
+  isOpen: (id: string) => boolean;
+  /** The + (or −) beside a link was pressed. */
+  toggle: (id: string) => void;
+  /** The + itself, drawn the same as the read view's (WikiEmbed.toggleElement). */
+  toggleElement: (id: string, open: boolean) => HTMLElement;
+  /** The element an open embed lives in: the same one on every redraw, so it is not rebuilt. */
+  mount: (id: string) => HTMLElement;
+  /** A redraw dropped the element; it is let go if it stays off the page. */
+  unmount: (id: string, el: HTMLElement) => void;
+}
+
+/** The meta that redraws the links (an existence check came back, an embed opened). */
+export const WIKI_LINK_REDRAW = "wikiLinkRedraw";
 
 export interface WikiLinkOptions {
   /** `title` is the link's raw target (its internal node id for aliased
@@ -28,6 +50,7 @@ export interface WikiLinkOptions {
    * nest B (the two nests can hold different docs under the same title).
    */
   nestId?: string;
+  embeds?: EmbedHost;
 }
 
 // `[[Title]]` or `[[Title|Display text]]`. Greedy until ]] to allow
@@ -117,8 +140,11 @@ export function collectWikiLinkDecorations(
   doc: ProseMirrorNode,
   checkExists?: WikiLinkOptions["checkExists"],
   nestId?: string,
+  embeds?: EmbedHost,
+  redraw?: () => void,
 ): Decoration[] {
   const decorations: Decoration[] = [];
+  const opened = new Set<string>();
 
   for (const range of collectWikiLinkRanges(doc)) {
     const { start, labelStart, labelEnd, end, target, displayText } = range;
@@ -150,6 +176,36 @@ export function collectWikiLinkDecorations(
         Decoration.inline(labelEnd, end, { class: "wiki-bracket-hidden" }),
       );
 
+      if (embeds && exists && docId && embeds.canEmbed(docId)) {
+        const open = embeds.isOpen(docId);
+        decorations.push(
+          Decoration.widget(end, () => embeds.toggleElement(docId, open), {
+            key: `wiki-toggle:${docId}:${open ? 1 : 0}`,
+            side: 1,
+            stopEvent: () => true,
+            ignoreSelection: true,
+          }),
+        );
+        if (open && !opened.has(docId)) {
+          // Under the line: after the block that holds the link.
+          opened.add(docId);
+          const $end = doc.resolve(end);
+          decorations.push(
+            Decoration.widget(
+              $end.depth > 0 ? $end.after($end.depth) : end,
+              () => embeds.mount(docId),
+              {
+                key: `wiki-embed:${docId}`,
+                side: 1,
+                stopEvent: () => true,
+                ignoreSelection: true,
+                destroy: (el) => embeds.unmount(docId, el as HTMLElement),
+              },
+            ),
+          );
+        }
+      }
+
       if (checkExists && !existsCache.has(key)) {
         // Seed a tentative entry so we don't fire the same request again
         // while the first one is in flight.
@@ -157,6 +213,7 @@ export function collectWikiLinkDecorations(
         checkExists(target)
           .then((result) => {
             existsCache.set(key, result);
+            redraw?.();
           })
           .catch(() => {
             /* keep the tentative miss on failure */
@@ -195,15 +252,30 @@ export const WikiLink = Extension.create<WikiLinkOptions>({
       onWikiLinkClick: undefined,
       checkExists: undefined,
       nestId: undefined,
+      embeds: undefined,
     };
   },
 
   addProseMirrorPlugins() {
-    const { onWikiLinkClick, checkExists, nestId } = this.options;
+    const { onWikiLinkClick, checkExists, nestId, embeds } = this.options;
+    // Redraw once an existence check comes back, so a link's state (and its
+    // +) shows without waiting for the next keystroke.
+    let liveView: EditorView | null = null;
+    const redraw = () => {
+      try {
+        if (liveView && !liveView.isDestroyed) liveView.dispatch(liveView.state.tr.setMeta(WIKI_LINK_REDRAW, true));
+      } catch {
+        /* the view went away meanwhile */
+      }
+    };
 
     return [
       new Plugin({
         key: new PluginKey("wikiLink"),
+        view(view) {
+          liveView = view;
+          return { destroy: () => (liveView = null) };
+        },
         // Caret-snap: after any selection/doc change, push a collapsed
         // cursor sitting inside a hidden bracket span onto the label edge.
         appendTransaction(transactions, oldState, newState) {
@@ -223,7 +295,7 @@ export const WikiLink = Extension.create<WikiLinkOptions>({
           decorations(state) {
             return DecorationSet.create(
               state.doc,
-              collectWikiLinkDecorations(state.doc, checkExists, nestId),
+              collectWikiLinkDecorations(state.doc, checkExists, nestId, embeds, redraw),
             );
           },
           handleClick(_view, _pos, event) {

@@ -168,3 +168,13 @@ describe("inline math that starts with a digit (PO-1651 fix)", () => {
     });
   });
 });
+
+// po-1792: the Globex pricing note on dev. Fixed by the PO-1651 rule (the
+// closing $ has a space inside it); kept as a regression.
+describe("po-1792 currency in a paragraph", () => {
+  const md = "**Note:** Pro increased from $25 to $30 in November 2026.";
+  it("reads '$25 to $30' as text, dollars and spaces kept", () => {
+    expect(mathNodes(md)).toEqual([]);
+    expect(unescapeMathSpans(md)).toBe(md);
+  });
+});

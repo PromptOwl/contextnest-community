@@ -97,6 +97,7 @@ export function ChatComposer({
           agents={agents}
           extras={extras}
           onRegisterAgent={onRegisterAgent}
+          directory
           value={value}
           onValueChange={onChange}
           placeholder={placeholder}

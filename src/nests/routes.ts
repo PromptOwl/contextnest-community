@@ -1,11 +1,12 @@
 import { cleanTaskRules } from "../nodes/task-rules.js";
 import { applyRecipe, assertRecipe, parseRecipeRef } from "./recipe-service.js";
-import { DOCUMENTS_ONLY_SQL } from "../governance/stream-service.js";
+import { NOT_ARCHIVED_SQL } from "../governance/stream-service.js";
 import { nestSetup, setupAccessOf } from "./setup-service.js";
 import { backfillTicketNumbers } from "../nodes/ticket-backfill.js";
 import { syncTicketCounters } from "../nodes/ticket-numbers.js";
 import { Hono } from "hono";
-import type { AuthEnv } from "../auth/middleware.js";
+import { emailRepliesSettings, setNestEmailReplies } from "../email-nest/replies.js";
+import { writeCredential, type AuthEnv } from "../auth/middleware.js";
 import { isNestMember } from "../channels/channel-service.js";
 import {
   resolveNestPermission,
@@ -62,12 +63,12 @@ import {
   setDoneTags,
   nestRequiresPushConfirmation,
   setRequirePushConfirmation,
+  documentCountsByNest,
 } from "./service.js";
 import {
   registerImportedDocuments,
   stageImportedFiles,
   isDerivedAnnotationsNode,
-  DERIVED_ANNOTATIONS_SUFFIX,
 } from "../nodes/service.js";
 import {
   listUnsyncedFolders,
@@ -84,7 +85,6 @@ import {
   resolveGrantRoles,
 } from "../governance/stewardship-service.js";
 import { getDb } from "../db/client.js";
-import { suffixOf } from "../db/sql.js";
 import { config } from "../config.js";
 import { isLicenseAdminUserId } from "../auth/license.js";
 import { ANON_USER_ID } from "../shared/constants.js";
@@ -92,7 +92,7 @@ import { attributeRequest } from "../shared/client-metadata.js";
 import { parseStoredBranding } from "../shared/branding.js";
 import { credentialMayContribute } from "../governance/org-contribution.js";
 import { nestChatEnabled } from "../chat/settings.js";
-import { channelOfNests } from "../chat/chat-nests.js";
+import { channelOfNests, oneOnOneOf } from "../chat/chat-nests.js";
 
 /**
  * Effective permission for a nest, honoring open-mode + anon-owned nests.
@@ -303,28 +303,11 @@ nestRoutes.get("/", async (c) => {
   // which is what "recent activity" means for a nest — the nests row itself
   // only carries created_at.
   //
-  // The derived `— Annotations` projections are excluded from the COUNT but
-  // NOT from the rows: they are machine-maintained nodes that every listing
-  // hides (isDerivedAnnotationsNode), so counting them made a card read one
-  // document high per commented artifact — permanently, which is what a stale
-  // cache looks like. A conditional COUNT rather than a WHERE, because
-  // MAX(created_at) comes from the same scan and a comment IS activity on the
-  // nest: dropping those rows would make a just-discussed nest look untouched.
-  // Channels and conversations are chat, not documents (the stream's
-  // DOCUMENTS_ONLY_SQL): every nest has #general (PO-1853), and a new one must
-  // still read "0 documents".
-  const docRows = (await db.all(
-    `SELECT v.nest_id AS nest_id,
-            COUNT(DISTINCT CASE
-              WHEN ${suffixOf(db, "v.node_id", DERIVED_ANNOTATIONS_SUFFIX.length)} <> ?
-               AND ${DOCUMENTS_ONLY_SQL}
-              THEN v.node_id END) AS c,
-            MAX(v.created_at) AS last_activity
-       FROM node_versions v GROUP BY v.nest_id`,
-    [DERIVED_ANNOTATIONS_SUFFIX],
-  )) as Array<{ nest_id: string; c: number; last_activity: string | null }>;
-  const docByNest = new Map(docRows.map((r) => [r.nest_id, Number(r.c)]));
-  const activityByNest = new Map(docRows.map((r) => [r.nest_id, r.last_activity]));
+  // Annotations, channels and conversations are left out of the count but
+  // not of last activity (see documentCountsByNest). Only the caller's nests.
+  const counts = await documentCountsByNest(deduped.map((n) => n.id));
+  const docByNest = new Map([...counts].map(([id, v]) => [id, v.count]));
+  const activityByNest = new Map([...counts].map(([id, v]) => [id, v.lastActivity]));
   const collabRows = (await db.all(
     "SELECT nest_id, COUNT(*) AS c FROM nest_collaborators GROUP BY nest_id",
   )) as Array<{ nest_id: string; c: number }>;
@@ -371,8 +354,8 @@ nestRoutes.get("/", async (c) => {
       ),
     );
     const rows = (await db.all(
-      `SELECT DISTINCT nest_id, node_id FROM node_versions
-        WHERE nest_id IN (${grantOnlyIds.map(() => "?").join(",")})`,
+      `SELECT DISTINCT v.nest_id, v.node_id FROM node_versions v
+        WHERE v.nest_id IN (${grantOnlyIds.map(() => "?").join(",")}) AND ${NOT_ARCHIVED_SQL}`,
       grantOnlyIds,
     )) as Array<{ nest_id: string; node_id: string }>;
     for (const r of rows) {
@@ -423,7 +406,7 @@ nestRoutes.post("/", async (c) => {
 
   const nest = await createNest(c.get("userId"), body.name, body.description);
   if (!ref) return c.json({ nest: withParsedBranding(nest) }, 201);
-  const recipe = await applyRecipe(nest.id, ref, c.get("userId"), { keyId: c.get("apiKeyId") ?? null, agentSurface: false });
+  const recipe = await applyRecipe(nest.id, ref, c.get("userId"), writeCredential(c));
   return c.json({ nest: withParsedBranding(nest), recipe }, 201);
 });
 
@@ -682,9 +665,12 @@ nestRoutes.get("/:nestId", async (c) => {
   // Hootie's system nest (rollup 6 W-6/W-7/W-9): no sharing, no chat, and the
   // way back is Settings → Hootie; the app hides the controls that don't apply.
   const system = await (await import("./system-nest-guard.js")).isSystemNest(nestId);
+  // A one-on-one's shared nest: its readers are the conversation's two people (po-1774).
+  const oneOnOne = await oneOnOneOf(nestId);
   return c.json({
     nest: shown,
     ...(system ? { system: true } : {}),
+    ...(oneOnOne ? { one_on_one: oneOnOne } : {}),
     permission,
     roles: grant_only ? ["viewer"] : roles,
     myStewards,
@@ -859,6 +845,8 @@ nestRoutes.get("/:nestId/settings", async (c) => {
     slack_link_access: await nestSlackLinkAccess(nestId),
     // Which view the nest opens on: chat, documents or stream (PO-1627).
     opens_on: await nestOpensOn(nestId),
+    // Email to this nest (Email a nest): whether people may ask it by replying.
+    ...(await emailRepliesSettings(nestId)),
     ...(await nestOrgContributions(nestId)),
   });
 });
@@ -895,12 +883,21 @@ nestRoutes.patch("/:nestId/settings", async (c) => {
     require_push_confirmation?: boolean;
     creator_is_reviewer?: boolean;
     review_sla_hours?: number | null;
+    email_replies?: boolean;
     access_log_enabled?: boolean;
     org_contributions?: unknown;
     org_domains?: unknown;
     slack_link_access?: unknown;
     opens_on?: unknown;
   }>();
+
+  // Email to the nest (prd.md §5, §12, EX-72): the owner, an admin, or the
+  // license-admin; another superadmin's override doesn't count. Checked before
+  // anything in the body is written.
+  if (body.email_replies !== undefined) {
+    const { mayChangeNestEmailReplies, NEST_SETTINGS_NOT_ADMIN } = await import("../email-nest/member.js");
+    if (!(await mayChangeNestEmailReplies(nestId, userId))) return c.json({ error: NEST_SETTINGS_NOT_ADMIN }, 403);
+  }
 
   // What a Slack account link does to nest access (PO-1624). Checked before
   // anything in the body is written, like the SLA below.
@@ -932,6 +929,16 @@ nestRoutes.patch("/:nestId/settings", async (c) => {
   // shape-checked up front for the same reason.
   const taskRulesPatch =
     body.task_rules === undefined ? undefined : cleanTaskRules(body.task_rules);
+  // The settings card doesn't edit leave_stage_sections (PO-1464): a save
+  // that leaves the field out keeps the stored one.
+  if (
+    taskRulesPatch &&
+    typeof body.task_rules === "object" &&
+    body.task_rules !== null &&
+    !Object.hasOwn(body.task_rules, "leave_stage_sections")
+  ) {
+    taskRulesPatch.leave_stage_sections = (await nestTaskRules(nestId)).leave_stage_sections;
+  }
 
   // Org contributions (CU-wdqcq05rz6), validated against the state they'd
   // leave behind — before anything in the body is written.
@@ -1060,6 +1067,7 @@ nestRoutes.patch("/:nestId/settings", async (c) => {
   if (orgPatch) await setOrgContributions(nestId, orgPatch);
   if (slackLinkAccess) await setSlackLinkAccess(nestId, slackLinkAccess);
   if (opensOn) await setNestOpensOn(nestId, opensOn);
+  if (typeof body.email_replies === "boolean") await setNestEmailReplies(nestId, body.email_replies);
 
   return c.json({
     stewardship_enabled: await isStewardshipEnabled(nestId),
@@ -1075,6 +1083,7 @@ nestRoutes.patch("/:nestId/settings", async (c) => {
     access_log_enabled: await nestAccessLogEnabled(nestId),
     slack_link_access: await nestSlackLinkAccess(nestId),
     opens_on: await nestOpensOn(nestId),
+    ...(await emailRepliesSettings(nestId)),
     ...(await nestOrgContributions(nestId)),
     wiped,
   });

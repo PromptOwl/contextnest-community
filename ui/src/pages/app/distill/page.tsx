@@ -145,6 +145,7 @@ export default function DistillPage() {
             </div>
 
             <DistillForm
+              from="distill_form"
               nestId={nestId}
               nestName={nestId && nestId !== NEW_NEST ? nestName(nestId) : null}
               target={target}

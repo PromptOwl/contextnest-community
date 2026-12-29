@@ -8,6 +8,7 @@ import { NestHeaderVisibility } from "./NestHeaderVisibility";
 import { lazyChunk } from "../lib/lazy-chunk";
 import { OrgContributorPanel } from "./OrgContribution";
 import * as api from "../lib/api";
+import type { DocListPlace } from "../lib/doc-back";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { isGrantOnly, reads } from "../lib/queries";
 import { nestNameProblem } from "../lib/nest-name";
@@ -61,6 +62,7 @@ import { DeleteNestDialog } from "./DeleteNestDialog";
 import { RenameNestDialog } from "./RenameNestDialog";
 import { NestPinButton } from "./NestPinButton";
 import { NestDistillBadge } from "./distill/NestDistillBadge";
+import { useDistillJob } from "./distill/DistillProgress";
 import { DocumentsHome, EmptyNest } from "./nest/DocumentsHome";
 import type { NestRole } from "@/lib/empty-state";
 import {
@@ -82,9 +84,12 @@ import {
 } from "../lib/nest-tabs";
 import { NestViewSwitch } from "./nest/NestViewSwitch";
 import { NestOpensOnPicker } from "./nest/NestOpensOnPicker";
+import { NestEmailReplies } from "./nest/NestEmailReplies";
 import { NestSetupPage } from "./nest/NestSetupPage";
 import { copyTextWithToast } from "../lib/clipboard";
 import { MetacognitionPanel } from "./MetacognitionPanel";
+import { MemoryScreen } from "../pages/nest/memory/MemoryScreen";
+import { takeMemoryLinkOpened } from "../pages/nest/memory/link";
 // Each tab is its own chunk, loaded when first opened.
 const NestChatPanel = lazyChunk(() => import("./nest/NestChatPanel").then((m) => ({ default: m.NestChatPanel })));
 const FieldsTab = lazyChunk(() => import("./nest/FieldsTab").then((m) => ({ default: m.FieldsTab })));
@@ -139,6 +144,8 @@ interface NestViewProps {
       folder?: string;
       /** Open the document with this comment thread focused (feed deep-link). */
       thread?: string;
+      /** Where the Documents list stood, for Back (PO-1696). */
+      list?: DocListPlace;
     },
   ) => void;
   /** Open this nest's activity trace (owner/nest-admin only). */
@@ -1028,14 +1035,19 @@ export function NestView({
   const setupCanAdminister = setupAccess?.role === "owner";
   const setupLand = setupLanding(setupSection, { sections: setupAccess?.sections ?? [] });
   const setupRead = useQuery({ ...reads.setup(nestId), enabled: canSeeSetup && activeTab === "setup" && !initialLoad });
+  // A distill started from Setup is followed until it ends, so its result is reported (distill-outcome.ts).
+  const [setupJobId, setSetupJobId] = useState<string | null>(null);
+  void useDistillJob(setupJobId).data;
   // Setup › Sources › Add a source / Distill again: the existing distill
   // (POST /onboarding/distill). On a server with no model key it hands back a
   // prompt for the person's own agent instead, which is copied for them.
   const startSetupDistill = async (url: string) => {
     try {
       const out = await api.startDistill(nestId, url);
-      if (out.mode === "server") toast.success("Distilling. Its documents land as drafts for review.");
-      else await copyTextWithToast(out.prompt, `${out.reason} The prompt for your agent is copied.`);
+      if (out.mode === "server") {
+        setSetupJobId(out.job.id);
+        toast.success("Distilling. Its documents land as drafts for review.");
+      } else await copyTextWithToast(out.prompt, `${out.reason} The prompt for your agent is copied.`);
       void setupRead.refetch();
     } catch (e) {
       toast.error((e as Error | undefined)?.message || "The distill could not start.");
@@ -1046,6 +1058,7 @@ export function NestView({
   // Chat is a view only for someone who has this nest's chat, and only where
   // the shell can open it.
   const chatAvailable = chatOn && !!onOpenChat;
+  const [memoryNotFound, setMemoryNotFound] = useState(false);
   const tabVisible: Record<string, boolean> = {
     documents: true,
     // Stream is one of the three views: what changed, and what waits on you.
@@ -1058,6 +1071,8 @@ export function NestView({
     // nest) following an old ?tab=settings link still gets the nest's fields,
     // read-only where they can't change them: the Fields dialog over Documents.
     if (activeTab === "setup" && setupSection === "settings") setFieldsOpen(true);
+    // A Memory link (/nest/<id>/setup/memory) for someone without Setup: the page isn't there for them (EX-1.16).
+    if (activeTab === "setup" && takeMemoryLinkOpened(nestId)) setMemoryNotFound(true);
     setActiveTab(DEFAULT_NEST_TAB);
   }, [initialLoad, activeTab, tabVisible[activeTab]]);
   // A link into Setup (?section=agents, an old ?tab=collaborators) scrolls to
@@ -1897,6 +1912,15 @@ export function NestView({
             phone the actions sit above the tabs so the underline meets the
             rule. */}
         <TabsContent value="documents" className="space-y-4">
+          {memoryNotFound && (
+            // The standard not-found page, for a Memory link this viewer has no Setup for (EX-1.16).
+            <div className="mx-auto max-w-xl space-y-4 py-16 text-center" data-testid="memory-not-found" role="alert">
+              <h2 className="text-xl font-semibold">Page not found</h2>
+              <p className="text-sm text-muted-foreground">Nothing lives at this address in this nest. The link may be stale, or the page may not be open to you.</p>
+              <Button onClick={() => setMemoryNotFound(false)}>Back to documents</Button>
+            </div>
+          )}
+          {!memoryNotFound && <>
           {/* An org contributor's way in (CU-wdqcq05rz6); renders nothing for
               anyone else. */}
           <OrgContributorPanel nestId={nestId} />
@@ -1980,6 +2004,7 @@ export function NestView({
             />
           </Suspense>
           )}
+          </>}
         </TabsContent>
 
         {/* Stream (PO-1627, PO-1629): what changed, and what waits on a
@@ -2033,6 +2058,7 @@ export function NestView({
                   : null
               }
               onEditReview={() => setShowSettings(true)}
+              email={<NestEmailReplies nestId={nestId} canChange={!!setupRead.data?.access.can_change} />}
               moreParts={moreSettingsParts({
                 review: canManageGovernance && !isReadOnly,
                 chat: !!setupChatSettings.data,
@@ -2046,17 +2072,24 @@ export function NestView({
                 activity: canManageGovernance,
               })}
               agents={
-                !metacognitionEnabled ? (
-                  <p className="text-sm text-muted-foreground" data-testid="nest-setup-agents-off">
-                    Agents that keep a nest current are off on this server. A server admin can turn them on.
-                  </p>
-                ) : setupCanAdminister ? (
-                  <MetacognitionPanel nestId={nestId} embedded />
-                ) : (
-                  <p className="text-sm text-muted-foreground" data-testid="nest-setup-agents-editor">
-                    An owner or admin sets up the agents that keep {editableName || nestName} current.
-                  </p>
-                )
+                // Setup › Memory: Learn and Forget rules; the agents' own settings sit inside it.
+                <MemoryScreen
+                  nestId={nestId}
+                  nestName={editableName || nestName}
+                  agentSettings={
+                    !metacognitionEnabled ? (
+                      <p className="text-sm text-muted-foreground" data-testid="nest-setup-agents-off">
+                        Agents that keep a nest current are off on this server. A server admin can turn them on.
+                      </p>
+                    ) : setupCanAdminister ? (
+                      <MetacognitionPanel nestId={nestId} embedded />
+                    ) : (
+                      <p className="text-sm text-muted-foreground" data-testid="nest-setup-agents-editor">
+                        An owner or admin sets up the agents that keep {editableName || nestName} current.
+                      </p>
+                    )
+                  }
+                />
               }
               people={
                 (showAccess || showStewards) ? (

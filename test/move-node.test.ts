@@ -210,3 +210,92 @@ describe("node move", () => {
     expect(res.data.node.id).toBe("nodes/elsewhere/under-review");
   });
 });
+
+describe("PO-697 a submit for review that overlaps a move", () => {
+  let writer: { apiKey: string; email: string };
+  let reviewer: { apiKey: string; email: string };
+  let governed: string;
+  let storage: any;
+  /** Called at each write the vault makes, while a test is listening. */
+  let onWrite: (() => void) | null = null;
+  const call = (user: { apiKey: string }, method: string, path: string, body?: unknown) =>
+    jsonRequest(app, method, `/nests/${governed}${path}`, body, user.apiKey);
+
+  beforeAll(async () => {
+    const { resetAuthRateLimit } = await import("./helpers.js");
+    await resetAuthRateLimit(); // REGISTER_LIMIT is 3 per IP
+    writer = await registerUser(app, "writer697@acme.com", "Writer");
+    reviewer = await registerUser(app, "reviewer697@acme.com", "Reviewer");
+    governed = (await jsonRequest(app, "POST", "/nests", { name: "Governed moves" }, alice.apiKey)).data.nest.id;
+    for (const [email, permission] of [[writer.email, "write"], [reviewer.email, "read"]]) {
+      expect((await call(alice, "POST", "/collaborators", { email, permission })).status).toBe(201);
+    }
+    // Published while the nest is ungoverned, so the writer's later edit is a draft on top.
+    for (const title of ["Sent first", "Sent during"]) {
+      expect((await call(alice, "POST", "/nodes", { title, content: "published body" })).status).toBe(201);
+    }
+    const steward = await call(alice, "POST", "/stewards", {
+      scope: "nest", users: [{ email: reviewer.email, role: "reviewer" }],
+    });
+    expect(steward.status).toBe(201);
+    const settings = await call(alice, "PATCH", "/settings", { stewardship_enabled: true, allow_self_approve: false });
+    expect(settings.status).toBe(200);
+
+    const { engineCache } = await import("../src/nodes/engine.js");
+    ({ storage } = await engineCache.get(governed));
+    const write = storage.writeDocument;
+    storage.writeDocument = async (...args: unknown[]) => {
+      onWrite?.();
+      await new Promise((r) => setTimeout(r, 40));
+      return write.apply(storage, args);
+    };
+  });
+
+  it.each([
+    { when: "sent before the move takes its locks", title: "Sent first", slug: "sent-first", duringWrite: false },
+    { when: "sent while the move is writing", title: "Sent during", slug: "sent-during", duringWrite: true },
+  ])("is never left on the old id ($when)", async ({ title, slug, duringWrite }) => {
+    const oldId = `nodes/${slug}`;
+    const edit = await call(writer, "PATCH", `/nodes/${oldId}`, { content: "draft body" });
+    expect(edit.status).toBe(200);
+    expect(edit.data.node.status).toBe("draft");
+
+    const submit = () => call(writer, "POST", `/nodes/${oldId}/submit-review`, { note: "please look" });
+    // Only the signal comes from inside the write: the submit must not inherit
+    // the move's async context, which a second request never would.
+    const writing = new Promise<void>((resolve) => (onWrite = resolve));
+    const moving = call(writer, "POST", `/nodes/${oldId}/move`, { folder: "relocated" });
+    const submitting = duringWrite
+      ? Promise.race([writing, moving]).then(submit)
+      : submit();
+    const [moved, submitted] = await Promise.all([moving, submitting]);
+    onWrite = null;
+
+    // A refusal is a 4xx, never a crash, and the two never refuse each other.
+    for (const res of [moved, submitted]) expect(res.status).toBeLessThan(500);
+    expect([moved.status, submitted.status].some((s) => s < 300)).toBe(true);
+    const id = moved.status === 200 ? moved.data.node.id : oldId;
+    if (moved.status === 200) expect(id).toBe(`nodes/relocated/${slug}`);
+
+    const { getDb } = await import("../src/db/client.js");
+    const rows = (await getDb().all(
+      "SELECT node_id, status FROM review_requests WHERE nest_id = ? AND node_id IN (?, ?)",
+      [governed, oldId, `nodes/relocated/${slug}`],
+    )) as Array<{ node_id: string; status: string }>;
+    if (submitted.status >= 300) {
+      expect(rows).toEqual([]);
+      expect((await call(writer, "GET", `/nodes/${id}`)).data.node.content).toContain("draft body");
+      return;
+    }
+    // Submitted: the one review is pending where the document is, and it can be decided there.
+    expect(rows).toEqual([{ node_id: id, status: "pending" }]);
+    const queue = await call(reviewer, "GET", `/review-queue?status=pending&node=${encodeURIComponent(id)}`);
+    expect(queue.data.requests).toHaveLength(1);
+    expect(queue.data.requests[0]).toMatchObject({ nodeId: id, title });
+    const approved = await call(reviewer, "POST", `/nodes/${id}/approve`, { baseVersion: queue.data.requests[0].version });
+    expect(approved.status).toBe(200);
+    const node = (await call(alice, "GET", `/nodes/${id}`)).data.node;
+    expect(node.status).toBe("published");
+    expect(node.content).toContain("draft body");
+  });
+});

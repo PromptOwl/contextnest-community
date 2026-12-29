@@ -94,14 +94,6 @@ beforeAll(async () => {
     const r = await jsonRequest(app, "POST", `/nests/${nestId}/collaborators`, { email: u.email, permission }, priya.apiKey);
     expect(r.status).toBeLessThan(300);
   }
-  const st = await jsonRequest(
-    app,
-    "POST",
-    `/nests/${nestId}/stewards`,
-    { scope: "nest", users: [{ email: alex.email, role: "reviewer" }] },
-    priya.apiKey,
-  );
-  expect(st.status).toBeLessThan(300);
 
   const tId = await mk({ title: "Pipeline", type: "table", content: T_CSV });
   const aId = await mk({ title: "Pipeline app", type: "artifact", content: ART_HTML });
@@ -123,6 +115,16 @@ beforeAll(async () => {
     content: "Leads.",
     view: { blocks: [{ id: "h", html: { ref: aId } }] },
   });
+
+  // PO-1568: the steward turns stewardship on after the docs exist, so they are published for readers.
+  const st = await jsonRequest(
+    app,
+    "POST",
+    `/nests/${nestId}/stewards`,
+    { scope: "nest", users: [{ email: alex.email, role: "reviewer" }] },
+    priya.apiKey,
+  );
+  expect(st.status).toBeLessThan(300);
 
   // Vic reads Pipeline board only (a document grant), not Leads app.
   const g = await jsonRequest(

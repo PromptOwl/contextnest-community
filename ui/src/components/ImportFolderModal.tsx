@@ -14,7 +14,7 @@
  * Neither prompt can be fully suppressed — both are browser security gates.
  */
 import { useState, useRef } from "react";
-import { stripSharedRoot } from "@/lib/zip-root";
+import { isSkippedDir, stripSharedRoot } from "@/lib/zip-root";
 import JSZip from "jszip";
 import * as api from "../lib/api";
 import type { ImportedFile } from "../lib/api";
@@ -37,16 +37,6 @@ interface ImportFolderModalProps {
 // Text files we ingest: documents + engine governance history. Binary assets
 // (images, etc.) are skipped — they'd bloat the JSON upload and aren't nodes.
 const TEXT_FILE = /\.(md|markdown|ya?ml|txt|json)$/i;
-
-// A path segment we never recurse into. `.versions` (engine version history)
-// and `.context` (nest config.yaml) are exceptions — we preserve them on
-// import so history + config travel with the content. `_suggestions` is the
-// engine's per-doc staged-suggestion store — a nest's own derived governance
-// state that must NOT ride along (it would surface as phantom external edits).
-function isSkippedDir(name: string): boolean {
-  if (name === ".versions" || name === ".context") return false;
-  return name.startsWith(".") || name === "node_modules" || name === "_suggestions";
-}
 
 // Engine/agent files that ride along but never become documents — mirrors
 // FlatNestStorage discovery so the modal's "will import" count matches what

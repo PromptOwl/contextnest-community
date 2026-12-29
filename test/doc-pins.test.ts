@@ -82,6 +82,13 @@ describe("document pins", () => {
   const reorder = (u: User, nodeIds: string[], n = nestId) =>
     jsonRequest(app, "PUT", `${pinsUrl(n)}/order`, { node_ids: nodeIds }, u.apiKey);
 
+  /** PO-1568: a reader sees only approved docs — the editor submits, the owner approves. */
+  async function publish(id: string, n = nestId): Promise<string> {
+    expect((await jsonRequest(app, "POST", `/nests/${n}/nodes/${id}/submit-review`, {}, editor.apiKey)).status).toBeLessThan(300);
+    expect((await jsonRequest(app, "POST", `/nests/${n}/nodes/${id}/approve`, {}, owner.apiKey)).status).toBeLessThan(300);
+    return id;
+  }
+
   async function createDoc(title: string, n = nestId): Promise<string> {
     const res = await jsonRequest(app, "POST", `/nests/${n}/nodes`, { title, content: `# ${title}` }, owner.apiKey);
     expect(res.status).toBe(201);
@@ -116,6 +123,8 @@ describe("document pins", () => {
       const r = await jsonRequest(app, "POST", `/nests/${nestId}/collaborators`, { email: u.email, permission }, owner.apiKey);
       expect(r.status).toBeLessThan(300);
     }
+    // PO-1568: created before the steward turns stewardship on, so they are published and readers see them.
+    for (const t of ["Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot"]) ids[t] = await createDoc(t);
     const st = await jsonRequest(
       app,
       "POST",
@@ -125,7 +134,6 @@ describe("document pins", () => {
     );
     expect(st.status).toBeLessThan(300);
 
-    for (const t of ["Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot"]) ids[t] = await createDoc(t);
   }, 60000);
 
   afterAll(() => {
@@ -379,7 +387,7 @@ describe("document pins", () => {
     });
 
     it("moving onto an id that holds a stale pin row still succeeds and carries the pin", async () => {
-      const src = await createDoc("Mover");
+      const src = await publish(await createDoc("Mover"));
       expect((await pin(owner, src, "nest")).status).toBe(201);
       // A stale row on the destination id (its document vanished outside the
       // app, so no delete hook ran). The repoint must not trip the unique index.
@@ -533,7 +541,7 @@ describe("document pins", () => {
     });
 
     it("a document whose slug is 'pins' is still an ordinary document", async () => {
-      const id = await createDoc("Pins");
+      const id = await publish(await createDoc("Pins"));
       const get = await jsonRequest(app, "GET", `/nests/${nestId}/nodes/${id}`, undefined, reader.apiKey);
       expect(get.status).toBe(200);
       // A reader must not be able to delete it through the pins read tier.

@@ -137,7 +137,8 @@ export function parseCardLink(rawLink: string): Ref | null {
 export function extractCardLinks(text: string): string[] {
   const body = stripCode(String(text ?? ""));
   const found: Array<{ at: number; link: string }> = [];
-  for (const m of body.matchAll(WIKILINK)) found.push({ at: m.index ?? 0, link: m[0] });
+  // A blank [[ ]] (the opener's own "link a document with [[ ]]") names nothing (po-1858).
+  for (const m of body.matchAll(WIKILINK)) if (parseCardLink(m[0])) found.push({ at: m.index ?? 0, link: m[0] });
   for (const m of body.matchAll(URL_RE)) {
     const link = m[0].replace(/[.,;:!?]+$/, "");
     if (parseCardLink(link)) found.push({ at: m.index ?? 0, link });

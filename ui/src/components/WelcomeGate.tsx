@@ -7,12 +7,13 @@
  * The page is held until the gate is known, so a first run never sees it
  * flash. A link to a nest or a document does not pass through either page.
  */
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "../lib/api";
 import { useAuth } from "../auth/AuthContext";
 import { useAppNav } from "../lib/app-nav";
 import { homeShowsWelcome } from "../lib/onboarding";
+import { nextScreenNest } from "../lib/first-run";
 import { reads } from "../lib/queries";
 import { WelcomeScreen, ONBOARDING_QUERY_KEY } from "./WelcomeScreen";
 import hootieIcon from "../assets/hootie.svg";
@@ -29,18 +30,25 @@ export function useOnboarding() {
 }
 
 export function WelcomeGate({ children }: { children: ReactNode }) {
-  const { openNest, manageKeys } = useAppNav();
+  const { openNest, openReview, manageKeys } = useAppNav();
   const { adminStatus, authMode, logoUrl } = useAuth();
   const qc = useQueryClient();
   const { data: onboarding, isLoading } = useOnboarding();
+  // A new nest under an open screen (its nest was archived elsewhere) remounts it clean.
+  const [screen, setScreen] = useState({ nest: null as string | null, key: 0 });
+  const next = nextScreenNest(screen, onboarding?.nest?.id ?? null);
+  if (next !== screen) setScreen(next);
   if (authMode !== "open" && isLoading) return null;
   if (onboarding && homeShowsWelcome(onboarding)) {
     return (
       <WelcomeScreen
+        key={screen.key}
         state={onboarding}
         logoUrl={logoUrl ?? hootieIcon}
         userName={adminStatus?.me?.name}
+        userEmail={adminStatus?.me?.email}
         onOpenNest={(n) => openNest(n.id, n.name, true, false)}
+        onOpenDocument={(n, nodeId) => openReview(n.id, n.name, nodeId)}
         onManageKeys={manageKeys}
         onClosed={() => void qc.invalidateQueries({ queryKey: reads.nestList().queryKey })}
       />

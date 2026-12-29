@@ -75,6 +75,7 @@ jobs:
       CN_EXPECT_SHARE_LINK: '1'
       CN_EXPECT_INVITED_ONBOARDING: '1'
       CN_EXPECT_TEAM_CHAT: '1'
+      CN_EXPECT_PLAN_IN_DOC: '1'
 
     steps:
       - name: Checkout code

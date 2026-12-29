@@ -12,10 +12,11 @@
  *
  * Gated exactly like the sidebar rows it replaced (see nestSidebarViews).
  */
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AlignLeft, ChevronDown, FileText, Home, LayoutGrid, MessageCircle, Plug, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -31,6 +32,12 @@ import { useAuth } from "../auth/AuthContext";
 import { nestSidebarViews, type NestSidebarView } from "../lib/doc-page";
 
 const MAX_PICKER = 12;
+
+/** The dashboard picker's nests: those whose name holds the query, at most MAX_PICKER (po-1570). */
+export function pickNests<N extends { name?: unknown; id?: unknown }>(nests: N[], query: string): N[] {
+  const q = query.trim().toLowerCase();
+  return (q ? nests.filter((n) => String(n.name ?? n.id).toLowerCase().includes(q)) : nests).slice(0, MAX_PICKER);
+}
 
 export function TopBarTools({
   nestId,
@@ -111,6 +118,7 @@ export function TopBarTools({
   const streamCount = decisions.data?.needs_decision ?? 0;
   // Dashboard: the nests to pick from.
   const nestList = useQuery({ ...reads.nestList(), enabled: !nestId });
+  const [nestQuery, setNestQuery] = useState("");
 
   if (nestId && caps?.isReaderView) return null;
 
@@ -128,11 +136,11 @@ export function TopBarTools({
     userViews.some((v) => v.id === currentNodeId);
   const activeLabel =
     grouped.find((v) => v.id === activeView)?.label;
-  const picker = (nestList.data?.nests ?? []).slice(0, MAX_PICKER);
+  const picker = pickNests(nestList.data?.nests ?? [], nestQuery);
 
   return (
     <div className="flex shrink-0 items-center gap-0.5" data-testid="top-bar-tools">
-      <DropdownMenu modal={false}>
+      <DropdownMenu modal={false} onOpenChange={(open) => !open && setNestQuery("")}>
         <DropdownMenuTrigger asChild>
           <Button
             variant="ghost"
@@ -155,8 +163,21 @@ export function TopBarTools({
               <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
                 Pick a nest to see its views
               </DropdownMenuLabel>
+              <div className="px-2 pb-1.5">
+                <Input
+                  value={nestQuery}
+                  onChange={(e) => setNestQuery(e.target.value)}
+                  // The menu's typeahead would take the keys: typing stays in the box.
+                  onKeyDown={(e) => e.stopPropagation()}
+                  placeholder="Search nests"
+                  aria-label="Search nests"
+                  className="h-8"
+                  autoFocus
+                  data-testid="top-bar-nest-search"
+                />
+              </div>
               {picker.length === 0 && (
-                <DropdownMenuItem disabled>No nests yet</DropdownMenuItem>
+                <DropdownMenuItem disabled>{nestQuery.trim() ? "No nests match" : "No nests yet"}</DropdownMenuItem>
               )}
               {picker.map((n: any) => (
                 <DropdownMenuItem

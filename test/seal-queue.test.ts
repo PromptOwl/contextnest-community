@@ -126,6 +126,51 @@ describe("seal queue", () => {
     expect(await contextYaml()).toContain("bulk-sealed");
   });
 
+  it("a bulk update writes its rows in parallel under one held vault lock (po-697)", async () => {
+    const ids: string[] = [];
+    for (let i = 0; i < 12; i++) ids.push(await create(`Parallel ${i}`));
+    await until(async () => !(await queue.hasPendingSeals(nestId)));
+    const { storage } = await engine.engineCache.get(nestId);
+    const before = (await storage.readLatestCheckpoint())?.checkpoint ?? 0;
+
+    // Count context_update calls in flight, and whether each ran with the lock held.
+    const run = engine.engineApi.run;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const lockFlags: unknown[] = [];
+    engine.engineApi.run = (async (op: string, input: unknown, ctx: any) => {
+      if (op !== "context_update") return run(op as any, input as any, ctx);
+      lockFlags.push(ctx.vaultLockHeld);
+      maxInFlight = Math.max(maxInFlight, ++inFlight);
+      try {
+        return await run(op as any, input as any, ctx);
+      } finally {
+        inFlight--;
+      }
+    }) as typeof run;
+    try {
+      const res = await jsonRequest(
+        app,
+        "POST",
+        `/nests/${nestId}/nodes/bulk-update`,
+        { ids, patch: { add_tags: ["bulk-parallel"] } },
+        apiKey,
+      );
+      expect(res.status).toBe(200);
+      expect(res.data.updated).toBe(12);
+      expect(res.data.results.map((r: { id: string }) => r.id)).toEqual(ids);
+    } finally {
+      engine.engineApi.run = run;
+    }
+    expect(maxInFlight).toBeGreaterThan(1);
+    expect(lockFlags).toEqual(Array(12).fill(true));
+
+    await until(async () => !(await queue.hasPendingSeals(nestId)));
+    await queue.sealsSettled(nestId);
+    expect((await storage.readLatestCheckpoint())?.checkpoint).toBe(before + 1);
+    for (const id of ids) expect(JSON.stringify((await storage.readDocument(id)).frontmatter.tags)).toContain("bulk-parallel");
+  });
+
   it("boot seals what a previous process queued", async () => {
     const id = await create("Left behind");
     await queue.sealsSettled(nestId);

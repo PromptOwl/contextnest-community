@@ -146,9 +146,9 @@ describe("who sees the tools", () => {
     }
   });
 
-  it("the configure description tells a harness to dry-run first and needs an approved agent document", async () => {
+  it("the configure description tells a harness to preview first and needs an approved agent document", async () => {
     const configure = (await listTools(owner.apiKey)).find((t) => t.name === "context_metacognition_configure")!;
-    expect(configure.description).toMatch(/dry_run/);
+    expect(configure.description).toContain("context_metacognition_preview");
     expect(configure.description).toMatch(/summary/i);
     expect(configure.description).toMatch(/type agent/i);
     expect(configure.description).toMatch(/approved/i);
@@ -186,17 +186,22 @@ describe("one operation per tool (OpenAI review)", () => {
   it("preview refuses what configure would refuse, with the same message", async () => {
     const bad = { agent: "nodes/scout", persona: { name: "A", avatar: "https://x.test/a.png" } };
     const preview = await call("context_metacognition_preview", bad);
-    const dryRun = await call("context_metacognition_configure", { ...bad, dry_run: true });
+    const configure = await call("context_metacognition_configure", bad);
     expect(preview.result?.isError).toBe(true);
-    expect(text(preview)).toBe(text(dryRun));
+    expect(text(preview)).toBe(text(configure));
   });
 
-  it("configure still honours dry_run for existing callers, and says it is deprecated", async () => {
+  it("po-1148: configure refuses dry_run, names preview, and saves nothing", async () => {
     const configure = await described("context_metacognition_configure");
-    expect(configure.inputSchema.properties.dry_run.description).toMatch(/deprecated/i);
     expect(configure.inputSchema.properties.dry_run.description).toContain("context_metacognition_preview");
-    const r = await call("context_metacognition_configure", { agent: "nodes/scout", ...CONFIG, dry_run: true });
-    expect(r.result.structuredContent.saved).toBe(false);
+    for (const dry_run of [true, false]) {
+      const r = await call("context_metacognition_configure", { agent: "nodes/scout", ...CONFIG, dry_run });
+      expect(r.result?.isError).toBe(true);
+      expect(r.result.structuredContent.code).toBe("VALIDATION_FAILED");
+      expect(text(r)).toContain("context_metacognition_preview");
+    }
+    const rest = await jsonRequest(app, "GET", `/nests/${nestId}/metacognition`, undefined, owner.apiKey);
+    expect(rest.data.agents.map((a: any) => a.node_id)).not.toContain("nodes/scout");
   });
 
   it("each tool states its one operation and its side effects", async () => {
@@ -268,16 +273,15 @@ describe("context_metacognition_suggest", () => {
 describe("context_metacognition_configure", () => {
   it("passes notify through to parseConfig, as the PUT body does", async () => {
     const notify = { recipients: ["owner"], channels: ["connectors"], max_per_run: 2 };
-    const r = await call("context_metacognition_configure", { agent: "nodes/archivist", ...CONFIG, notify, dry_run: true });
+    const r = await call("context_metacognition_preview", { agent: "nodes/archivist", ...CONFIG, notify });
     expect(isError(r)).toBe(false);
     expect(r.result.structuredContent.config.notify).toEqual(notify);
   });
 
-  it("dry_run validates and summarizes without saving", async () => {
-    const r = await call("context_metacognition_configure", { agent: "nodes/archivist", ...CONFIG, dry_run: true });
+  it("preview validates and summarizes the normalized config without saving", async () => {
+    const r = await call("context_metacognition_preview", { agent: "nodes/archivist", ...CONFIG });
     expect(isError(r)).toBe(false);
     const data = r.result.structuredContent;
-    expect(data.dry_run).toBe(true);
     expect(data.saved).toBe(false);
     // The normalized config: defaults filled in, caps clamped.
     expect(data.config.persona).toEqual({ name: "Archivist", avatar: "🦉" });
@@ -291,11 +295,11 @@ describe("context_metacognition_configure", () => {
     expect(after.status).toBe(404);
   });
 
-  it("dry_run that isn't a boolean is refused, never treated as a save", async () => {
+  it("a dry_run of any value is refused, never treated as a save", async () => {
     for (const dry_run of ["true", 1, "yes", null]) {
       const r = await call("context_metacognition_configure", { agent: "nodes/archivist", ...CONFIG, dry_run });
       expect(r.result?.isError, JSON.stringify(dry_run)).toBe(true);
-      expect(text(r)).toBe("dry_run must be true or false");
+      expect(text(r)).toContain("context_metacognition_preview");
     }
     const after = await jsonRequest(app, "GET", `/nests/${nestId}/metacognition/nodes/archivist`, undefined, owner.apiKey);
     expect(after.status).toBe(404);
@@ -309,8 +313,8 @@ describe("context_metacognition_configure", () => {
     ]) {
       const rest = await jsonRequest(app, "PUT", `/nests/${nestId}/metacognition/nodes/archivist`, bad, owner.apiKey);
       expect(rest.status).toBe(400);
-      for (const dry_run of [true, false]) {
-        const r = await call("context_metacognition_configure", { agent: "nodes/archivist", ...bad, dry_run });
+      for (const tool of ["context_metacognition_preview", "context_metacognition_configure"]) {
+        const r = await call(tool, { agent: "nodes/archivist", ...bad });
         expect(r.result?.isError, JSON.stringify(bad)).toBe(true);
         expect(text(r)).toBe(rest.data.error);
       }
@@ -321,7 +325,7 @@ describe("context_metacognition_configure", () => {
   });
 
   it("refuses a document that isn't an agent, as REST does", async () => {
-    const r = await call("context_metacognition_configure", { agent: "nodes/gtm/pricing", ...CONFIG, dry_run: true });
+    const r = await call("context_metacognition_configure", { agent: "nodes/gtm/pricing", ...CONFIG });
     expect(r.result?.isError).toBe(true);
     expect(text(r)).toMatch(/only an agent document can be a metacognition agent/);
   });
@@ -340,7 +344,7 @@ describe("context_metacognition_configure", () => {
   });
 
   it("an admin collaborator may configure one too", async () => {
-    const r = await call("context_metacognition_configure", { agent: "nodes/archivist", ...CONFIG, dry_run: true }, admin.apiKey);
+    const r = await call("context_metacognition_preview", { agent: "nodes/archivist", ...CONFIG }, admin.apiKey);
     expect(isError(r)).toBe(false);
   });
 });
@@ -395,7 +399,7 @@ describe("system keys", () => {
     const rest = await jsonRequest(app, "GET", `/nests/${nestId}/metacognition`, undefined, systemKey);
     expect(rest.status).toBe(403);
     for (const name of TOOLS) {
-      const out = await direct(name, { agent: "nodes/archivist", ...CONFIG, dry_run: true }, { userId: systemUserId, email: "sys" });
+      const out = await direct(name, { agent: "nodes/archivist", ...CONFIG }, { userId: systemUserId, email: "sys" });
       expect(out.isError, name).toBe(true);
       expect(outText(out), name).toBe(rest.data.error);
     }

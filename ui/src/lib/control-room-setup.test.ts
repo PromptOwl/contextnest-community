@@ -234,12 +234,12 @@ describe("po-1432: the wizard names who blocks a pair and offers to add channel 
     const v = guardView(refused({ absent_readers: [{ user_id: "u1", name: "Misha", email: "misha@promptowl.ai", reason: "no_slack_link" }] }), ctx);
     expect(v.state).toBe("refused");
     expect(v.note).toBe("1 person who can read PO - Engineering Ops can't be found in #testnest.");
-    expect(v.groups).toEqual([{ heading: "No Slack user in this workspace has the same email:", people: ["Misha (misha@promptowl.ai)"] }]);
+    expect(v.groups).toEqual([{ heading: "Can read PO - Engineering Ops, but nobody in this Slack workspace has their email. Invite them to Slack with that email, or ask them to use Connect Slack on their Account page, then check again:", people: ["Misha (misha@promptowl.ai)"] }]);
   });
 
   it("AC 2: readers not in the channel are named, with a message only", () => {
     const one = guardView(refused({ absent_readers: [{ user_id: "u1", name: "Sam", email: "sam@x.ai", reason: "not_in_channel" }] }), ctx);
-    expect(one.groups).toEqual([{ heading: "Not in #testnest. Add them in Slack, then check again:", people: ["Sam"] }]);
+    expect(one.groups).toEqual([{ heading: "Can read PO - Engineering Ops, but not in #testnest. Add them to #testnest in Slack, or remove them from PO - Engineering Ops, then check again:", people: ["Sam"] }]);
     expect(fixOptions(one)).toEqual(["create_nest", "other_nest", "leave_off"]);
     const many = guardView(
       refused({
@@ -252,12 +252,12 @@ describe("po-1432: the wizard names who blocks a pair and offers to add channel 
       ctx,
     );
     // A list, not one sentence per person (po-1440).
-    expect(many.groups).toEqual([{ heading: "Not in #testnest. Add them in Slack, then check again:", people: ["Sam", "taimur@x.ai", "Qaish"] }]);
+    expect(many.groups).toEqual([{ heading: "Can read PO - Engineering Ops, but not in #testnest. Add them to #testnest in Slack, or remove them from PO - Engineering Ops, then check again:", people: ["Sam", "taimur@x.ai", "Qaish"] }]);
   });
 
   it("a reader without an account is named by email", () => {
     const v = guardView(refused({ absent_readers: [{ user_id: null, name: null, email: "new@x.ai", reason: "no_account" }] }), ctx);
-    expect(v.groups).toEqual([{ heading: "No account on this server yet:", people: ["new@x.ai"] }]);
+    expect(v.groups).toEqual([{ heading: "Shared by email, but no account on this server yet. Ask them to sign up with that email, then check again:", people: ["new@x.ai"] }]);
   });
 
   it("po-1440: mixed reasons give one summary and one list per reason, never a repeated sentence", () => {
@@ -277,9 +277,9 @@ describe("po-1432: the wizard names who blocks a pair and offers to add channel 
     );
     expect(v.note).toBe("4 people who can read PO - Engineering Ops can't be found in #testnest.");
     expect(v.groups!.map((g) => g.heading)).toEqual([
-      "Not in #testnest. Add them in Slack, then check again:",
-      "No Slack user in this workspace has the same email:",
-      "No account on this server yet:",
+      "Can read PO - Engineering Ops, but not in #testnest. Add them to #testnest in Slack, or remove them from PO - Engineering Ops, then check again:",
+      "Can read PO - Engineering Ops, but nobody in this Slack workspace has their email. Invite them to Slack with that email, or ask them to use Connect Slack on their Account page, then check again:",
+      "Shared by email, but no account on this server yet. Ask them to sign up with that email, then check again:",
     ]);
     expect(v.groups![1].people).toEqual(["Misha (misha@promptowl.ai)", "Ana (ana@x.ai)"]);
   });
@@ -320,8 +320,8 @@ describe("po-1432: the wizard names who blocks a pair and offers to add channel 
       ctx,
     );
     expect(v.groups).toEqual([
-      { heading: "In #testnest with the same email, but not linked to their account:", people: ["Hiren: their email here is not verified"] },
-      { heading: "No Slack user in this workspace has the same email:", people: ["temp_a@gmail.com"] },
+      { heading: "In #testnest with the same email, but not linked yet. Fix what is shown after each name, then check again:", people: ["Hiren: their email on this server is not verified (a password sign-up does not verify it). Ask them to use Connect Slack on their Account page"] },
+      { heading: "Can read PO - Engineering Ops, but nobody in this Slack workspace has their email. Invite them to Slack with that email, or ask them to use Connect Slack on their Account page, then check again:", people: ["temp_a@gmail.com"] },
       { heading: "In #testnest but not matched to an account here:", people: ["Quinn: Slack shares no confirmed email"] },
     ]);
   });
@@ -523,5 +523,31 @@ describe("a same-email member who can't be matched says why", () => {
     expect(view("org_domain")).toMatch(/several organizations.*Email domains/);
     expect(view(null)).toMatch(/they match now/);
     expect(view("brand_new")).toMatch(/could not be made \(brand_new\)/);
+    expect(view("email_unconfirmed")).toMatch(/invited member, ask them to accept the invite/);
+  });
+
+  it("a member counted present on an unconfirmed Slack email is information, not a refusal, and never 'no matching account'", async () => {
+    const { guardView } = await import("./control-room-setup");
+    const v = guardView(
+      {
+        would_bind: true,
+        is_ext_shared: false,
+        ext_capture_enabled: false,
+        guard: {
+          capture_ok: true,
+          surface_ok: false,
+          members_known: true,
+          detail: { readers_total: 2, readers_absent: 0, members_total: 2, members_not_readers: 1, guests: 0, externals: 0, non_user_principals: [], universe: false, org_wide: false, ext_shared: false },
+        },
+        people: {
+          absent_readers: [],
+          members_not_readers: [{ surface_user_id: "S2", name: "Ina", community_user_id: null, email: null, slack_email: null, email_pending: true }],
+          universe_cause: null,
+        },
+      } as never,
+      { channel: "qa", nest: "N" },
+    );
+    expect(v.state).toBe("proposals_only");
+    expect(v.groups).toEqual([{ heading: expect.stringMatching(/Counted as present, but Slack has not confirmed their email/), people: ["Ina"] }]);
   });
 });

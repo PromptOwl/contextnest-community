@@ -10,11 +10,18 @@
  * can miss a change, and some tabs have no stream at all (nobody signed in
  * under AUTH_MODE=open; a browser without Web Locks). So the rule is one:
  * every visible tab re-reads all its counts (`resync`) every FALLBACK_MS,
- * whatever the stream's state, and on every stream open.
+ * whatever the stream's state, and on every stream open (a tab's first open
+ * leaves out what it has just loaded).
  */
+import type { QueryClient } from "@tanstack/react-query";
 import { keys } from "./queries";
 
-export type WorkSignal = "work.changed" | "chat.changed" | "resync";
+/** `opened`: this tab's first stream open, a resync that skips what just loaded. */
+export type WorkSignal = "work.changed" | "chat.changed" | "resync" | "opened";
+
+/** On `opened`, a count read this recently is not read again (po-1998). A change
+ *  in the gap before the stream was up shows at the next FALLBACK_MS re-read. */
+export const FRESH_MS = 10_000;
 
 /** The one slow re-read every visible tab does, stream or no stream. */
 export const FALLBACK_MS = 90_000;
@@ -40,7 +47,7 @@ export function isNestReviewKey(key: readonly unknown[]): boolean {
 /**
  * The queries one signal re-reads (#767 walk-through W-1 to W-3: one live
  * source, so Home, My Work, the nest Stream, the review pane and the
- * author's Sent back and Drafts agree within a second). `resync` (a stream
+ * author's Sent back and Drafts agree within a few seconds). `resync` (a stream
  * opened, or the slow timer: events may have been missed) re-reads them all.
  * A chat change also re-reads which nests show Chat: it is the same query.
  */
@@ -117,8 +124,9 @@ export interface WorkSignalDeps {
  * - One stream per browser: the tab holding the Web Lock opens it and passes
  *   every signal to the other tabs. When that tab closes, the next one takes
  *   the lock and opens its own.
- * - Every stream open is a `resync`, the first included: whatever happened
- *   while no stream was up is re-read.
+ * - Every stream open is a `resync`: whatever happened while no stream was up
+ *   is re-read. A tab's own first open is `opened`: the page has just loaded
+ *   its counts, so only the older ones are.
  * - No Web Locks, or nobody signed in: no stream, and the timer runs at
  *   NO_STREAM_MS. One stream per tab would
  *   have each tab's stream end another's at the server's five-stream cap,
@@ -146,6 +154,7 @@ export function startWorkSignals(d: WorkSignalDeps): () => void {
     // Set only in the tab that holds the stream, while it is up.
     let since: number | null = null;
     let leading = false;
+    let openedBefore = false;
     const abort = new AbortController();
     let release = () => {};
     let stopStream = () => {};
@@ -157,7 +166,9 @@ export function startWorkSignals(d: WorkSignalDeps): () => void {
           stopStream = d.openStream({
             onOpen: () => {
               since = (d.now ?? Date.now)();
-              signal("resync");
+              d.apply(openedBefore ? "resync" : "opened");
+              d.broadcast("resync");
+              openedBefore = true;
               chatOut({ kind: "live", up: true, since });
             },
             onClose: () => {
@@ -195,30 +206,80 @@ export function startWorkSignals(d: WorkSignalDeps): () => void {
   return () => stops.forEach((stop) => stop());
 }
 
+/** A tab gathers signals this long, then re-reads once (PO-2078): 2 s of
+ *  changes, up to 1 s of server bursts (src/shared/burst.ts, twice), and slack. */
+export const COALESCE_MS = 3_500;
+
 /**
- * Run `fn(signal)` at once, then at most once per `ms` per signal: a burst of
- * events (ten messages in a DM) costs one re-read now and one at the end.
+ * Gather every signal for `ms` after the first, then run `fn` once with all
+ * of them (PO-2078 EX-2): a burst of changes (ten edits in two seconds, a
+ * resync on top) costs one re-read per tab, not one now and one at the end.
+ * When `fn` returns a promise, later signals wait for it, so steady changes
+ * never cancel a slow read before it can answer. `cancel` drops what waits.
  */
 export function coalesce(
-  fn: (signal: string) => void,
+  fn: (signals: string[]) => unknown,
   ms: number,
   timers: { set: (f: () => void, ms: number) => unknown } = { set: (f, t) => setTimeout(f, t) },
-): (signal: string) => void {
-  const cooling = new Map<string, { again: boolean }>();
-  const fire = (signal: string) => {
-    fn(signal);
-    const state = { again: false };
-    cooling.set(signal, state);
+): ((signal: string) => void) & { cancel: () => void } {
+  const pending = new Set<string>();
+  let busy = false; // a timer is set, or a re-read is running
+  let cancelled = false;
+  const arm = () => {
+    if (busy || cancelled || !pending.size) return;
+    busy = true;
     timers.set(() => {
-      cooling.delete(signal);
-      if (state.again) fire(signal);
+      if (cancelled) return;
+      const signals = [...pending];
+      pending.clear();
+      const done = () => {
+        busy = false;
+        arm();
+      };
+      const running = fn(signals);
+      if (running instanceof Promise) running.then(done, done);
+      else done();
     }, ms);
   };
-  return (signal) => {
-    const c = cooling.get(signal);
-    if (c) c.again = true;
-    else fire(signal);
+  const run = (signal: string) => {
+    pending.add(signal);
+    arm();
   };
+  return Object.assign(run, { cancel: () => void (cancelled = true) });
+}
+
+/** The queries some signals re-read, each once (one key family is one re-read). */
+export function filtersForAll(signals: string[]): WorkFilter[] {
+  const seen = new Set<unknown>();
+  const out: WorkFilter[] = [];
+  for (const f of signals.flatMap(filtersFor)) {
+    // The review predicate is one function per call: one of them is enough.
+    const id = "queryKey" in f ? f.queryKey.join("\u0000") : "predicate";
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(f);
+  }
+  return out;
+}
+
+/** Re-read what these signals name. For `opened`, only the counts that are not
+ *  loading now and were not read in the last FRESH_MS. Only a real change cancels
+ *  a running read (it may predate the change); a resync joins it (PO-2078). */
+export function reread(qc: Pick<QueryClient, "invalidateQueries">, signals: string[], now = Date.now()): Promise<unknown> {
+  const cancelRefetch = signals.some((s) => s.endsWith(".changed"));
+  const all = filtersForAll(signals).map((filter) => qc.invalidateQueries(filter, { cancelRefetch }));
+  if (signals.includes("opened")) {
+    for (const f of filtersForAll(["resync"])) {
+      all.push(
+        qc.invalidateQueries({
+          ...f,
+          predicate: (q) =>
+            q.state.fetchStatus !== "fetching" && now - q.state.dataUpdatedAt > FRESH_MS && (!("predicate" in f) || f.predicate(q)),
+        }),
+      );
+    }
+  }
+  return Promise.all(all);
 }
 
 export interface LiveChatListener {

@@ -57,8 +57,21 @@ Add a row here whenever you add a `data-testid` to the UI.
 | `reason-dialog-input` | ReasonDialog reason textarea — `ui/src/components/governance/ReasonDialog.tsx` |
 | `reason-dialog-confirm` | ReasonDialog confirm button |
 | `reason-dialog-prior-decline` | ReasonDialog: the earlier "no" (who, when, note) above the input |
+| `my-work-tasks-loading` | Tasks tab: shown while the first load runs |
+| `my-work-tasks-error` | Tasks tab: the load failed (has Retry) |
 | `my-work-access-approve` | Access-request row: Give access (grants the access) |
 | `my-work-access-deny` | Access-request row: Decline (opens the note dialog) |
+
+## Server settings: Slack links (`ui/src/pages/app/settings/SlackLinksPanel.tsx`)
+
+| Test ID | Element |
+|---|---|
+| `slack-links-card` | Surfaces tab: the "Slack links" card (server admins) |
+| `slack-link-row-<id>` | One link: person, Slack name, workspace, status |
+| `slack-link-status-<id>` | Its badge: Active / Revoked |
+| `slack-link-revoke-<id>` | Revoke button (active links only) |
+| `slack-link-revoke-confirm` / `slack-link-revoke-cancel` | The confirm dialog's Revoke and Cancel buttons |
+| `slack-links-empty` / `slack-links-error` | Shown when no one has connected Slack / when the list fails to load |
 
 ## Request access (`ui/src/components/RequestAccessDialog.tsx`)
 
@@ -97,12 +110,46 @@ Add a row here whenever you add a `data-testid` to the UI.
 
 Many more test IDs already exist across `ui/src/` (governance dialogs, document editor, nest tabs, …) — grep for `data-testid` and document them here as page objects start using them.
 
+## Document reader and Rich editor (`ui/src/components/DocumentEditor.tsx`, `MarkdownEditor/MarkdownEditor.tsx`)
+
+| Test ID | Element |
+|---|---|
+| `document-editor-title` | The document's title: an `h1` in view mode ("Loading…" until the document loads), the Title input in edit mode |
+| `document-view-surface` | View mode: the rendered body (reader) |
+| `document-editor-start-edit` | View mode: Edit (switches to the Rich editor) |
+| `markdown-editor-content` | Edit mode: the Rich editor's content (TipTap) |
+| `document-editor-markdown-toggle` | Edit mode: Rich editor → raw markdown, at the toolbar's end |
+| `review-actions-publish` | Top bar, a reviewer on a document awaiting review: Publish (opens "Publish document"; stored as `approved`) — `governance/ReviewActions.tsx` |
+| `review-actions-request-changes` | Top bar, same: Request changes (sends it back to the author) — `governance/ReviewActions.tsx` |
+| `review-actions-reject` | Top bar, same: Reject (declines it for good) — `governance/ReviewActions.tsx` |
+
 ## Annotations (`ui/src/components/ArtifactViewer.tsx`, `HighlightedTextarea.tsx`)
 
 | Test ID | Element |
 |---|---|
 | `artifact-preview-frame` | Hosted artifact preview iframe (mounted once, hidden outside Preview) |
 | `raw-markdown-highlights` | Mirror layer under the raw markdown textarea; commented spans are `mark[data-thread-id]` |
+| `document-editor-comments-toggle` | Document top bar: show or hide the comments rail (`aria-pressed`) — `DocumentEditor.tsx` |
+| `document-comments-rail` | The rail beside a document that holds the outline or the comments — `DocumentEditor.tsx` |
+| `document-comments-resize` | The rail's left edge while comments are open: drag, arrow keys or double-click to resize — `DocumentEditor.tsx` |
+| `annotations-panel` | The comments panel — `AnnotationsPanel.tsx` |
+| `annotations-new` | The comment box; absent for someone the panel is read-only for — `AnnotationsPanel.tsx` |
+
+## Reactions (`ui/src/components/chat/Reactions.tsx`)
+
+| Test ID | Element |
+|---|---|
+| `reaction-add` | Add a reaction button on a chat message, a document comment or a stream post |
+| `reaction-picker` | The emoji picker it opens |
+
+## Definitions (`ui/src/components/DefinitionsPage.tsx`)
+
+| Test ID | Element |
+|---|---|
+| `definitions-row` | One term's row |
+| `definitions-delete` | The row's trash icon |
+| `definitions-delete-dialog` | The confirmation before a term is deleted |
+| `definitions-delete-confirm` | The dialog's Delete button |
 
 ## Graph — context pull replay (`ui/src/components/OntologyGraphView.tsx`, `PullLog.tsx`)
 
@@ -125,7 +172,7 @@ Many more test IDs already exist across `ui/src/` (governance dialogs, document 
 | `distill-nest-select` | Nest picker |
 | `distill-new-nest-name` | Name of the new nest, when the picker is on "Create a new nest"; empty uses the name of the source |
 | `distill-tab-{kind}` | Source tab (`github`, `site`, `gdrive`, `mcp`) |
-| `distill-form` | The shared distill form: the Repeat box, the tabs, the progress (also on the welcome screen) |
+| `distill-form` | The shared distill form: the Repeat box, the tabs, the progress |
 | `distill-form-card` | Distill tab card: Nest, When and Source |
 | `distill-repeat` | The When part: Run once now or Repeat on a schedule (name, how often, time and day); not shown on the MCP tab |
 | `distill-when-once` / `distill-when-repeat` | The two choices of When |
@@ -150,11 +197,11 @@ Many more test IDs already exist across `ui/src/` (governance dialogs, document 
 | `distill-schedule-edit-dialog` / `distill-schedule-edit-save` | The Edit dialog (name and timing) and its Save |
 | `distill-schedules` | The schedules that the filter shows |
 | `distill-schedule-{status}` | One schedule row: `active` and `inactive` (Run now, Pause or Resume, Delete), `deleted` (Restore, Delete for good) |
+| `distill-schedule-delete-dialog` / `distill-schedule-delete-confirm` | The dialog that Delete for good opens, and its confirm button |
 | `distill-schedules-empty` | Text when the filter shows no schedule |
 | `distill-schedule-nest` | The nest of a schedule card, as a link that opens the nest |
 | `nest-distill-schedules` | Nest header badge: "Scheduled (n)" or "Schedules paused"; shown to editors when schedules write into the nest |
 | `nest-distill-schedule-list` | The badge's list of those schedules, with a link to the Schedules tab |
-| `welcome-distill` | Welcome screen card with the distill form |
 | `connection-card-{provider}` | Connection card (`github`, `google`); not shown without the server's app or client |
 | `connection-connect-{provider}` | Connect, Refresh or Reconnect link |
 | `distill-github-repos` | List of the connected repositories: the first 5 |
@@ -170,6 +217,32 @@ Many more test IDs already exist across `ui/src/` (governance dialogs, document 
 | `distill-agent-prompt` | Prompt for the person's own agent |
 | `distill-agent-connect` | MCP URL of the nest and the Connect dialog, next to the agent prompt |
 | `distill-recent-runs` | The last 10 runs |
+
+## Welcome screen (`ui/src/components/WelcomeScreen.tsx`)
+
+| testid | Element |
+|---|---|
+| `welcome-screen` / `welcome-skip` / `welcome-done` | The screen, its Skip and its Done |
+| `setup-checklist` | The setup checklist, once the nest exists |
+| `checklist-{item}` | One checklist item (`website`, `sources`, `connected`, `asked`); `data-done` says whether it is done |
+| `welcome-step-{step}` | One step (`website`, `learn`, `check`, `ask`, `recipe`, `sources`, `connect`, `invite`); `data-state` is `open`, `done` or `closed` |
+| `welcome-website` / `welcome-build` | The website box and Build my nest (Read my website once the nest exists) |
+| `welcome-role-{role}` | A role chip (`developer`, `marketer`, `product`, `strategy`, `operations`, `service`) |
+| `welcome-learn-next` | Check the facts, once the site has been read |
+| `welcome-learn-idle` | Watch it learn when no website is being read in this tab: one line, Read my website (opens step 1) and Skip |
+| `fact-{nodeId}` / `fact-approve-{nodeId}` / `fact-remove-{nodeId}` | One fact card, its Looks right and its Remove; `data-verdict` is `approved` or `removed` once decided |
+| `welcome-check-next` | Continue after the facts |
+| `welcome-ask` | Ask Hootie about the nest |
+| `welcome-recipe-{id}` / `welcome-recipe-next` | A recipe card (`product-factory`, `gtm-factory`, `operations`, `ideation`, `blank`) and the step's button: Set up my nest, or Continue once a recipe is set up or the step has nothing to set up |
+| `welcome-recipe-elsewhere` | Pick what this nest is for, when the screen's nest is not the one Create my nest made: one line and Continue, no cards |
+| `recipe-applied` | What the recipe added, or why it was not set up (the cards then stay usable for another try) |
+| `welcome-source-upload` / `welcome-upload-input` / `welcome-uploaded` | Upload files, its file input, and the count of files added |
+| `welcome-source-{github,gdrive}` | GitHub repo and Google Drive; shown only when the server switches them on |
+| `welcome-connect-claude` / `welcome-connect-fallback` | The Claude card and its custom connector fallback |
+| `welcome-tool-{id}` / `other-tool-{id}` | Another AI tool's button and its steps (`chatgpt`, `gemini-cli`, `cursor`) |
+| `welcome-connect-advanced` | Advanced: the MCP URL, API keys and every agent tile (`tile-{id}`, `connection-{id}`) |
+| `welcome-reviewer` / `welcome-invite` / `welcome-invited` | The reviewer's email, Invite, and the line once invited |
+| `welcome-later` | Keep it up to date from Slack, once the nest is a few days old |
 
 ## Table documents (`ui/src/components/TableViewer.tsx`, `TableSourceEditor.tsx`)
 
@@ -191,3 +264,39 @@ Many more test IDs already exist across `ui/src/` (governance dialogs, document 
 | `table-source-issues` | The type-mismatch warning (both views) |
 | `table-source-upload` | Replace from CSV / TSV |
 | `table-query-input` | The table-query box in the read view |
+
+## Memory (`ui/src/pages/nest/memory/`, `ui/src/pages/app/control-room/Memory.tsx`)
+
+| ID | Element |
+|---|---|
+| `memory-page` | Root of Nest → Setup → Memory (`/nest/:id/setup/memory`), inside Setup section 3 |
+| `nest-setup-section-<n>` | A Setup section by its number (beside `nest-setup-section-<id>`); 3 is Memory for an owner |
+| `memory-strip` / `memory-strip-cost` / `memory-strip-budget` | The strip; "AI cost this month $X of $Y cap"; "Review budget this week N of M digest lines · K left" |
+| `memory-learn-table` / `memory-forget-table` | The two tables (`columnheader` roles; Backlog only on Forget) |
+| `memory-skeleton-row` | One of 3 skeleton rows while a list loads (also in the Control room table) |
+| `memory-learn-empty` / `memory-forget-empty` | Empty states (starters with "Set up with Hootie", "Add a Learn rule", "Add a Forget rule") |
+| `memory-error` | Error callout above the tables, with `Retry` |
+| `memory-rule-row` | One rule row; `data-stale="true"` when shown from a failed refresh; buttons `Pause`, `Resume`, `Run now` |
+| `memory-rule-page` | One rule's page (Runs, Kept, Retired tabs) |
+| `memory-forget-editor` / `memory-forget-samples` | Add a Forget rule; its "Show 3 sample verdicts" result |
+| `memory-digest-pane` / `memory-digest-headline` | My Work → a Forget digest's pane and headline |
+| `memory-digest-line` | One digest line (a `checkbox` unless withdrawn) |
+| `memory-digest-approve` | "Approve N" / "Keep all N"; disabled while loading |
+| `memory-digest-skeleton` / `memory-digest-skeleton-headline` / `memory-digest-skeleton-line` | The pane skeleton |
+| `memory-digest-error` | "Couldn't approve. Nothing was changed. Try again." |
+| `control-room-memory` / `control-room-memory-table` / `control-room-memory-row` / `control-room-memory-error` / `control-room-memory-strip` | Control room → Memory |
+
+## Link embeds (PO-1855; `ui/src/components/DocumentViewer.tsx`, `MarkdownEditor/extensions/WikiLink.ts`, the embed component)
+
+To be added with the feature. The suites `link-embeds` and `make-tasks` use them.
+
+| Test ID | Element |
+|---|---|
+| `wiki-embed-toggle` | The + / − right after a `[[link]]` (read view and editor). Carries `data-wiki-target="<node id>"` and `aria-expanded` (`"true"` while its embed is open). Absent for a node the person can't open, a deleted node, at the third level and on a link to a node already open above |
+| `wiki-embed` | The embed under the line. Carries `data-wiki-target="<node id>"` |
+| `wiki-embed-header` | Its header: collapse chevron, title, type ("Task" / "Document"), a task's status, assignee and due chips, and Open |
+| `wiki-embed-collapse` | The header's chevron (closes the embed) |
+| `wiki-embed-body` | The node's text (contenteditable, or holding the editor, when the person may edit the node) |
+| `wiki-embed-status` | The line under the body ("Saved to the task", …) |
+
+The selection menu's "Make N tasks" / "Make document" buttons, the toasts and the embed's messages ("Opening…", "Couldn't open this item", "1 item you can't open", "Read only · you can view this task", "Your draft · In review", "Published · version N", "This item was deleted") are found by their words, as the tickets give them.

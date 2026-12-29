@@ -47,12 +47,15 @@ import { engineCache } from "../nodes/engine.js";
  * an MCP OAuth grant (the person's own consent). Never a key scoped to one
  * nest, a read-only key, a named system, a headless key, a PromptOwl service
  * ticket, or the anonymous caller — none of them gets reach it didn't have.
+ *
+ * `allowNestScope` lets the person's own key for one nest through: for work
+ * that stays in that nest anyway (the distill tools), not for contributing.
  */
-export function credentialMayContribute(c: Context<AuthEnv>): boolean {
+export function credentialMayContribute(c: Context<AuthEnv>, opts: { allowNestScope?: boolean } = {}): boolean {
   const userId = c.get("userId");
   if (!userId || userId === ANON_USER_ID) return false;
   if (c.get("keyCapability") !== "write") return false;
-  if (c.get("nestScope")) return false;
+  if (c.get("nestScope") && !opts.allowNestScope) return false;
   const kind = c.get("principalKind");
   if (kind === "human") return true;
   // An OAuth grant sets no principal kind; it is the person's own consent.

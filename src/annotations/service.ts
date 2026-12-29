@@ -11,12 +11,15 @@ import { nowMsExpr } from "../db/sql.js";
 import { nowExpr } from "../db/sql.js";
 import * as versions from "../governance/version-service.js";
 import { isChannelNode } from "../channels/channel-node.js";
+import { reactionsFor } from "../channels/message-extras.js";
 import { engineCache } from "../nodes/engine.js";
 import { createNode, updateNode, bodyOnly } from "../nodes/service.js";
+import { isPublicReader } from "../shared/access.js";
 import { NotFoundError } from "../shared/errors.js";
-import { serializeClient, type ClientMetadata } from "../shared/client-metadata.js";
+import { deserializeClient, serializeClient, type ClientMetadata } from "../shared/client-metadata.js";
 import { clampAnchor, projectThreadsToMarkdown } from "./projection.js";
 import { unwrapHtmlFence } from "../nodes/html-artifact.js";
+import { workingCopyRuns } from "../nodes/readable-body.js";
 import { ARTIFACT_NODE_TYPE } from "./types.js";
 import type {
   AnnotationAnchor,
@@ -48,27 +51,40 @@ interface CommentRow {
   run_id: string | null;
   edited_at?: string | null;
   deleted_at?: string | null;
+  client_json?: string | null;
 }
 
-async function loadComments(threadId: string): Promise<AnnotationComment[]> {
+/** What a comment's stored `client` shows a nest member (`listThreads` with
+ *  `viaView`): only `via_view`, the view a live app's bridge posted it from.
+ *  The rest of the attribution is not returned on this list. */
+function visibleClient(raw: string | null | undefined): { via_view: string } | undefined {
+  const via = (deserializeClient(raw) as { via_view?: unknown } | undefined)?.via_view;
+  return typeof via === "string" ? { via_view: via } : undefined;
+}
+
+async function loadComments(threadId: string, viaView = false): Promise<AnnotationComment[]> {
   const db = getDb();
   const rows = await db
     .all(
-      "SELECT id, author, body, created_at, run_id, edited_at, deleted_at FROM annotation_comments WHERE thread_id = ? ORDER BY created_at ASC, id ASC",
+      "SELECT id, author, body, created_at, run_id, edited_at, deleted_at, client_json FROM annotation_comments WHERE thread_id = ? ORDER BY created_at ASC, id ASC",
       [threadId],
     ) as Array<Omit<CommentRow, "thread_id">>;
-  return rows.map((r) => ({
-    id: r.id,
-    author: r.author,
-    body: r.body,
-    createdAt: r.created_at,
-    ...(r.run_id ? { runId: r.run_id } : {}),
-    ...(r.edited_at ? { editedAt: r.edited_at } : {}),
-    ...(r.deleted_at ? { deleted: true as const } : {}),
-  }));
+  return rows.map((r) => {
+    const client = viaView ? visibleClient(r.client_json) : undefined;
+    return {
+      id: r.id,
+      author: r.author,
+      body: r.body,
+      createdAt: r.created_at,
+      ...(client ? { client } : {}),
+      ...(r.run_id ? { runId: r.run_id } : {}),
+      ...(r.edited_at ? { editedAt: r.edited_at } : {}),
+      ...(r.deleted_at ? { deleted: true as const } : {}),
+    };
+  });
 }
 
-async function rowToThread(row: ThreadRow): Promise<AnnotationThread> {
+async function rowToThread(row: ThreadRow, viaView = false): Promise<AnnotationThread> {
   let anchor: AnnotationAnchor | null = null;
   if (row.anchor_json) {
     try {
@@ -88,7 +104,7 @@ async function rowToThread(row: ThreadRow): Promise<AnnotationThread> {
     createdAt: row.created_at,
     resolvedBy: row.resolved_by,
     resolvedAt: row.resolved_at,
-    comments: await loadComments(row.id),
+    comments: await loadComments(row.id, viaView),
   };
 }
 
@@ -135,13 +151,33 @@ export async function countThreadsByNode(
   return out;
 }
 
-export async function listThreads(nestId: string, nodeId: string): Promise<AnnotationThread[]> {
+/** `viaView`: show each comment's `client.via_view` — for nest members only
+ *  (callers decide; off by default). `viewerUserId`: attach each comment's
+ *  reactions as that person sees them (po-1223). */
+export async function listThreads(
+  nestId: string,
+  nodeId: string,
+  opts: { viaView?: boolean; viewerUserId?: string } = {},
+): Promise<AnnotationThread[]> {
   const rows = await getDb()
     .all(
       "SELECT * FROM annotation_threads WHERE nest_id = ? AND node_id = ? ORDER BY created_at ASC, id ASC",
       [nestId, nodeId],
     ) as ThreadRow[];
-  const threads = await Promise.all(rows.map(rowToThread));
+  const threads = await Promise.all(rows.map((r) => rowToThread(r, !!opts.viaView)));
+  // Attach reactions in one batched query when a viewer is known (po-1223).
+  // Not for a public reader: the Stream hides reactions from them too.
+  if (opts.viewerUserId && threads.length > 0 && !(await isPublicReader(nestId, opts.viewerUserId))) {
+    const commentIds = threads.flatMap((t) => t.comments.map((c) => c.id));
+    if (commentIds.length > 0) {
+      const byComment = await reactionsFor(opts.viewerUserId, commentIds);
+      for (const t of threads) {
+        for (const c of t.comments) {
+          c.reactions = c.deleted ? [] : byComment.get(c.id) ?? [];
+        }
+      }
+    }
+  }
   // A channel keeps a deleted message's place; on a document it is gone, and a
   // thread with nothing left goes with it.
   if (nodeId.startsWith("nodes/conversations/") || (await isChannelNode(nestId, nodeId))) return threads;
@@ -275,20 +311,6 @@ export async function setThreadStatus(
 }
 
 /**
- * Read a hosted artifact's HTML body + title for a *frozen snapshot*.
- *
- * Resolution order for which snapshot to serve:
- *   1. explicit `version` (the snapshot a viewer/annotation is pinned to),
- *   2. else the node's approved version,
- *   3. else the live on-disk body (un-versioned / ungoverned fallback).
- *
- * A specific version is materialized via the engine's `reconstructVersion`
- * (the same path public LLM reads use) so the served HTML never drifts from
- * what annotations were anchored against — this is the frozen-snapshot
- * guarantee, NOT a live link. Returns the resolved `version` so the caller can
- * pin newly created threads to it, plus the node `type` for kind enforcement.
- */
-/**
  * The node id a hosted-artifact URL addresses.
  *
  * The route is mounted under `/nests/:id/nodes`, and a structured nest's ids
@@ -321,70 +343,136 @@ export async function resolveHostedNodeId(
   }
 }
 
+/** Version rows that were releases when they were cut. */
+const RELEASE_STATUSES = new Set(["published", "approved"]);
+
+/** Why `readArtifact` serves nothing runnable. */
+export type ArtifactRefusal = "not_approved" | "version_not_approved";
+
+/** What a page shows instead of code it may not run (PO-1925). Plain HTML,
+ *  no script. */
+export const AWAITING_REVIEW_HTML =
+  '<!doctype html><html><head><meta charset="utf-8"><title>Waiting for review</title></head>' +
+  '<body style="font:15px/1.5 system-ui,sans-serif;color:#444;margin:2rem">' +
+  "<p>This page is waiting for review. It runs once a reviewer approves it.</p></body></html>";
+
+/**
+ * The one check for serving a page as code (PO-1925).
+ * Every surface where an artifact runs (/hosted, a view's html-block frame,
+ * /p, ?format=raw) reads it through here, keyed on the ARTIFACT, never on
+ * whatever points at it.
+ *
+ * Which snapshot it serves:
+ *   1. explicit `version`, only when it is a release: the approved version or
+ *      an earlier approved/published one (the snapshot an annotation is pinned
+ *      to). A draft or pending version is refused (`html: null`,
+ *      reason "version_not_approved");
+ *   2. else the node's approved version;
+ *   3. never the live draft: a page with no approved version runs nothing
+ *      (`html: null`, reason "not_approved") — except on an ungoverned nest
+ *      whose working copy is the published state (workingCopyRuns: e.g. no
+ *      version rows at all, as in a nest imported before rows were kept).
+ *      That copy is served with `version: null` and `approved: false`, as
+ *      before, so /p and the frame trust rule treat it as they always did.
+ *
+ * A version is materialized via the engine's `reconstructVersion` (the same
+ * path public LLM reads use) so the served HTML never drifts from what
+ * annotations were anchored against — the frozen-snapshot guarantee, NOT a
+ * live link. Returns the resolved `version` so the caller can pin newly
+ * created threads to it, plus the node `type` for kind enforcement. Reading a
+ * draft as a document (node read, version history) does not come here.
+ */
+/** `?v=N` as /hosted and `?format=raw` read it: a positive integer, else none. */
+export function versionParam(raw: string | undefined): number | undefined {
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
+}
+
 export async function readArtifact(
   nestId: string,
   nodeId: string,
   version?: number | null,
 ): Promise<{
   title: string;
-  html: string;
+  /** The page to serve, or null: nothing here may run (see `refused`). */
+  html: string | null;
   version: number | null;
   type: string | null;
-  /** True when the served bytes ARE the node's approved version (reconstructed
-   *  from its chain) — false for the live-body fallback or a pinned version
-   *  other than the approved one. Additive: /hosted and /p ignore it; a view's
-   *  html-block frame needs it for the trust rule. */
+  /** True when the served bytes ARE the node's approved version — false for
+   *  an earlier release pinned by `version`, or when nothing is served. A
+   *  view's html-block frame needs it for the trust rule. */
   approved: boolean;
+  refused?: ArtifactRefusal;
 }> {
   const { storage, versions: versionManager } = await engineCache.get(nestId);
 
   const approvedVersion = await versions.getApprovedVersion(nestId, nodeId);
-  const target = version ?? approvedVersion ?? null;
 
-  // Title/type + live body from the on-disk doc (cheap, stable label). Missing
-  // doc is only fatal when we also have no snapshot to fall back on.
+  // Title/type from the on-disk doc (cheap, stable label). Missing doc is only
+  // fatal when there is also no snapshot to serve.
   let title = nodeId;
   let type: string | null = null;
   let liveHtml = "";
+  let liveVersion: number | null = null;
   let liveExists = true;
   try {
     const node = await storage.readDocument(nodeId);
     title = node.frontmatter?.title || nodeId;
     type = (node.frontmatter?.type as string) || null;
     liveHtml = node.body || "";
+    liveVersion = typeof node.frontmatter?.version === "number" ? node.frontmatter.version : null;
   } catch {
     liveExists = false;
   }
-
   // An artifact stored with its HTML inside a code fence (written before the
   // write guard, or by a path the guard does not cover) is served as the page
   // it is, not as the literal fence (PO-1336). Artifacts only: a markdown
   // document that is one html block stays a code sample.
   const page = (body: string) =>
     type === ARTIFACT_NODE_TYPE ? (unwrapHtmlFence(body) ?? body) : body;
+  const none = (refused: ArtifactRefusal) => {
+    if (!liveExists) throw new NotFoundError(`Artifact not found: ${nodeId}`);
+    return { title, html: null, version: null, type, approved: false, refused };
+  };
 
-  if (target != null) {
-    try {
-      const raw = await versionManager.reconstructVersion(nodeId, target);
-      return {
-        title,
-        html: page(bodyOnly(nodeId, raw)),
-        version: target,
-        type,
-        approved: approvedVersion != null && target === approvedVersion,
-      };
-    } catch (err) {
-      console.warn(
-        `[annotations] reconstruct v${target} failed for ${nestId}/${nodeId}; falling back to live body:`,
-        err,
-      );
+  if (approvedVersion == null) {
+    if (liveExists && version == null && (await workingCopyRuns(nestId, nodeId))) {
+      return { title, html: page(liveHtml), version: null, type, approved: false };
     }
+    return none("not_approved");
   }
+  // A pinned version runs only if it is a release: the approved one, or an
+  // earlier version that was approved/published when it was cut.
+  if (version != null && version !== approvedVersion) {
+    const row = version < approvedVersion ? await versions.getVersion(nestId, nodeId, version) : null;
+    if (!row || !RELEASE_STATUSES.has(String(row.status))) return none("version_not_approved");
+  }
+  const target = version ?? approvedVersion;
 
-  if (!liveExists) {
-    throw new NotFoundError(`Artifact not found: ${nodeId}`);
+  const served = (html: string) => ({
+    title,
+    html: page(html),
+    version: target,
+    type,
+    approved: target === approvedVersion,
+  });
+
+  try {
+    return served(bodyOnly(nodeId, await versionManager.reconstructVersion(nodeId, target)));
+  } catch (err) {
+    console.error(`[annotations] reconstruct v${target} failed for ${nestId}/${nodeId}:`, err);
   }
-  return { title, html: page(liveHtml), version: target, type, approved: false };
+  // The chain could not rebuild it: the on-disk copy stands in only when it
+  // IS that release: same version number and the body hash the row sealed
+  // (an out-of-band edit does not bump the version).
+  if (liveExists && target === approvedVersion && liveVersion === target) {
+    const row = (await getDb().get(
+      "SELECT content_hash FROM node_versions WHERE nest_id = ? AND node_id = ? AND version = ?",
+      [nestId, nodeId, target],
+    )) as { content_hash: string } | undefined;
+    if (row?.content_hash === versions.hashContent(liveHtml)) return served(liveHtml);
+  }
+  return none("version_not_approved");
 }
 
 /**

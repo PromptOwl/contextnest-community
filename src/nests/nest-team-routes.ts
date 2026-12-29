@@ -11,6 +11,7 @@ import type { AuthEnv } from "../auth/middleware.js";
 import { isLicenseAdminUserId } from "../auth/license.js";
 import { ValidationError } from "../shared/errors.js";
 import { requestBaseUrl } from "../shared/base-url.js";
+import { parseNote } from "../email-nest/share.js";
 import {
   listNestTeams,
   shareTeamWithNest,
@@ -41,7 +42,9 @@ nestTeamRoutes.get("/", async (c) => {
 // POST /nests/:nestId/teams — share a team onto the nest: `team_id`; or make
 // one from people in the nest and share it (PO-1853 EX-10): `name` + `members`.
 nestTeamRoutes.post("/", async (c) => {
-  const body = await c.req.json<{ team_id?: string; name?: string; members?: unknown }>();
+  const body = await c.req.json<{ team_id?: string; name?: string; members?: unknown; welcome_email?: boolean; note?: string }>();
+  const note = parseNote(body.note);
+  if ("error" in note) throw new ValidationError(note.error);
   if (!body.team_id && body.members === undefined) {
     throw new ValidationError("team_id is required (or name and members, to make a team from this nest's people)");
   }
@@ -63,14 +66,17 @@ nestTeamRoutes.post("/", async (c) => {
     });
     return c.json(made, 201);
   }
-  const teams = await shareTeamWithNest({
+  const { teams, email } = await shareTeamWithNest({
     nestId: c.req.param("nestId")!,
     teamId: body.team_id,
     callerUserId: userId,
     allowAdmin: await isLicenseAdminUserId(userId),
     baseUrl: requestBaseUrl(c.req.url),
+    welcome: body.welcome_email !== false,
+    note: note.note,
   });
-  return c.json({ teams }, 201);
+  // `email`: what each member was sent, by user id (PRD §5.1.5).
+  return c.json({ teams, email }, 201);
 });
 
 // DELETE /nests/:nestId/teams/:teamId — unshare a team

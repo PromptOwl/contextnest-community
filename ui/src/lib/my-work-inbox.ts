@@ -48,3 +48,22 @@ export function emptyPageStepBack(work: { items: unknown[]; pagination?: WorkPag
   if (!p || p.offset === 0 || work.items.length > 0) return null;
   return Math.max(0, p.offset - p.limit);
 }
+
+/**
+ * The bulk review's result line (po-1798). `reasons` are the server's refusals
+ * ("Title: reason"); `skipped` are selected rows that left the list before the
+ * batch ran (decided elsewhere), which the batch never sent.
+ */
+export function bulkReviewToast(i: { verb: string; succeeded: number; reasons: string[]; skipped: string[] }): {
+  level: "success" | "warning";
+  title: string;
+  description?: string;
+} {
+  const n = (k: number) => `${k} document${k === 1 ? "" : "s"}`;
+  if (i.reasons.length === 0 && i.skipped.length === 0) return { level: "success", title: `${n(i.succeeded)} ${i.verb}` };
+  const parts = [`${i.succeeded} ${i.verb}`];
+  if (i.reasons.length) parts.push(`${i.reasons.length} could not be`);
+  if (i.skipped.length) parts.push(`${i.skipped.length} skipped`);
+  const skippedWhy = i.skipped.map((t) => `${t}: already decided, no longer waiting for review.`);
+  return { level: "warning", title: parts.join(", "), description: [...i.reasons, ...skippedWhy].join(" ") };
+}

@@ -12,11 +12,85 @@
  * Gated via schema_migrations so it doesn't repeat on restart.
  */
 
+import { existsSync } from "fs";
 import { NestStorage } from "@promptowl/contextnest-engine";
 import { resolveNestPath } from "../shared/paths.js";
 import { buildTitleMap, folderForNode } from "../governance/title-resolver.js";
+import { ensureNestConfig, fillStageFlow } from "../nests/service.js";
 import type { DatabaseAdapter } from "./adapter.js";
 import { insertOrIgnore, nowExpr } from "./sql.js";
+import { assigneeKeyOf } from "../nodes/task-fields.js";
+
+/**
+ * Run `fix` once per nest, once per deployment (gated by `migrationId`). A nest
+ * that fails is logged and skipped; the run is then not marked done, so the
+ * next start retries. `fix` answers whether it changed the nest.
+ */
+async function eachNestOnce(
+  db: DatabaseAdapter,
+  migrationId: string,
+  label: string,
+  fix: (nestId: string) => Promise<boolean>,
+): Promise<void> {
+  if (await db.get("SELECT id FROM schema_migrations WHERE id = ?", [migrationId])) return;
+  const nests = (await db.all("SELECT id FROM nests")) as NestRow[];
+  let changed = 0;
+  let failed = 0;
+  for (const { id } of nests) {
+    try {
+      if (await fix(id)) changed++;
+    } catch (err) {
+      failed++;
+      console.error(`[backfill] ${label}: nest=${id} failed:`, err);
+    }
+  }
+  if (failed === 0) {
+    await db.run(insertOrIgnore(db, "INSERT INTO schema_migrations (id) VALUES (?)"), [migrationId]);
+  }
+  console.log(`[backfill] ${label}: changed ${changed} of ${nests.length} nests, ${failed} failed`);
+}
+
+/** One-shot: give every nest without `.context/config.yaml` (older and imported
+ *  nests) a minimal one, so Structure rules can be saved there. Nests whose
+ *  folder is gone are skipped, not recreated. */
+export function backfillNestConfigFiles(db: DatabaseAdapter): Promise<void> {
+  return eachNestOnce(db, "007_backfill_nest_config_files", "nest config", async (id) => {
+    const root = resolveNestPath(id);
+    return existsSync(root) && ensureNestConfig(id, new NestStorage(root));
+  });
+}
+
+/** One-shot: give every nest whose task rules have no stage flow one built from
+ *  the stage tags its tasks use. Nests that use no stage tags are left alone. */
+export function backfillTaskStageFlow(db: DatabaseAdapter): Promise<void> {
+  return eachNestOnce(db, "008_backfill_task_stage_flow", "task stages", (id) => fillStageFlow(id));
+}
+
+/** One-shot (PO-2058): fill node_index.assignee for rows written before the
+ *  column existed. In JS, not SQL: one malformed row must not stop the start,
+ *  and SQL LOWER differs from the JS lowercasing the writers use. */
+export async function backfillNodeIndexAssignee(db: DatabaseAdapter): Promise<void> {
+  const id = "009_backfill_node_index_assignee";
+  if (await db.get("SELECT id FROM schema_migrations WHERE id = ?", [id])) return;
+  const rows = (await db.all(
+    `SELECT nest_id, node_id, frontmatter_json FROM node_index
+      WHERE assignee IS NULL AND frontmatter_json LIKE '%"assignee"%'`,
+  )) as Array<{ nest_id: string; node_id: string; frontmatter_json: string }>;
+  let filled = 0;
+  for (const r of rows) {
+    let key: string | null = null;
+    try {
+      key = assigneeKeyOf(JSON.parse(r.frontmatter_json)?.metadata);
+    } catch {
+      continue;
+    }
+    if (!key) continue;
+    await db.run("UPDATE node_index SET assignee = ? WHERE nest_id = ? AND node_id = ?", [key, r.nest_id, r.node_id]);
+    filled++;
+  }
+  await db.run(insertOrIgnore(db, "INSERT INTO schema_migrations (id) VALUES (?)"), [id]);
+  console.log(`[backfill] node_index assignee: filled ${filled} of ${rows.length} rows`);
+}
 
 const MIGRATION_ID = "005_backfill_node_versions_from_history";
 

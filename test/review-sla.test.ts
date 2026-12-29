@@ -275,12 +275,12 @@ describe("escalation ladder", () => {
     expect(rows[0].message).toContain(alice.email);
     for (const u of [owner, nate, dora, alice]) expect(await escalations(u)).toEqual([]);
 
-    // Connector dispatch + email went to the same rung.
+    // Connector dispatch went to the same rung. Email a nest rollup 2 (prd-s4 §3.2): the
+    // person's email is the inbox row above, sent by the email gate — none at the tick.
     expect(escalatedEvents()).toHaveLength(1);
     expect(escalatedEvents()[0].subjectId).toBe("nodes/budget");
     expect(escalatedEvents()[0].message).toContain(tara.email);
-    expect(overdueEmails()).toHaveLength(1);
-    expect(overdueEmails()[0][0]).toEqual([tara.email]);
+    expect(overdueEmails()).toHaveLength(0);
     // …and the server-wide channel digest, without the team-inbox email.
     const digest = notifyNestEvent.mock.calls.filter((c) =>
       String(c[1]).includes("escalated"),

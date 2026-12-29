@@ -9,7 +9,7 @@
  */
 import { Hono, type Context } from "hono";
 import { createHmac, timingSafeEqual } from "crypto";
-import type { AuthEnv } from "../auth/middleware.js";
+import { writeCredential, type AuthEnv } from "../auth/middleware.js";
 import { logCaught } from "./log.js";
 import { getSessionIdFromRequest } from "../auth/sessions.js";
 import { credentialMayContribute } from "../governance/org-contribution.js";
@@ -46,6 +46,7 @@ import {
   listLinks,
   redeemLinkToken,
   revokeLink,
+  type LinkRow,
 } from "./services/identity-service.js";
 import { listInstalls } from "./services/install-store.js";
 import { getSecret } from "./services/secret-store.js";
@@ -359,7 +360,7 @@ surfacesRoutes.post("/bindings/:id/resume", async (c) => {
 
 // ─── identity links ────────────────────────────────────────────────────────
 
-function linkView(l: Awaited<ReturnType<typeof listLinks>>[number]) {
+function linkView(l: LinkRow) {
   return {
     id: l.id,
     install_id: l.install_id,
@@ -381,8 +382,18 @@ surfacesRoutes.get("/links", async (c) => {
     assertPersonCredential(c);
     const userId = c.get("userId");
     const admin = await isOrgAdmin(userId);
+    if (admin) await workspacesWithNames();
     const links = await listLinks(admin ? {} : { communityUserId: userId });
-    return c.json({ links: links.map(linkView) });
+    return c.json({
+      links: links.map((l) => ({
+        ...linkView(l),
+        community_email: l.community_email,
+        community_name: l.community_name,
+        slack_name: l.slack_name,
+        team_id: l.team_id,
+        team_name: l.team_name,
+      })),
+    });
   } catch (err) {
     return handleError(c, err);
   }
@@ -530,7 +541,7 @@ linkPageRoutes.post("/:token", async (c) => {
 // ─── S2a: Slack install routes, settings, verdict log ──────────────────────
 
 import { slackAdminRoutes } from "./adapters/slack/routes.js";
-import { slackConnectRoutes } from "./adapters/slack/connect.js";
+import { slackConnectRoutes, workspacesWithNames } from "./adapters/slack/connect.js";
 import { getSettings } from "./services/settings-service.js";
 import { SettingsError } from "./core/settings.js";
 import { listWindows } from "./services/report-service.js";
@@ -752,7 +763,7 @@ surfacesRoutes.post("/seeds/apply", async (c) => {
       dryRun: bool(b.dry_run, "dry_run") ?? false,
       actorUserId: c.get("userId"),
       // S7-R2 M1: a key's writes honour the nest's push-confirmation gate.
-      credential: { keyId: c.get("apiKeyId") ?? null, agentSurface: false },
+      credential: writeCredential(c),
     });
     return c.json(out);
   } catch (err) {

@@ -9,6 +9,7 @@ import {
   requestChangesError,
   readOnlyReason,
   isReviewerOnly,
+  reviewedVersion,
 } from "./review-pane";
 
 // The Review tab's side-by-side review pane (CU-wdqcq05mhk): a queue row
@@ -163,5 +164,20 @@ describe("skipReviewNodeId", () => {
   it("has nothing to skip to when it is the only change or not in the queue", () => {
     expect(skipReviewNodeId([{ nodeId: "a" }], "a")).toBeNull();
     expect(skipReviewNodeId(q, "zzz")).toBeNull();
+  });
+});
+
+describe("po-1859: reviewedVersion pins what the reviewer read", () => {
+  it("before the document loads, Publish carries the request's version", () => {
+    expect(reviewedVersion(undefined, undefined, 3)).toEqual({ publish: 3, changedTo: null });
+  });
+  it("an unchanged document publishes the version first shown", () => {
+    expect(reviewedVersion(3, 3, 3)).toEqual({ publish: 3, changedTo: null });
+  });
+  it("a newer save does not move what Publish sends; it is reported instead", () => {
+    expect(reviewedVersion(3, 4, 3)).toEqual({ publish: 3, changedTo: 4 });
+  });
+  it("after Review v4 re-pins, Publish sends v4", () => {
+    expect(reviewedVersion(4, 4, 3)).toEqual({ publish: 4, changedTo: null });
   });
 });

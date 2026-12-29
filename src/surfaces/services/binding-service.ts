@@ -24,7 +24,7 @@ import { ORG_ID } from "../flags.js";
 import { getInstall, homeTenant, installRef, type InstallRow } from "./install-store.js";
 import { safeMembers } from "./members.js";
 import { effectiveReaders } from "./readers.js";
-import { evaluateAutoMatch, getProfile, resolveIdentity } from "./identity-service.js";
+import { evaluateAutoMatch, getProfile, profilesWarming, resolveIdentity, unconfirmedEmailMatch } from "./identity-service.js";
 import { runPauseHooks, runSurfaceOkLostHooks, type PauseReason } from "./pause-hooks.js";
 import { recordNotice } from "./notices.js";
 import { logCaught } from "../log.js";
@@ -102,6 +102,7 @@ export const BOOT_CAS_ATTEMPTS = 5;
 
 /** Uniform "not found" for conversations the caller may not inspect (M5). */
 const CONVERSATION_NOT_FOUND = "Conversation not found.";
+const PROFILES_WARMING = "Nest is reading this workspace's member profiles. Try again in a few minutes.";
 const SLACK_BUSY = "Nest is making too many Slack calls for this workspace right now. Try again in a minute.";
 
 const nowIso = () => new Date().toISOString();
@@ -170,8 +171,10 @@ async function evaluate(input: {
         continue;
       }
       const external = m.is_external || (m.is_bot && m.home_tenant !== home);
-      const user = m.is_guest || external || m.is_bot ? null : await resolveIdentity(install.id, m.surface_user_id);
-      mapped.push({ ...m, community_user_id: user });
+      const eligible = !m.is_guest && !external && !m.is_bot;
+      const user = eligible ? await resolveIdentity(install.id, m.surface_user_id) : null;
+      const present_as = eligible && !user ? await unconfirmedEmailMatch(install, m.surface_user_id) : null;
+      mapped.push({ ...m, community_user_id: user, present_as });
     }
     if (members.conversation.kind === "dm") {
       dmOwner = mapped.find((m) => !m.is_bot)?.community_user_id ?? null;
@@ -337,10 +340,13 @@ export interface BindInput {
  * including a conversation whose members can't be read — is a uniform 404,
  * so the guard can't be used to probe conversations.
  */
-async function assertMayInspect(actorUserId: string, ev: Evaluation): Promise<void> {
+async function assertMayInspect(actorUserId: string, ev: Evaluation, installId: string): Promise<void> {
   if (await isOrgAdmin(actorUserId)) return;
   // po-1599: Nest's own per-workspace Slack budget is full. That says nothing about the conversation.
   if (!ev.members.known && ev.members.reason === "ratelimited") throw new ConflictError(SLACK_BUSY);
+  // po-1810: while the workspace's profile read runs, every bind waits, whatever the conversation,
+  // so the answer reveals nothing about one (M5).
+  if (profilesWarming(installId)) throw new ConflictError(PROFILES_WARMING);
   if (!ev.members.known || !ev.conversation) throw new NotFoundError(CONVERSATION_NOT_FOUND);
   if (!ev.conversation.is_private && ev.conversation.kind !== "dm") return;
   if (ev.mapped.some((m) => !m.is_bot && m.community_user_id === actorUserId)) return;
@@ -376,7 +382,7 @@ export async function previewBinding(input: BindInput) {
     bindingId: "new",
     fallbackKind: "private_channel",
   });
-  await assertMayInspect(input.actorUserId, ev);
+  await assertMayInspect(input.actorUserId, ev, input.installId);
   assertApplicable(ev.conversation, !!input.explicitPublicBind);
   // §13 / AC-SEED-09: an unseeded nest proposes nowhere — say so and offer seeds.
   const { seedPreview } = await import("./seed-service.js");
@@ -409,7 +415,7 @@ async function previewPeople(nestId: string, ev: Evaluation) {
   if (!ev.members.known) return { absent_readers: [], members_not_readers: [], server_admins: [], universe_cause };
 
   const people = ev.mapped.filter((m) => !m.is_bot && !m.is_guest && !m.is_external);
-  const present = new Set(people.map((m) => m.community_user_id).filter(Boolean));
+  const present = new Set(people.map((m) => m.community_user_id ?? m.present_as).filter(Boolean));
   // At most PEOPLE_CAP names per list; guard.detail keeps the full counts.
   const absentIds = readers.users.filter((u) => !present.has(u)).slice(0, PEOPLE_CAP);
   // Other apps' bots in this workspace count against surface_ok too, so name them (they can't be added).
@@ -430,6 +436,8 @@ async function previewPeople(nestId: string, ev: Evaluation) {
   );
 
   const members_not_readers = [];
+  // Unmatched members by Slack email, confirmed or not. Only picks the absent reason below; never sent out.
+  const sameEmail = new Map<string, string>();
   for (const m of outsiders) {
     const u = m.community_user_id ? users.get(m.community_user_id) : undefined;
     const profile = u?.name
@@ -442,13 +450,13 @@ async function previewPeople(nestId: string, ev: Evaluation) {
     // po-1445: the email Slack has for someone with no account match, so the
     // admin can spot a mismatch. Only a confirmed one; preview only, never stored.
     const slack_email = !u && profile?.email_confirmed ? (profile.email ?? null) : null;
-    members_not_readers.push({ surface_user_id: m.surface_user_id, name, community_user_id: m.community_user_id, email: u?.email ?? null, slack_email, is_bot: m.is_bot });
+    // Same-email account found, but Slack has not confirmed the email: counted present for capture.
+    const email_pending = !!m.present_as;
+    members_not_readers.push({ surface_user_id: m.surface_user_id, name, community_user_id: m.community_user_id, email: u?.email ?? null, slack_email, is_bot: m.is_bot, email_pending });
+    // po-1467: a reader with this email is in the channel; the identity rules refused the link.
+    // An invited member's email is unconfirmed: still in the channel, so not "not in channel".
+    if (!m.community_user_id && profile?.email) sameEmail.set(profile.email.trim().toLowerCase(), m.surface_user_id);
   }
-  // po-1467: an unmatched member whose confirmed Slack email is a reader's is in
-  // the channel; the identity rules refused the link. Say why, not "not in channel".
-  const sameEmail = new Map(
-    members_not_readers.filter((m) => !m.community_user_id && m.slack_email).map((m) => [m.slack_email!.trim().toLowerCase(), m.surface_user_id]),
-  );
 
   const absent_readers = [];
   for (const id of absentIds) {
@@ -461,7 +469,7 @@ async function previewPeople(nestId: string, ev: Evaluation) {
     const u = users.get(id);
     const member = u?.email ? sameEmail.get(u.email.trim().toLowerCase()) : undefined;
     if (member) {
-      const v = await evaluateAutoMatch(install.id, member);
+      const v = await evaluateAutoMatch(install.id, member, { explain: true });
       absent_readers.push({ user_id: id, name: u?.name ?? null, email: u?.email ?? null, reason: "not_linked" as const, match_reason: v.ok ? null : v.reason });
       continue;
     }
@@ -493,7 +501,7 @@ export async function createBinding(input: BindInput) {
     bindingId: "new",
     fallbackKind: "private_channel",
   });
-  await assertMayInspect(input.actorUserId, ev);
+  await assertMayInspect(input.actorUserId, ev, input.installId);
   assertApplicable(ev.conversation, explicitPublicBind);
   if (explicitPublicBind) await assertMayPublicBind(input.actorUserId);
   if (!ev.guard.capture_ok) {
@@ -502,7 +510,7 @@ export async function createBinding(input: BindInput) {
       dm
         ? DM_REFUSED
         : !ev.members.known && ev.members.reason === "warming"
-          ? "Nest is reading this workspace's member profiles. Try again in a few minutes."
+          ? PROFILES_WARMING
           : !ev.guard.members_known
             ? "The conversation's members couldn't be read, so it can't be bound."
             : ev.conversation?.is_ext_shared && !extCaptureEnabled

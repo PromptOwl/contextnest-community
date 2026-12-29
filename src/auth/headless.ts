@@ -73,7 +73,7 @@ const NEST_POST = new Set(["/context", "/query", "/table-query"]);
  *  test/headless-reader-verdict.test.ts fails when a node sub-route is
  *  registered that this list doesn't cover. */
 const NODE_SUBRESOURCE =
-  /\/(versions(\/\d+)?|comments|annotations(\/.*)?|activity|task-log|reviews|stewards|watchers|relations|hosted|pdf|can-access|can-approve|can-edit|approvers|external-edits(\/[^/]+)?)$/;
+  /\/(versions(\/\d+)?|comments|annotations(\/.*)?|activity|task-log|reviews|stewards|watchers|relations|hosted|pdf|embed|can-access|can-approve|can-edit|approvers|external-edits(\/[^/]+)?)$/;
 
 function segmentMatches(seg: string, nestId: string): boolean {
   if (seg === nestId) return true;
@@ -300,6 +300,10 @@ export async function setNestHeadless(
     const { chatNestOf, containerLabel } = await import("../chat/chat-nests.js");
     const link = await chatNestOf(nestId);
     if (link) return { ok: false, status: 409, error: `This nest belongs to the private channel ${containerLabel(link)}. Only the channel's members read it, so it cannot be published API-only.` };
+  }
+  if (enabled) {
+    const desk = await import("../email-nest/service-desk.js");
+    if (await desk.deskIsOn(nestId)) return { ok: false, status: 409, error: desk.SD_KEEPS_PRIVATE };
   }
   if (enabled && nest.visibility !== "private") {
     return {

@@ -116,10 +116,12 @@ export function unitSuffix(unit: string | null | undefined): string {
   return unit.trim();
 }
 
-function shortDate(iso: string): string {
+// The year shows when it is not this year, as the Due date does (po-1817).
+function shortDate(iso: string, now: number = Date.now()): string {
   const d = new Date(`${iso}T00:00:00`);
   if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  const otherYear = d.getFullYear() !== new Date(now).getFullYear();
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric", ...(otherYear ? { year: "numeric" } : {}) });
 }
 
 /** A url value safe to put in an href: http(s) only, else undefined. Stored
@@ -166,7 +168,7 @@ export function formatFieldValue(
     case "checkbox":
       return value === true ? def.label : "";
     case "date":
-      return shortDate(String(value));
+      return shortDate(String(value), opts.now);
     case "user":
       return opts.personLabel ? opts.personLabel(String(value)) : String(value);
     case "url":

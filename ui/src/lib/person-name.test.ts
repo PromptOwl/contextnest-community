@@ -15,10 +15,10 @@ describe("displayNameFor", () => {
   it("matches the email case-insensitively", () => {
     expect(displayNameFor("Alan11345@SwagPapa.com", people)).toBe("Alan11345");
   });
-  it("falls back to the email with no name, no match, or no roster", () => {
-    expect(displayNameFor("nobody@acme.com", people)).toBe("nobody@acme.com");
-    expect(displayNameFor("ghost@acme.com", people)).toBe("ghost@acme.com");
-    expect(displayNameFor("ghost@acme.com")).toBe("ghost@acme.com");
+  it("po-1882: falls back to the part before the at sign with no name, no match, or no roster", () => {
+    expect(displayNameFor("nobody@acme.com", people)).toBe("nobody");
+    expect(displayNameFor("ghost@acme.com", people)).toBe("ghost");
+    expect(displayNameFor("ghost@acme.com")).toBe("ghost");
   });
 });
 
@@ -33,8 +33,8 @@ describe("PO-1640 requesterName", () => {
   it("EX-N4 the server's display name wins", () => {
     expect(requesterName({ requested_by: "dana@fernhill.test", requested_by_name: "Dana Ortiz" })).toBe("Dana Ortiz");
   });
-  it("EX-N2 no display name: the roster's, else the email", () => {
-    expect(requesterName({ requested_by: "quinn@fernhill.test", requested_by_name: null })).toBe("quinn@fernhill.test");
+  it("EX-N2 no display name: the roster's, else the part before the at sign (po-1882)", () => {
+    expect(requesterName({ requested_by: "quinn@fernhill.test", requested_by_name: null })).toBe("quinn");
     expect(requesterName({ requested_by: "dana@fernhill.test" }, [{ email: "Dana@fernhill.test", name: "Dana Ortiz" }])).toBe("Dana Ortiz");
   });
 });

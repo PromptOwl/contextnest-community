@@ -146,9 +146,9 @@ export async function flushTelemetry(): Promise<void> {
 
 let telemetryTimer: ReturnType<typeof setInterval> | null = null;
 
+// Always runs: flushTelemetry checks the switch on each tick, so turning
+// telemetry on from Server settings takes effect without a restart.
 export function startTelemetryLoop(): void {
-  if (!config.TELEMETRY_ENABLED) return;
-
   // Initial flush after 30s
   setTimeout(() => flushTelemetry(), 30_000);
 

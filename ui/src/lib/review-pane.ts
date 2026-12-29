@@ -190,3 +190,34 @@ export function withPropertySummary(body: { text: string; unchanged: boolean }, 
   const labels = props.map((p) => p.label).join(", ");
   return body.unchanged ? `Properties only: ${labels}. The text is unchanged.` : `${body.text} Properties: ${labels}.`;
 }
+
+/**
+ * po-1859: the version the reviewer was shown first is the one Publish sends.
+ * A newer one (the author saved while the pane sat in a background tab) is
+ * `changedTo`, and Publish waits until the reviewer has opened it.
+ */
+export function reviewedVersion(
+  pinned: number | undefined,
+  live: number | undefined,
+  requested: number,
+): { publish: number; changedTo: number | null } {
+  if (pinned === undefined) return { publish: live ?? requested, changedTo: null };
+  return { publish: pinned, changedTo: live !== undefined && live !== pinned ? live : null };
+}
+
+/** My Work's open change, in its URL as `?review=<nestId>:<nodeId>` (PO-1825),
+ *  so it can be linked and reached with Back. A nest id holds no colon. */
+export type MyWorkReview = { nestId: string; nodeId: string };
+
+export function myWorkReviewParam(r: MyWorkReview): string {
+  return `${r.nestId}:${r.nodeId}`;
+}
+
+export function myWorkReviewFromSearch(search: string): MyWorkReview | null {
+  const v = reviewIdFromSearch(search) ?? "";
+  const i = v.indexOf(":");
+  return i > 0 && i < v.length - 1 ? { nestId: v.slice(0, i), nodeId: v.slice(i + 1) } : null;
+}
+
+export const sameMyWorkReview = (a: MyWorkReview | null | undefined, b: MyWorkReview | null | undefined): boolean =>
+  (a?.nestId ?? "") === (b?.nestId ?? "") && (a?.nodeId ?? "") === (b?.nodeId ?? "");

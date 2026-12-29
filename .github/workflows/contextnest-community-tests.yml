@@ -28,8 +28,8 @@ name: ContextNest Community Tests
 
 on:
   # A merge lands on development or main. The deployed server may not have that
-  # merge yet (nest-dev is deployed by hand while deploy-dev.yml is turned
-  # off), so specs for a feature it does not ship skip; see tests/README.md.
+  # merge yet (deploy-dev.yml deploys it after the merge, and this run can start
+  # first), so specs for a feature it does not ship skip; see tests/README.md.
   push:
     branches: [ "main", "development" ]
 

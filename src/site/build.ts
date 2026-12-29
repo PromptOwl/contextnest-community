@@ -26,6 +26,7 @@ import { hashContent } from "../governance/version-service.js";
 import { reconstructApproved } from "../governance/approved-body.js";
 import { isChannelDoc } from "../channels/channel-node.js";
 import { isPrivateDoc } from "../chat/containers.js";
+import { serviceRequestDocs } from "../governance/access-guard.js";
 import { parseStoredBranding, type NestBranding } from "../shared/branding.js";
 import { pickHomeNode } from "../shared/reader-home.js";
 import { describe, renderMarkdown, rewriteDocumentLinks, slugifyHeading, type Heading } from "./markdown.js";
@@ -205,6 +206,8 @@ export async function findSiteNest(key: string): Promise<{ nest: SiteNest; key: 
 }
 
 export interface SiteOptions {
+  /** Always wait for a current build (settings panel, static export), never serve the previous one. */
+  fresh?: boolean;
   /**
    * Use public_url even before its host is verified. Only for a static export:
    * its files are hosted wherever the operator puts them, and nothing this
@@ -315,6 +318,8 @@ interface Inputs {
   row: SiteRow;
   paths: Array<{ path: string; nodeId: string; kind: "custom" | "history" }>;
   definitions: Array<{ term: string; definition: string; linked_tag: string | null }>;
+  /** `key` without the approved version numbers: equal when only pages got re-approved. */
+  shape: string;
   key: string;
 }
 
@@ -339,16 +344,18 @@ async function inputsFor(nest: SiteNest): Promise<Inputs> {
     // …nor is a private container (a conversation, a private channel; C2).
     (await storage.discoverDocuments()).filter((d) => !isChannelDoc(d) && !isPrivateDoc(d)).map((d: { id: string }) => d.id),
   );
+  // …nor is a service request, which holds a customer's email.
+  for (const id of await serviceRequestDocs(nest.id, [...live])) live.delete(id);
   const row = await getSiteRow(nest.id);
   const paths = await sitePaths(nest.id);
   const definitions = (await db.all(
     "SELECT term, definition, linked_tag FROM definitions WHERE nest_id = ? ORDER BY LOWER(term)",
     [nest.id],
   )) as Inputs["definitions"];
-  const key = hashContent(
-    JSON.stringify([rows, [...live].sort(), nest, row, paths.filter((p) => p.kind === "custom"), definitions]),
-  ).slice(0, 16);
-  return { rows, live, row, paths, definitions, key };
+  const rest = [[...live].sort(), nest, row, paths.filter((p) => p.kind === "custom"), definitions];
+  const key = hashContent(JSON.stringify([rows, ...rest])).slice(0, 16);
+  const shape = hashContent(JSON.stringify([rows.map((r) => r.node_id), ...rest])).slice(0, 16);
+  return { rows, live, row, paths, definitions, key, shape };
 }
 
 async function approvedSources(nestId: string, rows: ApprovedRow[], live: Set<string>): Promise<Source[]> {
@@ -726,6 +733,7 @@ export interface SiteFile {
 
 export interface Built {
   key: string;
+  shape: string;
   origin: string;
   site: Site;
   files: Map<string, SiteFile>;
@@ -741,6 +749,13 @@ let cacheBytes = 0;
 /** Tests shrink the size cap to exercise eviction. */
 export function setCacheBytesForTests(n: number | null): void {
   maxCacheBytes = n ?? 256 * 1024 * 1024;
+}
+
+/** How long a request waits for a rebuild before it gets the previous build (PO-2024). */
+let rebuildWaitMs = 2000;
+/** Tests shorten the wait. */
+export function setRebuildWaitForTests(ms: number | null): void {
+  rebuildWaitMs = ms ?? 2000;
 }
 
 function cachePut(nestId: string, built: Built): void {
@@ -845,7 +860,23 @@ export async function getSite(nest: SiteNest, requestOrigin: string, opts: SiteO
   let flight = inFlight.get(flightKey);
   if (!flight) {
     flight = build(nest, inputs, place, key, origin, hit).finally(() => inFlight.delete(flightKey));
+    // A request that stops waiting leaves nobody to see a failure: log it here.
+    flight.catch((err) => console.warn(`[site] nest ${nest.id}: rebuild failed`, err));
     inFlight.set(flightKey, flight);
+  }
+
+  // A rebuild reconstructs every approved page, minutes on a network mount.
+  // Past a short wait, or if the rebuild fails, serve the previous build of the
+  // same site, but only when the change is new approved versions of the same
+  // pages: any other change (a page removed, settings, definitions) waits (PO-2024).
+  if (hit && !opts.fresh && hit.origin === origin && hit.site.base === place.base && hit.shape === inputs.shape) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), rebuildWaitMs);
+      timer.unref?.();
+    });
+    const done = await Promise.race([flight.catch(() => null), late]).finally(() => clearTimeout(timer));
+    return viewFor(done ?? hit, requestOrigin);
   }
   return viewFor(await flight, requestOrigin);
 }
@@ -883,7 +914,7 @@ async function build(
 
   let bytes = 0;
   for (const f of files.values()) bytes += f.body.length * 2;
-  const built: Built = { key, origin, site, files, bytes };
+  const built: Built = { key, shape: inputs.shape, origin, site, files, bytes };
   builds++;
   cachePut(nest.id, built);
 
@@ -904,7 +935,7 @@ export function buildCount(): number {
 /** The built site for a nest by id (settings panel, export), or null when it has none. */
 export async function siteForNest(nestId: string, serverOrigin: string, opts: SiteOptions = {}): Promise<SiteView | null> {
   const nest = (await siteNests()).find((n) => n.id === nestId);
-  return nest ? getSite(nest, serverOrigin, opts) : null;
+  return nest ? getSite(nest, serverOrigin, { ...opts, fresh: true }) : null;
 }
 
 /** Placement for many nests at once (server sitemap index), without building. */

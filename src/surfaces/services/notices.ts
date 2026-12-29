@@ -1,15 +1,15 @@
 /**
  * Surfaces notices: admin alerts (guard pauses, disowned links) and user
- * notices (out-of-band "your account was linked" email). Each is a
- * surface_notices row — counts and kinds only, never names or message text —
- * plus a best-effort email through the server's existing transport. A send
- * failure never fails the action that raised the notice.
+ * notices ("your account was linked"). Each is a surface_notices row —
+ * counts and kinds only, never names or message text — plus an account-level
+ * inbox row (`surfaces_notice`, nest null) per recipient, which the email gate
+ * puts in their digest (prd-s4 §3.1). A failed row never fails the action
+ * that raised the notice.
  */
 import { v4 as uuid } from "uuid";
 import { getDb } from "../../db/client.js";
 import { isLicenseAdminEmail } from "../../auth/license.js";
 import { isSuperAdmin } from "../../governance/access-service.js";
-import { sendEmailToRecipient } from "../../notify/email.js";
 import { ORG_ID } from "../flags.js";
 import { logCaught } from "../log.js";
 
@@ -45,16 +45,17 @@ export async function recordNotice(n: NoticeInput): Promise<string> {
   } else if (n.audience === "admins") {
     to = (await serverAdminUsers()).map((a) => a.email);
   }
+  // email_outcome: "queued" once the rows are written (the digest sends them).
   let outcome: string = "none";
   if (to.length) {
     try {
-      outcome = await sendEmailToRecipient(
-        to,
-        { status: "agent_notify", docTitle: n.subject, path: "Surfaces", actor: "ContextNest Surfaces", note: n.text, link: "" },
-        { senderKind: "system", senderId: null, noNest: true },
-      );
+      const { insertNotification } = await import("../../notify/inbox.js");
+      for (const email of to) {
+        await insertNotification({ nestId: null, userEmail: email, kind: "surfaces_notice", subjectId: id, message: n.subject });
+      }
+      outcome = "queued";
     } catch (err) {
-      logCaught("notice", err, { kind: n.kind, binding: n.bindingId, call: "email" }, "warn");
+      logCaught("notice", err, { kind: n.kind, binding: n.bindingId, call: "notify" }, "warn");
       outcome = "failed";
     }
   }

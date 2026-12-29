@@ -18,7 +18,8 @@ import { isMetaFile } from "./meta-files.js";
 import { enqueueSeal, sealedFor } from "./seal-queue.js";
 
 /**
- * How long a nest's discovered-document set stays cached, in ms.
+ * How long a nest's discovered-document set stays cached:
+ * `config.DISCOVERY_TTL_MS`, 30 s by default.
  *
  * Discovery reads and parses every markdown file in the nest. That is cheap on
  * a disk and expensive on a Cloud Storage mount, where it costs one network
@@ -29,13 +30,11 @@ import { enqueueSeal, sealedFor } from "./seal-queue.js";
  * The price is staleness: a write from a DIFFERENT server instance stays
  * invisible here until the entry expires, so this also bounds how far two
  * instances behind one load balancer can disagree. Writes made through this
- * process evict on the spot. Matches the UI's read-cache TTL in
- * `ui/src/lib/api.ts`, so both layers go stale on the same clock.
+ * process evict on the spot, so a single instance can raise it (PO-2024).
  *
  * An expired entry is served, not awaited: the refresh runs behind the request
  * (see withDiscoveryCache), so the age bound above is really TTL + one crawl.
  */
-const DISCOVERY_TTL_MS = 30_000;
 
 /** The engine's own end-of-crawl filter for the default (non-retired) set. */
 const isLive = (node: ContextNode) => node.frontmatter.status !== "rejected";
@@ -142,7 +141,7 @@ function withDiscoveryCache<S extends NestStorage>(
       // any query not repeated inside the TTL. Serve what we have and refresh
       // behind the request: the set is at most one crawl older than the strict
       // version, and a write through this process still reconciles on the spot.
-      if (Date.now() - hit.ts >= DISCOVERY_TTL_MS) {
+      if (Date.now() - hit.ts >= config.DISCOVERY_TTL_MS) {
         void crawl(options).catch((err) => {
           // A failed refresh keeps the previous set and the next read retries,
           // so reads keep succeeding — which is exactly why this is logged: a

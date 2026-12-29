@@ -21,6 +21,8 @@ import {
   ChevronRight,
   Lightbulb,
   ListChecks,
+  Pencil,
+  Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "./ui/button";
@@ -30,6 +32,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { keys, reads } from "../lib/queries";
 import { MentionTextarea, CommentBody } from "./MentionTextarea";
 import { ArtifactCards, useCommentCards } from "./ArtifactCards";
+import { ReactionBar, ReactionPicker } from "./chat/Reactions";
 import type { MentionMember } from "./MarkdownEditor/picker-match";
 import { formatServerDate } from "../lib/dates";
 import { splitThreads } from "../lib/comment-threads";
@@ -287,23 +290,26 @@ export function AnnotationsPanel({
         <CommentBody body={c.body} members={members} />
         <ArtifactCards cards={cardsByComment.get(c.id)} />
         {!readOnly && !!me && c.author.toLowerCase() === me && (
-          <div className="mt-0.5 flex gap-2 text-xs text-muted-foreground">
+          // po-1575: icon buttons with a hover surface, so they read as actions, not comment text.
+          <div className="mt-1 flex gap-1 text-xs font-medium">
             <button
               type="button"
-              className="hover:text-foreground hover:underline"
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-foreground/70 hover:bg-muted hover:text-foreground disabled:opacity-50"
               disabled={busy}
               onClick={() => setEditing({ id: c.id, text: c.body })}
               data-testid="annotations-edit-comment"
             >
+              <Pencil className="h-3 w-3" aria-hidden />
               Edit
             </button>
             <button
               type="button"
-              className="hover:text-destructive hover:underline"
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-destructive/80 hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
               disabled={busy}
               onClick={() => setDeleting({ threadId: t.id, id: c.id })}
               data-testid="annotations-delete-comment"
             >
+              <Trash2 className="h-3 w-3" aria-hidden />
               Delete
             </button>
           </div>
@@ -312,6 +318,45 @@ export function AnnotationsPanel({
     );
   const editedMark = (c: api.AnnotationComment) =>
     c.editedAt ? <span title={`Edited ${when(c.editedAt)}`}> · Edited</span> : null;
+
+  const toggleReaction = async (threadId: string, comment: api.AnnotationComment, emoji: string) => {
+    const mine = comment.reactions?.some((r) => r.emoji === emoji && r.me) ?? false;
+    try {
+      const res = mine
+        ? await api.removeAnnotationCommentReaction(nestId, nodeId, threadId, comment.id, emoji)
+        : await api.addAnnotationCommentReaction(nestId, nodeId, threadId, comment.id, emoji);
+      setThreads((prev) =>
+        prev
+          ? prev.map((t) =>
+              t.id === threadId
+                ? {
+                    ...t,
+                    comments: t.comments.map((c) => (c.id === comment.id ? { ...c, reactions: res.reactions } : c)),
+                  }
+                : t,
+            )
+          : prev,
+      );
+    } catch (e: any) {
+      toast.error(e?.message || "Couldn't update reaction");
+    }
+  };
+
+  const renderReactions = (t: api.AnnotationThread, c: api.AnnotationComment) => {
+    const has = (c.reactions?.length ?? 0) > 0;
+    // No list at all: this reader may not see or add reactions.
+    if (!c.reactions || (!has && readOnly)) return null;
+    return has ? (
+      <ReactionBar reactions={c.reactions} onToggle={(emoji) => void toggleReaction(t.id, c, emoji)} canReact={!readOnly} />
+    ) : (
+      <div className="mt-1">
+        <ReactionPicker
+          onPick={(emoji) => void toggleReaction(t.id, c, emoji)}
+          className="flex h-6 w-6 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground"
+        />
+      </div>
+    );
+  };
 
   const renderThread = (t: api.AnnotationThread) => (
     <li
@@ -381,6 +426,7 @@ export function AnnotationsPanel({
             )}
           </div>
           {renderBody(t, t.comments[0])}
+          {renderReactions(t, t.comments[0])}
         </div>
       )}
       {t.comments.length > 1 && (
@@ -401,6 +447,7 @@ export function AnnotationsPanel({
                 )}
               </div>
               {renderBody(t, c)}
+              {renderReactions(t, c)}
             </li>
           ))}
         </ul>
@@ -412,7 +459,9 @@ export function AnnotationsPanel({
           <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
           <span>
             Resolved by{" "}
-            <span className="font-medium">{t.resolvedBy}</span>
+            <span className="font-medium" title={t.resolvedBy}>
+              {displayNameFor(t.resolvedBy, members)}
+            </span>
             {t.resolvedAt && <> · {when(t.resolvedAt)}</>}
           </span>
         </div>

@@ -71,6 +71,7 @@ import {
   HOOTIE_OPEN_EVENT,
   draftAfterOpen,
   draftOfOpenEvent,
+  starterOfOpenEvent,
   hootieScopeLabel,
 } from "@/lib/hootie-panel";
 
@@ -207,6 +208,8 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
   // Home's briefing (PO-1654): did Hootie speak first, and what it named.
   const [briefed, setBriefed] = useState<{ on: boolean | null; known: Set<string> }>({ on: null, known: new Set() });
   const [draft, setDraft] = useState("");
+  // A Memory starter picked in Setup › Memory: sent once, with the next message.
+  const starterRef = useRef<string | null>(null);
   // Opened from elsewhere (the welcome screen's tile, the empty Apps row);
   // a question in the event goes into the box, unsent (PO-1615).
   useEffect(() => {
@@ -215,6 +218,7 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
       setOpen(true);
       const q = draftOfOpenEvent(e);
       if (q) setDraft((cur) => draftAfterOpen(cur, q));
+      starterRef.current = starterOfOpenEvent(e);
     };
     window.addEventListener(HOOTIE_OPEN_EVENT, onOpen);
     return () => window.removeEventListener(HOOTIE_OPEN_EVENT, onOpen);
@@ -345,10 +349,12 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
     const ref = about?.ref ?? (subject ? { action: "app" as const, nest_id: subject.nestId, node_id: subject.nodeId } : undefined);
     const ctrl = new AbortController();
     abortRef.current = ctrl;
+    const memoryStarter = nestId ? starterRef.current : null;
+    starterRef.current = null;
     try {
       await chatWithHootie(
         nestId,
-        { message, node_id: nodeId, history, ...(ref && !nestId ? { ref } : {}) },
+        { message, node_id: nodeId, history, ...(ref && !nestId ? { ref } : {}), ...(memoryStarter ? { memory_starter: memoryStarter } : {}) },
         {
           delta: (text) =>
             setMessages((prev) =>
@@ -712,11 +718,30 @@ function PickNest({
   nests: NestOption[];
   onPick: (n: NestOption) => void;
 }) {
+  // po-1590: filter the list as you type; Enter picks the first match.
+  const [q, setQ] = useState("");
+  const shown = nests.filter((n) => n.name.toLowerCase().includes(q.trim().toLowerCase()));
   return (
     <div className="flex-1 overflow-y-auto px-4 py-4 text-sm">
       <p className="mb-3 text-muted-foreground">
         {name} answers about one nest at a time. Which one?
       </p>
+      {nests.length > 1 && (
+        <input
+          type="search"
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && shown[0]) onPick(shown[0]);
+          }}
+          placeholder="Find a nest"
+          aria-label="Find a nest"
+          autoFocus
+          data-testid="hootie-nest-search"
+          className="mb-2 h-8 w-full rounded-md border border-input bg-background px-2.5 text-sm placeholder:text-muted-foreground"
+        />
+      )}
+      {nests.length > 0 && shown.length === 0 && <p className="px-2 py-1.5 text-muted-foreground">No nest matches.</p>}
       {nests.length === 0 ? (
         // PO-1853 EX-8: Hootie's first open with no nest says what to do first.
         <EmptyState
@@ -728,7 +753,7 @@ function PickNest({
         />
       ) : (
         <ul className="space-y-1" data-testid="hootie-nest-list">
-          {nests.map((n) => (
+          {shown.map((n) => (
             <li key={n.id}>
               <button
                 type="button"

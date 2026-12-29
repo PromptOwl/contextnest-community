@@ -18,7 +18,7 @@
  * from the same rule as before — free text, never what the change is aimed
  * at — and a field that names a person is aimed at them, so it is fixed.
  */
-import { changesAccess, toolTitle, TOOL_CLASSIFICATION } from "../mcp/annotations.js";
+import { actionTitle, changesAccess, toolTitle, TOOL_CLASSIFICATION } from "../mcp/annotations.js";
 import type { ConfirmAction } from "./cards.js";
 import { PIN_WORDS, ROLE_WORDS } from "../shared/glossary-words.js";
 
@@ -37,6 +37,8 @@ export interface PresentInput {
   /** An email → that person's name, from the people this person can
    *  @mention; null keeps the email (never an invented name). */
   personOf: (email: string) => string | null;
+  /** The rows for arguments that hold the tool's own ids (`ownIds`), by argument. */
+  own?: Record<string, Array<Pick<Field, "key" | "label" | "value">>>;
   /** A tool on an outside server: its arguments are its own, so none is
    *  hidden and no product tool's wording applies, whatever its name. */
   outside?: boolean;
@@ -200,7 +202,9 @@ export function presentAction(p: PresentInput & { removes?: boolean }): Presente
   // tool those are its arguments, and every argument that runs gets a row.
   const ours = !p.outside && (Object.hasOwn(OPS, p.tool) || Object.hasOwn(TOOL_CLASSIFICATION, p.tool) || p.tool === "send_message");
   const op = ours ? (OPS[p.tool] ?? {}) : {};
-  const hide = new Set(ours ? [...HIDDEN, ...(op.hide ?? [])] : []);
+  // A title that names the action takes the place of the action's row.
+  const byAction = ours ? actionTitle(p.tool, p.args) : undefined;
+  const hide = new Set(ours ? [...HIDDEN, ...(op.hide ?? []), ...(byAction ? ["action"] : [])] : []);
   const fields: Field[] = [];
   const labelOf = (key: string) => {
     const l = op.labels?.[key];
@@ -208,6 +212,15 @@ export function presentAction(p: PresentInput & { removes?: boolean }): Presente
   };
   for (const [key, v] of Object.entries(p.args)) {
     if (hide.has(key) || v === undefined || v === "") continue;
+    if (p.own && Object.hasOwn(p.own, key)) {
+      fields.push(...p.own[key].map((row) => ({ ...row, editable: false })));
+      continue;
+    }
+    const words = ours && Object.hasOwn(TOOL_CLASSIFICATION, p.tool) ? TOOL_CLASSIFICATION[p.tool].argWords?.[key] : undefined;
+    if (words) {
+      fields.push({ key, label: words.label, value: words.value ? words.value(v) : valueOf(v, p, key), editable: false });
+      continue;
+    }
     if (typeof v === "boolean") {
       fields.push({ key, label: labelOf(key), value: v ? "Yes" : "No", editable: false });
       continue;
@@ -231,7 +244,7 @@ export function presentAction(p: PresentInput & { removes?: boolean }): Presente
   // The target first, then what changes.
   const order = (f: Field) => (["id", "node", "node_id", "title"].includes(f.key) ? 0 : 1);
   fields.sort((a, b) => order(a) - order(b));
-  const title = op.title?.(p.args, p) || toolTitle(p.tool);
+  const title = op.title?.(p.args, p) || byAction || toolTitle(p.tool);
   const where = p.nestName ?? "this nest";
   const caution = changesAccess(p.tool, p.args) ? (op.caution?.(p.args, p, where) ?? ACCESS_FALLBACK(where)) : undefined;
   return { title, fields, ...(caution ? { caution } : {}) };

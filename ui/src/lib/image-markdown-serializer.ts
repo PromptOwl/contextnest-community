@@ -29,8 +29,9 @@ export interface ImageMarkdownState {
 export interface ImageMarkdownNode {
   attrs: {
     src: string;
-    alt?: string | null;
-    title?: string | null;
+    // TipTap's fromString turns "390" into 390 and "true" into true (PO-1890).
+    alt?: string | number | boolean | null;
+    title?: string | number | boolean | null;
   };
 }
 
@@ -38,11 +39,13 @@ export function serializeImageNode(
   state: ImageMarkdownState,
   node: ImageMarkdownNode,
 ): void {
-  const alt = state.esc(node.attrs.alt || "");
+  const { alt: rawAlt, title: rawTitle } = node.attrs;
+  const alt = state.esc(rawAlt == null ? "" : String(rawAlt));
   const src = node.attrs.src.replace(/[()]/g, "\\$&");
-  const title = node.attrs.title
-    ? ` "${node.attrs.title.replace(/"/g, '\\"')}"`
-    : "";
+  const title =
+    rawTitle == null || rawTitle === ""
+      ? ""
+      : ` "${String(rawTitle).replace(/"/g, '\\"')}"`;
   state.write(`![${alt}](${src}${title})`);
   state.closeBlock(node);
 }

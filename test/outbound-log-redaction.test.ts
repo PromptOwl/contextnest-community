@@ -76,6 +76,32 @@ describe("message log redaction", () => {
     const s = 'Alice mentioned you in "Q3 plan" — https://nest.example.com/nests/n1/doc?view=raw. Basic setup done. Basic Configuration.';
     expect(redact(s)).toBe(s);
   });
+
+  describe("secret shapes in document text (PO-1891)", () => {
+    it.each([
+      ["EX-1 Stripe-style key", "pay with sk_live_51HxAbCdEfGhIjKlMnOpQr", "51HxAbCdEfGhIjKlMnOpQr"],
+      ["EX-2 PEM private key", "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA7x\n-----END RSA PRIVATE KEY-----", "MIIEpAIBAAKCAQEA7x"],
+      ["EX-3 JWT", "token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc123def456", "eyJzdWIiOiIxIn0"],
+      ["EX-4 Google API key", "maps AIzaSyA1b2C3d4E5f6G7h8I9j0KlMnOpQrStUvW", "SyA1b2C3d4E5f6G7h8I9j0KlMnOpQrStUvW"],
+    ])("%s is replaced", (_name, text, leak) => {
+      expect(redact(text)).not.toContain(leak);
+    });
+
+    it("EX-5 a connection-string password is replaced; user and host stay", () => {
+      expect(redact("postgres://admin:S3cretPass@db:5432/app")).toBe("postgres://admin:[REDACTED]@db:5432/app");
+    });
+
+    it("EX-6 a name: value or NAME=value line keeps the name", () => {
+      expect(redact("password: hunter22")).toBe("password: [REDACTED]");
+      expect(redact("API_KEY=abc123xyz")).toBe("API_KEY=[REDACTED]");
+    });
+
+    it("EX-7 ordinary prose is unchanged", () => {
+      for (const s of ["Password: use SSO", "the token is in the vault", "Basic setup", "secret: none"]) {
+        expect(redact(s)).toBe(s);
+      }
+    });
+  });
 });
 
 describe("via_proxy", () => {

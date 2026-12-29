@@ -89,8 +89,12 @@ export function stageStyle(
   return (key && rules?.stage_styles?.[key]) || {};
 }
 
-/** `in-review` → `In review`. */
+/** Stage values whose words a slug can't spell. */
+const STAGE_WORDS: Record<string, string> = { todo: "To do" };
+
+/** `in-review` → `In review`, `todo` → `To do`. */
 export const stageLabel = (v: string): string => {
+  if (STAGE_WORDS[v.toLowerCase()]) return STAGE_WORDS[v.toLowerCase()]!;
   const s = v.replace(/[-_]+/g, " ").trim();
   return s ? s[0]!.toUpperCase() + s.slice(1) : v;
 };

@@ -278,7 +278,7 @@ Community writes the file **only through the engine's `setStructure`**. It rewri
 
 **Prerequisites from the engine** (upstream, before this phase):
 1. A released engine version that carries the feature: the first release with PromptOwl/ContextNest#183 (merged into `development`), a **major** bump (`9c7c9df`). The pin is `^2.12.0` today. The version number is set at release; check `npm view @promptowl/contextnest-engine version` and read that release's breaking changes before bumping.
-2. `setStructure` must create a minimal `config.yaml` when a vault has none. Imported nests (`createImportedNest`, `FlatNestStorage`) may not have one. *Built:* until it does, `PUT` refuses such a nest with a 400 that names the problem (never the vault's path).
+2. `setStructure` must create a minimal `config.yaml` when a vault has none. Imported nests (`createImportedNest`, `FlatNestStorage`) may not have one. *Built:* engine 3.8.0 does this when the host passes the nest's name (`setStructure(storage, rules, { name })`), and `PUT` passes it.
 3. *Built differently:* the GET route renders the saved rule blocks as YAML itself (`js-yaml`, presentation only), so `context_structure` did not need a `yaml` field. The engine does export `structureReport(storage, rules)` (engine round 22), so a draft is judged against the nest's content by the engine's own report, not a copy of it.
 
 ### 6.2 REST

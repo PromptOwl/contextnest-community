@@ -72,6 +72,12 @@ export function hasTaskFieldsPatch(p: TaskFieldsPatch): boolean {
 
 /** Read the board fields off stored metadata, dropping anything malformed so a
  *  hand-edited vault can't hand clients a shape they don't expect. */
+/** The stored `node_index.assignee` key (PO-2058): JS-lowercased, so the
+ *  column, the backfill and My Work's check all compare the same value. */
+export function assigneeKeyOf(metadata: unknown): string | null {
+  return taskFieldsOf(metadata).assignee?.toLowerCase() ?? null;
+}
+
 export function taskFieldsOf(metadata: unknown): TaskFields {
   const m = (metadata && typeof metadata === "object" ? metadata : {}) as Record<
     string,
@@ -107,8 +113,8 @@ export interface TaskFieldsContext {
   nodeId: string | null;
   /** Lower-cased emails of everyone on the nest's roster. */
   roster: () => Promise<Set<string>>;
-  /** Whether a node id exists in this nest. */
-  nodeExists: (id: string) => Promise<boolean>;
+  /** The parent exists and the writer can read it. */
+  parentReadable: (id: string) => Promise<boolean>;
   /** Parent of a node, for cycle detection; null at the top. */
   parentOf: (id: string) => Promise<string | null>;
   now: string;
@@ -178,9 +184,9 @@ export async function applyTaskFields(
     const next = patch.parent === null || patch.parent === "" ? null : String(patch.parent);
     if (next !== null) {
       if (next === ctx.nodeId) throw new ValidationError("a node can't be its own parent");
-      if (!(await ctx.nodeExists(next))) {
-        throw new ValidationError(`parent ${next} doesn't exist in this nest`);
-      }
+      // One answer for "no such document" and "not one you can read", so a
+      // parent can't be used to find out what exists.
+      if (!(await ctx.parentReadable(next))) throw new ValidationError("parent not found");
       // Walk up from the new parent: reaching this node means a cycle. Bounded
       // so a corrupt chain can't spin forever.
       if (ctx.nodeId) {

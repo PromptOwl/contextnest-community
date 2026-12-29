@@ -248,3 +248,18 @@ it("leaves no ghost behind when the draft is deleted", async () => {
   );
   expect((await drafts(alice)).some((d: any) => d.node_id === nodeId)).toBe(false);
 });
+
+it("po-1797: a direct-message conversation is not a draft, and not in the count", async () => {
+  process.env.TEAM_CHAT_ENABLED = "true";
+  try {
+  expect((await jsonRequest(app, "POST", `/nests/${aliceNest}/collaborators`, { email: bob.email, permission: "read" }, alice.apiKey)).status).toBeLessThan(300);
+  const dm = await jsonRequest(app, "POST", `/nests/${aliceNest}/conversations`, { members: [bob.email] }, alice.apiKey);
+  expect(dm.status, JSON.stringify(dm.data)).toBeLessThan(300);
+  const convId = dm.data.conversation.id as string;
+  const { data } = await jsonRequest(app, "GET", "/me/drafts", undefined, alice.apiKey);
+  expect(data.drafts.some((d: any) => d.node_id === convId || String(d.node_id).includes("conversations/"))).toBe(false);
+  expect(data.pagination.total).toBe(data.drafts.length);
+  } finally {
+    delete process.env.TEAM_CHAT_ENABLED;
+  }
+});

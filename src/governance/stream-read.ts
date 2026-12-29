@@ -85,9 +85,12 @@ export async function streamForCaller(opts: {
   facets?: boolean;
   items?: boolean;
   onlyNest?: string;
+  /** An app signed in with OAuth: the nests the person reads as a member,
+   *  never the server admin's commons (PO-1969 SF-10). */
+  asMember?: boolean;
 }): Promise<StreamPage> {
   const nests = new Map<string, string>();
-  for (const n of await listVisibleNests(opts.userId, { readable: true })) {
+  for (const n of await listVisibleNests(opts.userId, { readable: true, asMember: opts.asMember })) {
     if (!opts.onlyNest || n.id === opts.onlyNest) nests.set(n.id, n.name ?? n.id);
   }
   return getDocStream({

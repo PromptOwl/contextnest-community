@@ -31,17 +31,25 @@ export interface AnnotationAnchor {
   after: string;
 }
 
+import type { ReactionView } from "../channels/message-extras.js";
+
 export interface AnnotationComment {
   id: string;
   author: string; // email
   body: string;
   createdAt: string;
+  /** Only `via_view`, and only for nest members: the live view whose app
+   *  posted it (PO-1894). */
+  client?: { via_view: string };
   /** The agent run that posted it, when one did (migration 060). */
   runId?: string;
   /** When its author last edited it. */
   editedAt?: string;
   /** A channel message that was deleted (migration 097): the body is "". */
   deleted?: true;
+  /** Reactions on this comment, as the viewer sees them (po-1223). Absent for
+   *  someone who reads the nest only through its visibility. */
+  reactions?: ReactionView[];
 }
 
 export type ThreadStatus = "open" | "resolved";

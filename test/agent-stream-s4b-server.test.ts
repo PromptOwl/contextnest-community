@@ -150,6 +150,9 @@ beforeAll(async () => {
   }
   const plan = await jsonRequest(app, "POST", `/nests/${nestId}/nodes`, { title: "Launch Plan", content: "# Plan" }, owner.apiKey);
   expect(plan.status, JSON.stringify(plan.data)).toBe(201);
+  // PO-1568: published, so read members and read grantees reach its threads.
+  await jsonRequest(app, "POST", `/nests/${nestId}/nodes/nodes/launch-plan/submit-review`, {}, alice.apiKey);
+  expect((await jsonRequest(app, "POST", `/nests/${nestId}/nodes/nodes/launch-plan/approve`, {}, owner.apiKey)).status).toBe(200);
   for (const [u, target] of [
     [bob, "nodes/launch-plan"],
     [carl, GENERAL],
@@ -278,6 +281,9 @@ describe("AC-CH-04 (2026-11-09 rule): people added to the nest post; nobody else
     }
     // Documents keep the flat store.
     await jsonRequest(app, "POST", `/nests/${nestId}/nodes`, { title: "Flat Doc", content: "x" }, owner.apiKey);
+    // PO-1568: published, so the read member reaches it.
+    await jsonRequest(app, "POST", `/nests/${nestId}/nodes/nodes/flat-doc/submit-review`, {}, alice.apiKey);
+    await jsonRequest(app, "POST", `/nests/${nestId}/nodes/nodes/flat-doc/approve`, {}, owner.apiKey);
     expect((await jsonRequest(app, "POST", `/nests/${nestId}/nodes/nodes/flat-doc/comments`, { body: "fine here" }, rita.apiKey)).status).toBe(201);
   });
 
@@ -653,6 +659,9 @@ describe("AC-UX-11: promote takes a title and summary, and never duplicates", ()
   it("AC-UX-11 a promoted post says so on the timeline", async () => {
     const t = await open(alice, "Mark me promoted");
     const r = await promote(alice, t.id, { kind: "decision", title: "Marked promoted" });
+    // PO-1568: published, so the read member sees the marker.
+    await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${r.data.node.id}/submit-review`, {}, alice.apiKey);
+    await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${r.data.node.id}/approve`, {}, owner.apiKey);
     const tl = await timeline(rita, "general", "?limit=200");
     const p = tl.data.posts.find((x: any) => x.id === t.id);
     expect(p.promoted).toEqual([{ kind: "decision", node_id: r.data.node.id, title: "Marked promoted" }]);

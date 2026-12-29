@@ -9,9 +9,9 @@ import { v4 as uuid } from "uuid";
 import { getDb } from "../db/client.js";
 import { isSuperAdmin } from "./access-service.js";
 import { ConflictError, ValidationError } from "../shared/errors.js";
-import { buildTitleMap, nestName, docLink } from "./title-resolver.js";
-import { sendEmailToRecipient } from "../notify/email.js";
+import { buildTitleMap } from "./title-resolver.js";
 import { resolveNestAccess, resolveNestPermission } from "../shared/access.js";
+import { requestAccessCache } from "../shared/request-cache.js";
 import { resolveTeamRolesForUser } from "./teams-service.js";
 import { nestAllowsSelfApprove } from "../nests/service.js";
 import { personalNestRefusal, surfacesPersonalOwner, type PersonalNestOwner } from "../surfaces/draft-visibility.js";
@@ -31,7 +31,7 @@ function personalVerdict(owner: PersonalNestOwner, userEmail: string): Permissio
     : { allowed: false, reason: personalNestRefusal(owner), role: "viewer" };
 }
 import { config, isEmailish } from "../config.js";
-import { assertCanGrant, stewardClass } from "../auth/seats.js";
+import { assertCanGrant, stewardClass, type BillingClass, type GrantChange } from "../auth/seats.js";
 import { resolveNodeGrant } from "./grants-service.js";
 import {
   type EffectiveRole,
@@ -377,7 +377,7 @@ export async function createStewardRecord(params: {
     }
 
     const userRow = await db.get(
-      "SELECT id FROM users WHERE email = ?",
+      "SELECT id FROM users WHERE LOWER(email) = LOWER(?)",
       [email],
     ) as { id: string } | undefined;
     await assertCanGrant([{ userId: userRow?.id, next: stewardClass(user.role ?? "reviewer"), email, nestId: params.nestId }]);
@@ -415,9 +415,11 @@ export async function createStewardRecord(params: {
     [params.nestId],
   );
 
-  // Email each newly-assigned steward that they now hold the role — best-effort
-  // (a dead SMTP must never fail the assignment; skips silently when the email
-  // connector is unconfigured). Resolve the nest name + link once for the batch.
+  // Tell each newly-assigned steward they now hold the role: an inbox row
+  // (`steward`), which the email gate puts in their digest (prd-s4 §3.1).
+  // subject_id is the document for a document-scope role, so the row links
+  // to it and drops if they lose it; empty for a tag or the whole nest.
+  // Best-effort: a failed notice never fails the assignment.
   if (results.length > 0) {
     let scopeLabel: string;
     if (params.scope === "document") {
@@ -430,18 +432,18 @@ export async function createStewardRecord(params: {
     } else {
       scopeLabel = "the whole nest";
     }
-    const shareNestName = await nestName(params.nestId);
-    const link = docLink(params.nestId, undefined, params.baseUrl);
+    const { insertNotification } = await import("../notify/inbox.js");
     for (const s of results) {
-      void sendEmailToRecipient(s.userEmail, {
-        status: "steward",
-        docTitle: shareNestName,
-        path: shareNestName,
-        permission: s.role,
-        scopeLabel,
-        by: params.assignedBy || undefined,
-        link,
-      }, { nestId: params.nestId });
+      await insertNotification(
+        {
+          nestId: params.nestId,
+          userEmail: s.userEmail,
+          kind: "steward",
+          subjectId: params.scope === "document" ? nodePattern! : "",
+          message: `You are now a ${s.role} for ${scopeLabel}.`,
+        },
+        { from: params.assignedBy || null },
+      ).catch((err) => console.error("[stewards] steward notice failed", params.nestId, err));
     }
   }
 
@@ -629,12 +631,20 @@ async function resolve(nestId: string, nodeId: string): Promise<ResolveResult> {
 // effective-role array. See roles.ts for the vocabulary and capability map.
 
 async function userIdForEmail(email: string): Promise<string | undefined> {
-  const db = getDb();
-  const row = await db.get(
-    "SELECT id FROM users WHERE LOWER(email) = LOWER(?)",
-    [email],
-  ) as { id: string } | undefined;
-  return row?.id;
+  // Once per request (PO-2078): role checks across many nests ask the same
+  // address each time. The memo drops on any write (request-cache.ts).
+  const memo = requestAccessCache();
+  const key = `user-id\u0000${email.toLowerCase()}`;
+  const hit = memo?.get(key) as Promise<string | undefined> | undefined;
+  if (hit) return hit;
+  const fresh = (async () => {
+    const row = (await getDb().get("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", [email])) as { id: string } | undefined;
+    return row?.id;
+  })();
+  memo?.set(key, fresh);
+  // A failed lookup is not remembered.
+  fresh.catch(() => { if (memo?.get(key) === fresh) memo.delete(key); });
+  return fresh;
 }
 
 /** Distinct active steward roles a user holds anywhere on the nest. */
@@ -724,16 +734,14 @@ export async function resolveNestWideRoles(
   // A sealed personal nest gives a server admin nothing (Misha, 2026-11-01).
   if (isSuperAdmin(userEmail) && !(await sealedAgainstEmail(nestId, userEmail))) roles.add("admin");
 
-  const owner = await getNestOwnerEmail(nestId);
-  if (owner && owner.toLowerCase() === userEmail.toLowerCase()) {
-    roles.add("owner");
-  }
-
-  // resolveNestPermission also yields the public-visibility 'read' fallback,
-  // so public readers resolve to viewer.
+  // The access row (memoised per request) answers ownership too, so no
+  // separate owner lookup per nest (PO-2078). It also yields the
+  // public-visibility 'read' fallback, so public readers resolve to viewer.
   const userId = await userIdForEmail(userEmail);
   if (userId) {
-    const collabRole = collabPermToRole(await resolveNestPermission(nestId, userId));
+    const access = await resolveNestAccess(nestId, userId);
+    if (access.ownerId === userId) roles.add("owner");
+    const collabRole = collabPermToRole(access.permission);
     if (collabRole) roles.add(collabRole);
 
     // Team roles are added raw, NOT flattened through collabPermToRole, which
@@ -753,12 +761,14 @@ export async function resolveNestWideRoles(
 export async function stewardCoverageForUser(
   nestId: string,
   userEmail: string,
+  /** po-1568: only rows with one of these roles (editor/reviewer coverage). */
+  opts: { roles?: string[] } = {},
 ): Promise<{ nestWide: boolean; nodeIds: Set<string> }> {
   const db = getDb();
   const rows = (await db.all(
     `SELECT scope, node_pattern, tag_name FROM stewards
-       WHERE nest_id = ? AND is_active = 1 AND LOWER(user_email) = LOWER(?)`,
-    [nestId, userEmail],
+       WHERE nest_id = ? AND is_active = 1 AND LOWER(user_email) = LOWER(?)${opts.roles?.length ? ` AND role IN (${opts.roles.map(() => "?").join(", ")})` : ""}`,
+    [nestId, userEmail, ...(opts.roles ?? [])],
   )) as { scope: string; node_pattern: string | null; tag_name: string | null }[];
 
   const nodeIds = new Set<string>();
@@ -1246,18 +1256,27 @@ export async function syncFromConfig(
   const db = getDb();
   let count = 0;
 
-  // PO-1864: a steward from the file is a grant like any other. Ask to confirm
-  // a billed role and refuse past the plan, before anything changes.
-  const entries = [
+  // PO-1864, po-1807: a steward from the file is a grant like any other. Ask to
+  // confirm a seat and refuse past the plan before anything changes, so a refused
+  // sync leaves the roster as it was. `from` is the person's current steward level
+  // here (unset when they are not on the roster), so re-syncing a file raises nothing.
+  const current = (await db.all(
+    "SELECT LOWER(user_email) AS email, role FROM stewards WHERE nest_id = ? AND is_active = 1",
+    [nestId],
+  )) as Array<{ email: string; role: string }>;
+  const held = new Map<string, BillingClass>();
+  for (const r of current) if (held.get(r.email) !== "user") held.set(r.email, stewardClass(r.role));
+  const all = [
     ...(config.nest ?? []),
     ...Object.values(config.tags ?? {}).flat(),
     ...Object.values(config.documents ?? {}).flat(),
   ];
-  const changes = [];
-  for (const entry of entries) {
+  const changes: GrantChange[] = [];
+  for (const entry of all) {
     const email = entry.email.toLowerCase();
-    const user = (await db.get("SELECT id FROM users WHERE LOWER(email) = ?", [email])) as { id: string } | undefined;
-    changes.push({ userId: user?.id, next: stewardClass(entry.role || "reviewer"), email, nestId });
+    const u = (await db.get("SELECT id FROM users WHERE LOWER(email) = ?", [email])) as { id: string } | undefined;
+    const raw = (entry.role || "reviewer") as string;
+    changes.push({ userId: u?.id, email, next: stewardClass(raw === "admin" ? "reviewer" : raw), from: held.get(email), nestId });
   }
   await assertCanGrant(changes);
 
@@ -1281,7 +1300,7 @@ export async function syncFromConfig(
     for (const entry of entries) {
       // Look up user by email
       const user = await db.get(
-        "SELECT id FROM users WHERE email = ?",
+        "SELECT id FROM users WHERE LOWER(email) = LOWER(?)",
         [entry.email],
       ) as { id: string } | undefined;
 

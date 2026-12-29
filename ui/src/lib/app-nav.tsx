@@ -31,6 +31,9 @@ export interface AppNav {
   /** A change My Work should open beside its list on arrival (from a link to
    *  a nest's old Review tab, or See changes on a document). */
   initialReview?: { nestId: string; nodeId: string } | null;
+  /** My Work names the change it opened, so the URL and Back follow it
+   *  (PO-1825). `replace`: no Back stop (a change the page opened by itself). */
+  selectReview?: (rev: { nestId: string; nodeId: string } | null, opts?: { replace?: boolean }) => void;
   /** A nest's chat, in-app, at a channel or conversation, with a thread
    *  expanded and one message in it highlighted when given (a mention). */
   openChannel: (nestId: string, nestName: string, channel?: string | null, thread?: string | null, message?: string | null) => void;

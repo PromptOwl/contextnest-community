@@ -10,7 +10,7 @@ import { setupTestEnv, createTestApp, registerUser, jsonRequest, resetAuthRateLi
 type U = { apiKey: string; userId: string; email: string };
 const OWNER = "tst-seatbp-owner@promptowl.ai";
 const mail = (w: string) => `tst-seatbp-${w}@promptowl.ai`;
-const PLAN = { plan: "self_hosted", maxUsers: 30, maxAccountOwners: null, maxSubscribers: null };
+const PLAN = { plan: "self_hosted", maxUsers: 30, maxAccountOwners: null };
 
 let env: ReturnType<typeof setupTestEnv> | null = null;
 let app: any;

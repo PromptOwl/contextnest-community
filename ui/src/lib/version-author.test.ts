@@ -84,9 +84,9 @@ describe("lastEditParts (the document byline)", () => {
     ).toEqual({ human: "Misha", agent: "mkt-amplifier" });
   });
 
-  it("falls back to the email, and leaves the agent out when none", () => {
+  it("falls back to the part before the at sign (po-1882), and leaves the agent out when none", () => {
     expect(lastEditParts({ edited_by: "sam@x.com" }, people)).toEqual({
-      human: "sam@x.com",
+      human: "sam",
       agent: null,
     });
   });

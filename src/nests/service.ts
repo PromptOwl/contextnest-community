@@ -10,7 +10,7 @@ import { resolveNestPath } from "../shared/paths.js";
 import { trackEvent } from "../telemetry/tracker.js";
 import { isLicenseAdminUserId } from "../auth/license.js";
 import { revokeAllHeadlessKeys } from "../auth/headless.js";
-import { isServerAdminUserId, parseOrgDomains } from "../shared/access.js";
+import { contentPermission, isServerAdminUserId, parseOrgDomains, resolveNestAccess } from "../shared/access.js";
 import { ANON_USER_ID } from "../shared/constants.js";
 import { ValidationError, ForbiddenError } from "../shared/errors.js";
 import { assertNotSystemNest, SYSTEM_NEST_SETTING } from "./system-nest-guard.js";
@@ -19,7 +19,10 @@ import { normalizeTag } from "../governance/tag-index-service.js";
 import { forgetAccessLogSetting, readAccessLogSetting } from "../governance/access-log.js";
 import { rm } from "fs/promises";
 import type { Nest } from "../shared/types.js";
-import { bareTag, defaultTaskRules, doneTagSet, newNestTaskRules, parseTaskRules, serializeTaskRules, tagNamespace, type TaskRules } from "../nodes/task-rules.js";
+import { jsonTextValues, suffixOf } from "../db/sql.js";
+import { ARCHIVED_LIKE, DERIVED_ANNOTATIONS_SUFFIX } from "../nodes/node-index.js";
+import { bareTag, defaultTaskRules, doneTagSet, newNestTaskRules, parseTaskRules, serializeTaskRules, stageNamespaceOf, tagNamespace, withStageFlowFrom, type TaskRules } from "../nodes/task-rules.js";
+import { purgeEmailRows } from "../email-nest/schema-ddl.js";
 
 /**
  * On-disk storage root for a nest. Resolution lives in `shared/paths.ts`
@@ -27,6 +30,47 @@ import { bareTag, defaultTaskRules, doneTagSet, newNestTaskRules, parseTaskRules
  * for backward compatibility with existing importers (e.g. `nodes/engine.ts`).
  */
 export { resolveNestPath };
+
+/**
+ * Document count and newest version time per nest, for the dashboard and the
+ * MCP nest index. Same rules as the stream's DOCUMENTS_ONLY_SQL and
+ * NOT_ARCHIVED_SQL, but the archived and channel sets are read once and joined:
+ * per-row EXISTS let Postgres probe node_index once per document (PO-2025).
+ */
+export async function documentCountsByNest(
+  nestIds: string[],
+): Promise<Map<string, { count: number; lastActivity: string | null }>> {
+  const out = new Map<string, { count: number; lastActivity: string | null }>();
+  if (nestIds.length === 0) return out;
+  const db = getDb();
+  const ids = JSON.stringify(nestIds);
+  const rows = (await db.all(
+    `SELECT d.nest_id AS nest_id,
+            COUNT(CASE
+              WHEN ${suffixOf(db, "d.node_id", DERIVED_ANNOTATIONS_SUFFIX.length)} <> ?
+               AND d.node_id NOT LIKE 'nodes/conversations/%'
+               AND NOT (d.node_id LIKE 'nodes/channels/%' AND d.node_id NOT LIKE 'nodes/channels/%/%'
+                        AND ch.node_id IS NOT NULL)
+               AND arc.node_id IS NULL
+              THEN 1 END) AS c,
+            MAX(d.last_activity) AS last_activity
+       FROM (SELECT nest_id, node_id, MAX(created_at) AS last_activity
+               FROM node_versions
+              WHERE nest_id IN (${jsonTextValues(db)})
+              GROUP BY nest_id, node_id) d
+       LEFT JOIN (SELECT nest_id, node_id FROM node_index
+                   WHERE nest_id IN (${jsonTextValues(db)}) AND frontmatter_json LIKE ?) arc
+         ON arc.nest_id = d.nest_id AND arc.node_id = d.node_id
+       LEFT JOIN (SELECT DISTINCT nest_id, node_id FROM node_tag_index
+                   WHERE nest_id IN (${jsonTextValues(db)}) AND tag_name = 'channel') ch
+         ON ch.nest_id = d.nest_id AND ch.node_id = d.node_id
+      GROUP BY d.nest_id`,
+    [DERIVED_ANNOTATIONS_SUFFIX, ids, ids, ARCHIVED_LIKE, ids],
+  )) as Array<{ nest_id: string; c: number | string; last_activity: string | null }>;
+  // Number(): Postgres returns COUNT as a bigint string.
+  for (const r of rows) out.set(r.nest_id, { count: Number(r.c), lastActivity: r.last_activity });
+  return out;
+}
 
 /**
  * True when the nest was imported from a folder. Imported nests use flat
@@ -606,6 +650,11 @@ export async function nestDoneTags(nestId: string): Promise<string[]> {
  * stage group). Private boards don't get a say in what done means for everyone.
  */
 export async function nestDoneTagSet(nestId: string): Promise<Set<string>> {
+  return (await nestDoneTagSetAndRules(nestId)).done;
+}
+
+/** nestDoneTagSet and the task rules it reads, for a caller that needs both. */
+export async function nestDoneTagSetAndRules(nestId: string): Promise<{ done: Set<string>; rules: TaskRules }> {
   const [doneTags, rules, boards] = await Promise.all([
     nestDoneTags(nestId),
     nestTaskRules(nestId),
@@ -614,8 +663,8 @@ export async function nestDoneTagSet(nestId: string): Promise<Set<string>> {
     ]) as Promise<Array<{ config_json: string }>>,
   ]);
   const namespaces = new Set<string>();
-  const stage = tagNamespace(rules.default_stage_tag) ?? rules.exclusive_namespaces[0];
-  if (stage) namespaces.add(stage.toLowerCase());
+  const stage = stageNamespaceOf(rules);
+  if (stage) namespaces.add(stage);
   for (const b of boards) {
     try {
       const c = JSON.parse(b.config_json);
@@ -625,7 +674,7 @@ export async function nestDoneTagSet(nestId: string): Promise<Set<string>> {
       /* unparseable config: the board adds no namespace */
     }
   }
-  return doneTagSet(doneTags, [...namespaces]);
+  return { done: doneTagSet(doneTags, [...namespaces]), rules };
 }
 
 export async function setDoneTags(nestId: string, tags: string[]): Promise<void> {
@@ -651,6 +700,43 @@ export async function nestTaskRules(nestId: string): Promise<TaskRules> {
     return defaultTaskRules(row.name);
   }
   return parseTaskRules(row?.task_rules);
+}
+
+/** Write a minimal `.context/config.yaml` (version 1, the nest's name) into a
+ *  nest that has none — imports and older nests lack it. Never touches an
+ *  existing file. True when it wrote one. */
+export async function ensureNestConfig(nestId: string, storage: NestStorage): Promise<boolean> {
+  if (await storage.readConfig()) return false;
+  const row = (await getDb().get("SELECT name FROM nests WHERE id = ?", [nestId])) as { name: string } | undefined;
+  await storage.writeConfig({ version: 1, name: row?.name ?? "Nest" } as Parameters<NestStorage["writeConfig"]>[0]);
+  return true;
+}
+
+/** Give a nest whose task rules have no stage flow one built from the stage
+ *  tags it already uses (`withStageFlowFrom`). Writes only if the rules did not
+ *  change meanwhile, so an owner's save is never overwritten. True when stored. */
+export async function fillStageFlow(nestId: string, opts: { orDefault?: boolean } = {}): Promise<boolean> {
+  const db = getDb();
+  const row = (await db.get("SELECT task_rules FROM nests WHERE id = ?", [nestId])) as
+    | { task_rules: string | null }
+    | undefined;
+  if (!row) return false;
+  const used = (await db.all(
+    "SELECT DISTINCT tag_name FROM node_tag_index WHERE nest_id = ? AND tag_name LIKE 'stage:%'",
+    [nestId],
+  )) as Array<{ tag_name: string }>;
+  const next = withStageFlowFrom(
+    await nestTaskRules(nestId),
+    used.map((r) => r.tag_name.slice("stage:".length)),
+    opts,
+  );
+  if (!next) return false;
+  const res = await db.run("UPDATE nests SET task_rules = ? WHERE id = ? AND COALESCE(task_rules, '') = ?", [
+    serializeTaskRules(next),
+    nestId,
+    row.task_rules ?? "",
+  ]);
+  return (res?.changes ?? 0) > 0;
 }
 
 /** Write the default rules into a nest that has none, so its prefix stays put
@@ -1208,7 +1294,7 @@ async function listSharedNestsRaw(userId: string): Promise<Nest[]> {
  */
 async function listVisibleNestsRaw(
   userId: string,
-  opts: { readable?: boolean } = {},
+  opts: { readable?: boolean; asMember?: boolean } = {},
 ): Promise<Nest[]> {
   const db = getDb();
 
@@ -1217,8 +1303,9 @@ async function listVisibleNestsRaw(
   // back in the same pass. Anon-owned nests (the ungoverned commons) join in
   // under open mode OR for a server admin — the only non-owned, non-shared
   // category an admin sees; another user's private nest still stays hidden.
+  // `asMember` (an app signed in with OAuth, PO-1969): never the admin's.
   const includeAnon =
-    config.AUTH_MODE === "open" || (await isServerAdminUserId(userId));
+    config.AUTH_MODE === "open" || (!opts.asMember && (await isServerAdminUserId(userId)));
   // Which visibilities alone confer read, mirroring resolveNestAccess: 'public'
   // to anyone, 'org' only to an authenticated member of this deployment. Anon
   // must not pick up org nests through the readable union.
@@ -1301,6 +1388,12 @@ export async function getNest(nestId: string): Promise<Nest | null> {
   );
 }
 
+/** The nest's name, archived or not, for a person who can open it; else null. */
+export async function openNestName(nestId: string, userId: string): Promise<string | null> {
+  const access = await resolveNestAccess(nestId, userId);
+  return contentPermission(access) !== "none" || access.hasGrant ? ((await getNest(nestId))?.name ?? null) : null;
+}
+
 export async function deleteNest(nestId: string): Promise<void> {
   const db = getDb();
   await assertNotSystemNest(nestId, "delete");
@@ -1358,6 +1451,8 @@ export async function deleteNest(nestId: string): Promise<void> {
     await tx.run("DELETE FROM surface_personal_nests WHERE nest_id = ?", [id]);
     // A channel's own nest (PO-1555): its link goes with it (FK-cascaded too).
     await tx.run("DELETE FROM container_nests WHERE nest_id = ?", [id]);
+    // Email a nest: its emailed questions and answers, reply addresses and email choices (SF-4).
+    await purgeEmailRows(tx, { nestId: id });
     // A half-finished Slack connect homed here would keep sending a dead nest id to OAuth.
     await tx.run("DELETE FROM surface_installs WHERE home_nest_id = ? AND status = 'pending'", [id]);
     await tx.run("DELETE FROM nests WHERE id = ?", [id]);
@@ -1400,6 +1495,6 @@ export async function listSharedNests(userId: string): Promise<Nest[]> {
   return dropUnreadableChatNests(userId, await listSharedNestsRaw(userId));
 }
 
-export async function listVisibleNests(userId: string, opts: { readable?: boolean } = {}): Promise<Nest[]> {
+export async function listVisibleNests(userId: string, opts: { readable?: boolean; asMember?: boolean } = {}): Promise<Nest[]> {
   return dropUnreadableChatNests(userId, await listVisibleNestsRaw(userId, opts));
 }

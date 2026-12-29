@@ -212,6 +212,9 @@ describe("PO-1551 the suggestion card (UI)", () => {
     expect(html).toContain("+ Launch is April 21.");
     expect(html).toContain("Approve edit");
     expect(html).toContain("An edit always needs a person.");
+    // po-1772: the agreed card vocabulary, for an edit too.
+    expect(html).toContain("Not worth saving");
+    expect(html).not.toContain("Not right");
   });
 
   it("EX-12, EX-17: dismissed or withdrawn → says so; no buttons", () => {

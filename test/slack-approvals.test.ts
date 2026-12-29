@@ -518,7 +518,8 @@ describe("A4: Request changes and Reject take a required note", () => {
     await dmClick("U_DANA", "review_changes", { d: (await dmFor(r.id, dana.userId)).id });
     const view = lastView();
     expect(view.callback_id).toBe("review_note_modal");
-    expect(view.blocks.find((b: any) => b.type === "input").optional).toBeUndefined(); // required
+    // Optional to Slack so an empty note reaches us and gets our message, not Slack's.
+    expect(view.blocks.find((b: any) => b.type === "input").optional).toBe(true);
     expect((await review(r.id)).status).toBe("pending"); // nothing until the note is sent
     const res = await submitNote("U_DANA", view, "Use the audited Q3 figure");
     expect(res.body).toEqual({ response_action: "clear" });
@@ -544,12 +545,11 @@ describe("A4: Request changes and Reject take a required note", () => {
     expect(JSON.stringify(blocks(updatesTo("U_DANA").at(-1)!))).toContain("Rejected by Erin Reviewer");
   });
 
-  it("a blank note is refused in the dialog, and nothing changes", async () => {
+  it.each([["an empty", ""], ["a blank", "   "]])("%s note is refused in the dialog with our message, and nothing changes", async (_, note) => {
     const { review: r } = await submitted();
-    await dmClick("U_DANA", "review_reject", { d: (await dmFor(r.id, dana.userId)).id });
-    const res = await submitNote("U_DANA", lastView(), "   ");
-    expect(res.body.response_action).toBe("errors");
-    expect(res.body.errors.note).toBeTruthy();
+    await dmClick("U_DANA", "review_changes", { d: (await dmFor(r.id, dana.userId)).id });
+    const res = await submitNote("U_DANA", lastView(), note);
+    expect(res.body).toEqual({ response_action: "errors", errors: { note: "Write a note for the author." } });
     expect((await review(r.id)).status).toBe("pending");
   });
 

@@ -78,32 +78,16 @@ Launch the `qa-adversary` agent with the ticket's guarantees and the branch. It 
 
 ## Stage 6: Pull request
 
-Only when the person asks for a PR. Base `development`. The body follows REVIEW.md, or the Claude review blocks it:
+Only when the person asks for a PR. Base `development`.
 
-```markdown
-Task: https://nest.promptowl.ai/nest/<nest-id>?doc=<task node>
+1. **Screen records, before you open the PR.** Does the diff add, move or remove a page, tab, menu, card or field? Then do both of these in the Engineering Ops nest:
+   - append an update to `community-screen-map`: the area, what is on it, who sees it, the PR;
+   - append a row to `screen-ownership-registry`: the area, its owner, the ticket. When someone else already owns the area, name them and write "pending <name>'s OK".
 
-## Summary
-<what changed and why, in two or three sentences>
-
-## Steps to test
-1. <where to go or what to run, as a user>
-2. <what to do>
-3. <what you should see; for a bug, what you saw before>
-
-## Examples covered
-| Example | Test |
-|---|---|
-| EX-1 | test/<file>.test.ts › "EX-1 …" |
-| EX-2 | tests/features/<suite>/<file>.spec.js › "CN-…-0nn EX-2 …" |
-
-## Regression
-Areas: @area-… · Journeys: @journey-… · Ticket tag: @po-1234
-<paste tests/test-results/regression-local/summary.md>
-
-## Known red
-None
-```
+   No PR number yet: write the branch name. If you cannot edit the nest, stop and ask the person. "Not edited yet" in the PR body is a 🔴 in the review.
+2. **Body.** Copy `.github/pull_request_template.md` and fill in **every** section (`gh pr create --body-file` does not add it for you). Under **Screen-map impact**, name each area with its owner and link both nest edits, or write "None" and one reason.
+3. Add one section to the template's: `## Regression`, with the areas, journeys and ticket tag (`@area-…`, `@journey-…`, `@po-1234`) and the contents of `tests/test-results/regression-local/summary.md`.
+4. **After `gh pr create`,** replace the branch name with the PR number and link in both nest records from step 1.
 
 Then watch the PR's checks (`e2e (PR build)`, unit shards, `claude-review`) and fix what goes red the same way.
 
@@ -130,4 +114,4 @@ The full reference is [tests/regression/README.md](../../../tests/regression/REA
 - [ ] `qa-adversary` reported `PASS`.
 - [ ] Docs, `TEST_IDS.md` and the product records the ticket names are updated in the same PR.
 - [ ] No engine logic added here; no new inline MCP schemas; `context_*` names only.
-- [ ] The PR has its `Task:` line, Steps to test, Examples covered and Known red.
+- [ ] The PR body has every section of `.github/pull_request_template.md`, and Screen-map impact links the nest edits or says "None" with a reason.

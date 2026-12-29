@@ -94,9 +94,9 @@ class TeamsPage {
     return this.cards.filter({ has: this.page.getByRole('heading', { name, exact: true }) });
   }
 
-  /** The card's member count badge (right after the name). */
+  /** The card's member count badge (first in the badge row under the name). */
   cardCount(name) {
-    return this.card(name).locator('h3').locator('xpath=following-sibling::div[1]');
+    return this.card(name).locator('h3').locator('xpath=../following-sibling::div[1]/*[1]');
   }
 
   /** The member lines shown on the card (the first five; not the overflow). */

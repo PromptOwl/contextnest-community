@@ -5,6 +5,8 @@ import type {
   RunResult,
   SqlParam,
 } from "./adapter.js";
+import { noteStatement } from "../shared/request-cache.js";
+import { startPhase } from "../shared/server-timing.js";
 
 /**
  * Translate positional `?` placeholders (the convention used throughout the
@@ -50,23 +52,35 @@ class PgQuerier implements Querier {
   constructor(protected readonly q: Pool | PoolClient) {}
 
   async get<T = any>(sql: string, params: SqlParam[] = []): Promise<T | undefined> {
-    const res = await this.q.query(translatePlaceholders(sql), params as any[]);
+    const res = await this.query(sql, translatePlaceholders(sql), params);
     return res.rows[0] as T | undefined;
   }
 
   async all<T = any>(sql: string, params: SqlParam[] = []): Promise<T[]> {
-    const res = await this.q.query(translatePlaceholders(sql), params as any[]);
+    const res = await this.query(sql, translatePlaceholders(sql), params);
     return res.rows as T[];
   }
 
   async run(sql: string, params: SqlParam[] = []): Promise<RunResult> {
-    const res = await this.q.query(translatePlaceholders(sql), params as any[]);
+    const res = await this.query(sql, translatePlaceholders(sql), params);
     return { changes: res.rowCount ?? 0 };
   }
 
   async exec(sql: string): Promise<void> {
     // DDL / multi-statement: no placeholder translation (no params).
-    await this.q.query(sql);
+    await this.query(sql, sql);
+  }
+
+  // noteStatement once the statement settles: a write drops the request's
+  // access memo (PO-2025), after the new rows are visible.
+  private async query(sql: string, text: string, params?: SqlParam[]) {
+    const done = startPhase("db");
+    try {
+      return await this.q.query(text, params as any[] | undefined);
+    } finally {
+      done();
+      noteStatement(sql);
+    }
   }
 }
 
@@ -83,11 +97,13 @@ export class PostgresAdapter extends PgQuerier implements DatabaseAdapter {
   }
 
   async transaction<T>(fn: (tx: Querier) => Promise<T>): Promise<T> {
-    const client: PoolClient = await this.pool.connect();
+    const connected = startPhase("db");
+    const client: PoolClient = await this.pool.connect().finally(connected);
     try {
       await client.query("BEGIN");
       const result = await fn(new PgQuerier(client));
       await client.query("COMMIT");
+      noteStatement("COMMIT");
       return result;
     } catch (err) {
       try {
@@ -95,6 +111,7 @@ export class PostgresAdapter extends PgQuerier implements DatabaseAdapter {
       } catch {
         // Surface the original error.
       }
+      noteStatement("ROLLBACK");
       throw err;
     } finally {
       client.release();

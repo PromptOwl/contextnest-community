@@ -27,6 +27,8 @@ import {
 } from "./access-requests";
 import type { NestBranding } from "./branding";
 import { track } from "./analytics";
+import { markDistillStarted, reportDistillOutcomes } from "./distill-outcome";
+import { clearFirstRunProgress, firstRunStore } from "./first-run";
 import type { InstructionsRevision } from "./instructions";
 import type { OnboardingState, ConnectionEvidence } from "./onboarding";
 
@@ -141,6 +143,11 @@ async function request<T = any>(
     // A role grant past the pricing plan: the dialog shows the message; the
     // license banner offers admins the way to change plans (one listener).
     if (res.status === 402 && data.code === "plan_limit" && typeof window !== "undefined") {
+      // The paywall step of the funnel: the free plan's limit was reached.
+      track("plan_limit_hit", {
+        limit: typeof data.limit === "string" ? data.limit : null,
+        max: typeof data.max === "number" ? data.max : null,
+      });
       window.dispatchEvent(new CustomEvent("license:plan-limit", { detail: data }));
     }
     // A write refused for someone who could ask for the access instead
@@ -220,8 +227,8 @@ export interface BillingChange {
   email: string | null;
   /** The name the screen showed for them (RequestOptions.names); client side only. */
   name?: string;
-  from: "viewer" | "subscriber" | "user";
-  to: "viewer" | "subscriber" | "user";
+  from: "viewer" | "user";
+  to: "viewer" | "user";
   /** Everyone else on the server (org on a shared deployment): one line, no count. */
   everyone?: true;
 }
@@ -263,6 +270,8 @@ export async function register(email: string, password: string, name?: string) {
 }
 
 export async function logout() {
+  // The next person in this tab gets none of this person's first-run progress.
+  clearFirstRunProgress(firstRunStore());
   return request<{ ok: boolean }>("/auth/logout", { method: "POST" });
 }
 
@@ -367,6 +376,7 @@ export async function getHealth() {
     posthog_host?: string;
     /** Mail transport is set up — email/invite publish gates need it. */
     email_configured?: boolean;
+    welcome_emails_per_sharer_day?: number;
     /** Who may create nests; "admins" hides the create CTAs from everyone else. */
     nest_creation?: "admins" | "everyone";
     /** Who may widen a nest to public / org; "admins" = server admins only. */
@@ -780,8 +790,6 @@ export interface AdminLicense extends LicenseTerms {
   byok?: boolean;
   /** free | trial | self_hosted | enterprise. */
   plan?: string;
-  /** Editors in use and the cap (null = unlimited, 0 = needs a paid plan). */
-  subscribers?: { licensed: number | null; used: number };
   max_account_owners?: number | null;
   /** PromptOwl's page for this key: plan and Upgrade. */
   manage_url?: string | null;
@@ -1241,6 +1249,11 @@ export interface TaskRules {
 
 export interface NestSettings {
   stewardship_enabled: boolean;
+  /** "Email the nest" (Email a nest): people added may ask it by replying to its emails. */
+  email_replies?: boolean;
+  /** The server is set up for email replies (EMAIL_NEST_REPLIES and its settings). */
+  email_replies_available?: boolean;
+  email_limits?: { per_person_day: number; per_nest_day: number; asks_per_person_day: number };
   task_rules?: TaskRules;
   allow_self_approve: boolean;
   /** Review only prime documents; everything else self-publishes. */
@@ -1381,6 +1394,8 @@ export async function updateNestSettings(
     slack_link_access?: SlackLinkAccess;
     /** Owner / nest admin: the view the nest opens on (PO-1627). */
     opens_on?: "chat" | "documents" | "stream";
+    /** Owner / nest admin: "Email the nest". */
+    email_replies?: boolean;
   },
 ) {
   return request<NestSettings>(`/nests/${nestId}/settings`, {
@@ -1402,6 +1417,8 @@ export interface PushManifestEntry {
   tags: string[];
   /** Single-push GET only: the document body. */
   content?: string;
+  /** Single-push GET only: an agent or skill's construct keys (tools, writes, …). */
+  construct?: Record<string, string | string[]> | null;
 }
 
 export interface PendingPush {
@@ -2014,6 +2031,9 @@ export async function getNest(nestId: string) {
     /** Team chat (C2, PO-1197): the switch is on, the nest's own setting is
      *  on, and the caller is a member. The whole chat UI gates on this. */
     chat?: boolean;
+    /** A one-on-one's shared nest (PO-1556): its readers are the
+     *  conversation's two people, not collaborators (po-1774). */
+    one_on_one?: { stopped: boolean; people: Array<{ email: string; name: string | null }> };
   }>(`/nests/${nestId}`);
 }
 
@@ -2197,7 +2217,8 @@ export interface NestCensus {
   aiReady?: number;
   authors: string[];
   editedLast7d: number;
-  /** Newest first, capped at 5: the "Recently edited" feed on Documents.
+  /** Newest first: the 5 newest nodes, and the 5 newest that are not chat.
+   *  The "Recently edited" feed on Documents.
    *  `last_edit` names the human and agent; absent for a public reader. */
   recent: Array<{ id: string; title: string; type: string; updated_at?: string; last_edit?: LastEdit }>;
 }
@@ -2487,6 +2508,53 @@ export async function updateNode(
   });
 }
 
+/** One node a conversion made (src/nodes/convert.ts), as Undo hands it back. */
+export interface ConvertMade { id: string; title: string; version: number; source: string; link: string }
+
+/** Make tasks / a document from part of a document (PO-1854). */
+export async function convertNode(
+  nestId: string,
+  nodeId: string,
+  req: { to: "task"; lines: string[]; nth: number[] } | { to: "document"; heading: string; nth: number[] },
+) {
+  return request<{ made: ConvertMade[]; version: number; content: string; status?: string }>(
+    `/nests/${nestId}/nodes/${nodeId}/convert`,
+    { method: "POST", body: JSON.stringify(req) },
+  );
+}
+
+/** Undo a conversion: the lines go back; a node someone changed is kept. */
+export async function undoConvert(nestId: string, nodeId: string, made: ConvertMade[]) {
+  return request<{ kept: Array<{ id: string; title: string; by: string }>; version: number; content: string }>(
+    `/nests/${nestId}/nodes/${nodeId}/convert`,
+    { method: "POST", body: JSON.stringify({ undo: made }) },
+  );
+}
+
+/** A linked node as the document page opens it in place (PO-1855, src/nodes/wiki-embeds.ts). */
+export interface LinkedNode {
+  id: string;
+  title: string;
+  type: string;
+  status: string;
+  version: number;
+  published_version: number | null;
+  body: string;
+  draft: "own" | null;
+  tags: string[];
+  assignee?: string;
+  assignee_name?: string;
+  due?: string;
+  completed_at?: string;
+  can_edit: boolean;
+  /** Someone else's draft is on top: a save from here would be refused. */
+  newer_draft?: true;
+}
+
+export async function getEmbed(nestId: string, nodeId: string) {
+  return request<{ embed: LinkedNode }>(`/nests/${nestId}/nodes/${nodeId}/embed`);
+}
+
 export async function deleteNode(nestId: string, nodeId: string) {
   return request(`/nests/${nestId}/nodes/${nodeId}`, { method: "DELETE" });
 }
@@ -2517,7 +2585,8 @@ export async function archiveNode(nestId: string, nodeId: string, reason?: strin
 
 /** Bring an archived document back in the status it left. */
 export async function unarchiveNode(nestId: string, nodeId: string) {
-  return request<{ ok: boolean; status: string }>(`/nests/${nestId}/nodes/${nodeId}/unarchive`, {
+  // title_clash (po-1813): a live document in the same folder took its title meanwhile.
+  return request<{ ok: boolean; status: string; title_clash?: { title: string } }>(`/nests/${nestId}/nodes/${nodeId}/unarchive`, {
     method: "POST",
   });
 }
@@ -2625,17 +2694,6 @@ export async function exportNestBundle(
   a.click();
   a.remove();
   URL.revokeObjectURL(url);
-}
-
-export async function listTags(nestId: string): Promise<string[]> {
-  const res = await request<{ tags?: Record<string, number> }>(
-    `/nests/${nestId}/overview`,
-  );
-  const tags = res?.tags ?? {};
-  return Object.keys(tags)
-    .map((t) => t.replace(/^#+/, ""))
-    .filter(Boolean)
-    .sort((a, b) => a.localeCompare(b));
 }
 
 // ─── Governance ─────────────────────────────────────────────────────────
@@ -3221,6 +3279,8 @@ export interface AnnotationComment {
   runId?: string;
   /** When its author last edited it. */
   editedAt?: string;
+  /** Reactions on this comment, as the viewer sees them (po-1223). */
+  reactions?: MessageReaction[];
 }
 
 export interface AnnotationThread {
@@ -3357,6 +3417,34 @@ export async function deleteAnnotationComment(nestId: string, nodeId: string, th
   return request<{ thread: AnnotationThread | null }>(
     `/nests/${nestId}/nodes/${nodeId}/annotations/${threadId}/comments/${commentId}/delete`,
     { method: "POST", body: JSON.stringify({}) },
+  );
+}
+
+/** Add a reaction to a document annotation comment (po-1223, AC-RX-01). */
+export async function addAnnotationCommentReaction(
+  nestId: string,
+  nodeId: string,
+  threadId: string,
+  commentId: string,
+  emoji: string,
+) {
+  return request<{ comment_id: string; reactions: MessageReaction[] }>(
+    `/nests/${nestId}/nodes/${nodeId}/annotations/${threadId}/comments/${commentId}/reactions`,
+    { method: "POST", body: JSON.stringify({ emoji }) },
+  );
+}
+
+/** Remove the caller's reaction from a document annotation comment (po-1223). */
+export async function removeAnnotationCommentReaction(
+  nestId: string,
+  nodeId: string,
+  threadId: string,
+  commentId: string,
+  emoji: string,
+) {
+  return request<{ comment_id: string; reactions: MessageReaction[] }>(
+    `/nests/${nestId}/nodes/${nodeId}/annotations/${threadId}/comments/${commentId}/reactions/remove`,
+    { method: "POST", body: JSON.stringify({ emoji }) },
   );
 }
 
@@ -3696,6 +3784,7 @@ export interface AgentStep {
 /** A change an agent proposed in a thread: a draft in the review queue (PO-1655). */
 export interface AgentProposal {
   node_id?: string | null;
+  version?: number | null;
   review_id?: string | null;
   title?: string;
   status?: string;
@@ -4304,29 +4393,6 @@ export async function listAgentHandles(nestId: string) {
 
 // ─── Comments & activity (collaboration) ─────────────────────────────────
 
-export interface CommentAnchor {
-  // Document character offsets — optional. A client that only has the quoted
-  // text (plain selection, no editor offset mapping) sends just `text`.
-  start?: number;
-  end?: number;
-  text?: string;
-}
-
-export interface Comment {
-  id: string;
-  nestId: string;
-  nodeId: string;
-  version?: number;
-  anchor?: CommentAnchor;
-  parentId?: string;
-  author: string;
-  body: string;
-  status: "open" | "resolved";
-  createdAt: string;
-  resolvedBy?: string;
-  resolvedAt?: string;
-}
-
 export type ActivityType =
   | "comment"
   | "comment_resolved"
@@ -4353,44 +4419,6 @@ export interface ActivityEntry {
   key?: { label?: string; prefix?: string; scoped: boolean };
   /** task_activity only: the server's one-line description. */
   summary?: string;
-}
-
-export async function getNodeComments(
-  nestId: string,
-  nodeId: string,
-  status?: "open" | "resolved",
-) {
-  const qs = status ? `?status=${status}` : "";
-  return request<{ comments: Comment[] }>(
-    `/nests/${nestId}/nodes/${nodeId}/comments${qs}`,
-  );
-}
-
-export async function createComment(
-  nestId: string,
-  nodeId: string,
-  input: {
-    body: string;
-    version?: number;
-    parentId?: string;
-    anchor?: CommentAnchor;
-  },
-) {
-  return request<{ comment: Comment }>(
-    `/nests/${nestId}/nodes/${nodeId}/comments`,
-    { method: "POST", body: JSON.stringify(input) },
-  );
-}
-
-export async function resolveComment(
-  nestId: string,
-  nodeId: string,
-  commentId: string,
-) {
-  return request<{ comment: Comment }>(
-    `/nests/${nestId}/nodes/${nodeId}/comments/${commentId}/resolve`,
-    { method: "POST", body: "{}" },
-  );
 }
 
 export async function getNodeActivity(
@@ -4689,8 +4717,12 @@ export async function listHomePeople() {
 /** People the caller already works with — what the add-a-person controls
  *  autocomplete against. An address that appears nowhere here is still valid
  *  to type: that's how you add someone who has no account yet. */
-export async function suggestPeople(q = "") {
-  const query = q.trim() ? `?q=${encodeURIComponent(q.trim())}` : "";
+export async function suggestPeople(q = "", forMention = false) {
+  // forMention (po-1801): only directory people a sent `@name` reaches.
+  const params = new URLSearchParams();
+  if (q.trim()) params.set("q", q.trim());
+  if (forMention) params.set("for", "mention");
+  const query = params.toString() ? `?${params}` : "";
   return request<{
     people: Array<{
       email: string;
@@ -4702,11 +4734,12 @@ export async function suggestPeople(q = "") {
 
 export async function addCollaborator(
   nestId: string,
-  data: { email?: string; user_id?: string; permission: string },
+  /** welcome_email / note: the welcome email for someone new (Email a nest). */
+  data: { email?: string; user_id?: string; permission: string; welcome_email?: boolean; note?: string },
   names?: Record<string, string>,
 ) {
   return tracked(
-    request(`/nests/${nestId}/collaborators`, {
+    request<{ collaborator: unknown; email?: string }>(`/nests/${nestId}/collaborators`, {
       method: "POST",
       body: JSON.stringify(data),
       names,
@@ -4957,10 +4990,52 @@ export async function listNestTeams(nestId: string) {
   }>(`/nests/${nestId}/teams`);
 }
 
-export async function shareNestWithTeam(nestId: string, teamId: string) {
-  return request(`/nests/${nestId}/teams`, {
+/** How often email comes (Email a nest, prd-s4 §3.7): an account mode, and a nest may override it. */
+export type EmailMode = "digest" | "digest_twice" | "now" | "off";
+export type NestEmailMode = EmailMode | "inherit";
+
+/** Your setting for emails about one nest: GET/PUT /nests/:id/email/me (MCP twin: context_nest_email). */
+export async function getNestEmailMe(nestId: string) {
+  return request<{ mode: NestEmailMode; subscribed: boolean }>(`/nests/${nestId}/email/me`);
+}
+
+export async function setNestEmailMe(nestId: string, mode: NestEmailMode) {
+  return request<{ mode: NestEmailMode; subscribed: boolean }>(`/nests/${nestId}/email/me`, {
+    method: "PUT",
+    body: JSON.stringify({ mode }),
+  });
+}
+
+export interface EmailSettings {
+  mode: EmailMode;
+  time_zone: string | null;
+  time_zone_source: "browser" | "manual" | null;
+  effective_zone: string;
+}
+
+/** Your account's email settings: GET/PATCH /me/email-settings (MCP twin: context_email_settings). */
+export async function getEmailSettings() {
+  return request<EmailSettings>("/me/email-settings");
+}
+
+export async function updateEmailSettings(body: { mode?: EmailMode; time_zone?: string; source?: "browser" | "manual" }) {
+  return request<EmailSettings>("/me/email-settings", { method: "PATCH", body: JSON.stringify(body) });
+}
+
+/** "I'm here": the app is visible and focused, so "needs you" emails wait (prd-s4 §5). */
+export async function postSeen() {
+  return request<{ ok: boolean }>("/me/seen", { method: "POST" });
+}
+
+export async function shareNestWithTeam(
+  nestId: string,
+  teamId: string,
+  /** The welcome email for members new to ContextNest (Email a nest). */
+  email?: { welcome_email: boolean; note?: string },
+) {
+  return request<{ teams: unknown; email?: Record<string, string> }>(`/nests/${nestId}/teams`, {
     method: "POST",
-    body: JSON.stringify({ team_id: teamId }),
+    body: JSON.stringify({ team_id: teamId, ...email }),
   });
 }
 
@@ -5221,7 +5296,7 @@ export async function getMyWork(opts?: {
   mentionsOffset?: number;
   /** Also list finished tasks in `assigned` (the Done / All task filter). */
   doneTasks?: boolean;
-}) {
+}, signal?: AbortSignal) {
   const q = new URLSearchParams();
   if (opts?.doneTasks) q.set("assigned_done", "1");
   if (opts?.limit != null) q.set("limit", String(opts.limit));
@@ -5248,7 +5323,20 @@ export async function getMyWork(opts?: {
     pagination?: WorkPagination;
     /** The mentions' own paging; `total` is every open mention. */
     mentions_pagination?: WorkPagination;
-  }>(`/me/work${qs ? `?${qs}` : ""}`);
+  }>(`/me/work${qs ? `?${qs}` : ""}`, { signal });
+}
+
+/** The My Work badge (PO-2078): the totals `/me/work` sends, without its
+ *  lists. `today` is the caller's calendar day, for overdue tasks. */
+export async function getMyWorkCount(today: string, signal?: AbortSignal) {
+  return request<{
+    waiting_on_me_total: number;
+    assigned_open_total: number;
+    notifications_unread_total: number;
+    urgent_reviews_total: number;
+    /** Open tasks assigned to the caller that are urgent or overdue today. */
+    urgent_tasks_total: number;
+  }>(`/me/work/count?today=${encodeURIComponent(today)}`, { signal });
 }
 
 /** What browser alerts watch (PO-1542): my open mentions and unread inbox
@@ -5332,6 +5420,8 @@ export interface StreamItem {
   /** Comments on the document's open threads; null where the caller reads
    *  the nest only publicly (no comment UI on those cards). */
   commentCount: number | null;
+  /** Reactions on this stream post (version); null for public readers (po-1223). */
+  reactions?: MessageReaction[] | null;
   kind: StreamKind;
   /** On a `fields` post (PO-1648): what a task field change set, the assignee
    *  by display name. */
@@ -5365,6 +5455,22 @@ export interface StreamPage {
 
 export async function getDocStream(opts: StreamQuery = {}, pinnedNest?: string) {
   return request<StreamPage>(`/me/stream${streamQueryString(opts, pinnedNest)}`);
+}
+
+/** Add a reaction to a document stream post (po-1223, AC-RX-02). */
+export async function addStreamReaction(itemId: string, emoji: string) {
+  return request<{ item_id: string; reactions: MessageReaction[] }>(`/me/stream/reactions`, {
+    method: "POST",
+    body: JSON.stringify({ item_id: itemId, emoji }),
+  });
+}
+
+/** Remove the caller's reaction from a document stream post (po-1223, AC-RX-02). */
+export async function removeStreamReaction(itemId: string, emoji: string) {
+  return request<{ item_id: string; reactions: MessageReaction[] }>(`/me/stream/reactions/remove`, {
+    method: "POST",
+    body: JSON.stringify({ item_id: itemId, emoji }),
+  });
 }
 
 /**
@@ -5923,6 +6029,8 @@ export async function chatWithHootie(
     preview?: { layer: "organization" | "person"; text: string };
     /** Home: the document a chip or Reassign is about, by id (PO-1706). */
     ref?: import("../../../src/hootie/briefing-types").NodeRef;
+    /** Setup › Memory: the starter "Set up with Hootie" was clicked on. */
+    memory_starter?: string;
   },
   on: {
     meta?: (m: { nodes: HootieNode[]; anchor: HootieNode | null }) => void;
@@ -6530,7 +6638,7 @@ export interface SurfacesBindingPreview {
       match_reason?: string | null;
     }>;
     /** `slack_email`: the confirmed email Slack has, for a member with no account match (po-1445). `is_bot`: another app's bot. */
-    members_not_readers: Array<{ surface_user_id: string; name: string | null; community_user_id: string | null; email: string | null; slack_email?: string | null; is_bot?: boolean }>;
+    members_not_readers: Array<{ surface_user_id: string; name: string | null; community_user_id: string | null; email: string | null; slack_email?: string | null; is_bot?: boolean; email_pending?: boolean }>;
     /** Channel members who read the nest only as server admins (by link); never listed to add. */
     server_admins?: Array<{ user_id: string; name: string | null; email: string | null }>;
     universe_cause: "public" | "link" | "shared_deployment" | null;
@@ -6639,6 +6747,26 @@ export const disconnectSlack = (installId: string) =>
   request<{ ok: boolean; link_id: string }>(`/surfaces/slack/connection?install_id=${encodeURIComponent(installId)}`, { method: "DELETE" });
 /** A browser navigation: the server answers with a redirect to Sign in with Slack. */
 export const slackConnectStartUrl = (installId: string) => `/surfaces/slack/connect/start?install_id=${encodeURIComponent(installId)}`;
+/** Who a Slack user is in ContextNest. A server admin lists every link. */
+export interface SurfacesLink {
+  id: string;
+  install_id: string;
+  surface: string;
+  surface_user_id: string;
+  community_user_id: string;
+  method: string;
+  status: "active" | "revoked";
+  revoked_at: string | null;
+  created_at: string;
+  community_email: string | null;
+  community_name: string | null;
+  slack_name: string | null;
+  team_id: string | null;
+  team_name: string | null;
+}
+export const listSurfacesLinks = () => request<{ links: SurfacesLink[] }>("/surfaces/links").then((r) => r.links);
+export const revokeSurfacesLink = (id: string) =>
+  request<{ link: { id: string; status: "active" | "revoked" } }>(`/surfaces/links/${encodeURIComponent(id)}`, { method: "DELETE" });
 export const listSlackChannels = (installId: string) =>
   request<{ channels: SurfacesChannel[]; truncated: boolean }>(`/surfaces/slack/installs/${encodeURIComponent(installId)}/channels`);
 export const previewSurfacesBinding = (b: { install_id: string; conversation_id: string; nest_id: string; ext_capture_enabled?: boolean }) =>
@@ -6840,6 +6968,37 @@ export type DistillStart =
   | { mode: "server"; job: DistillJobView }
   | { mode: "agent"; reason: string; prompt: string; ontology_id: string };
 
+/** `distill_started` once the server accepted the start, with the mode it
+ *  chose: "server" runs here and later sends distill_completed or
+ *  distill_failed (from any screen that reads the job); "agent" hands a prompt to the person's own agent, which this
+ *  page never hears back from. A refused start (plan limit, bad source) is not
+ *  counted here: it shows up as plan_limit_hit or as the form's error, so the
+ *  started-to-finished step only measures runs that actually began. */
+function distillTracked(call: Promise<DistillStart>, props: Record<string, unknown>): Promise<DistillStart> {
+  return call.then((out) => {
+    // A server run names the adapter that read the source; trust it over the guess.
+    const source_kind = out.mode === "server" && out.job.source_kind ? out.job.source_kind : props.source_kind;
+    track("distill_started", { ...props, source_kind, mode: out.mode });
+    // Its result is reported by whichever job read sees it finish (distill-outcome.ts).
+    if (out.mode === "server") markDistillStarted(out.job.id, String(props.from ?? ""));
+    return out;
+  });
+}
+
+/** The Distill adapter a pasted URL will most likely go to, for analytics
+ *  only: the server decides, and a server run reports its own kind. */
+export function guessSourceKind(url: string): string {
+  let host: string;
+  try {
+    host = new URL(url.trim()).hostname.toLowerCase();
+  } catch {
+    return "url";
+  }
+  if (host === "github.com" || host.endsWith(".github.com")) return "github";
+  if (host === "drive.google.com" || host === "docs.google.com") return "gdrive";
+  return "site";
+}
+
 export const getOnboarding = () => request<OnboardingState>("/onboarding");
 export const dismissOnboarding = () => request<OnboardingState>("/onboarding/dismiss", { method: "POST", body: "{}" });
 export const reopenOnboarding = () => request<OnboardingState>("/onboarding/reopen", { method: "POST", body: "{}" });
@@ -6848,16 +7007,38 @@ export const createMyNest = (name?: string, recipe?: string) =>
     method: "POST",
     body: JSON.stringify({ ...(name ? { name } : {}), ...(recipe ? { recipe } : {}) }),
   });
+/** The first run's "Pick what this nest is for": a recipe on the nest Create my nest made, once. Blank applies nothing. */
+export const applyMyNestRecipe = (recipe: string) =>
+  request<{ nest: { id: string; name: string }; recipe: RecipeApplied | null; state: OnboardingState }>("/onboarding/recipe", {
+    method: "POST",
+    body: JSON.stringify({ recipe }),
+  });
 export const getConnectionEvidence = (nestId: string, since: string) =>
   request<ConnectionEvidence>(`/onboarding/connection?nest_id=${encodeURIComponent(nestId)}&since=${encodeURIComponent(since)}`);
-/** A distill of one URL (a site, a GitHub repository or a Google Drive link) into a nest: POST /onboarding/distill. */
-export const startDistill = (nestId: string, url: string) =>
-  request<DistillStart>("/onboarding/distill", { method: "POST", body: JSON.stringify({ nest_id: nestId, url }) });
-export const getDistillJob = (jobId: string) => request<{ job: DistillJobView }>(`/onboarding/distill/${encodeURIComponent(jobId)}`);
-/** The Distill page: a typed source, and the last runs of the caller. */
-export const startDistillSource = (nestId: string, source: { kind: string } & Record<string, unknown>) =>
-  request<DistillStart>("/distill/jobs", { method: "POST", body: JSON.stringify({ nest_id: nestId, source }) });
-export const listDistillJobs = () => request<{ jobs: DistillJobView[] }>("/distill/jobs");
+/** A distill of one URL (a site, a GitHub repository or a Google Drive link): POST /onboarding/distill.
+ *  Started from nest Setup, or from the welcome screen's website step ("onboarding"). */
+export const startDistill = (nestId: string, url: string, from: "nest_setup" | "onboarding" = "nest_setup") =>
+  distillTracked(
+    request<DistillStart>("/onboarding/distill", { method: "POST", body: JSON.stringify({ nest_id: nestId, url }) }),
+    { source_kind: guessSourceKind(url), from },
+  );
+export const getDistillJob = (jobId: string) =>
+  request<{ job: DistillJobView }>(`/onboarding/distill/${encodeURIComponent(jobId)}`).then((r) => {
+    reportDistillOutcomes([r.job]);
+    return r;
+  });
+/** The distill form (Distill page and welcome screen): a typed source, and the last runs of the caller. */
+export type DistillFormOrigin = "distill_form" | "onboarding";
+export const startDistillSource = (nestId: string, source: { kind: string } & Record<string, unknown>, from: DistillFormOrigin = "distill_form") =>
+  distillTracked(
+    request<DistillStart>("/distill/jobs", { method: "POST", body: JSON.stringify({ nest_id: nestId, source }) }),
+    { source_kind: source.kind, from },
+  );
+export const listDistillJobs = () =>
+  request<{ jobs: DistillJobView[] }>("/distill/jobs").then((r) => {
+    reportDistillOutcomes(r.jobs ?? []);
+    return r;
+  });
 /** A saved distill with a schedule (src/distill/schedules.ts). */
 export interface DistillScheduleView {
   id: string;
@@ -6915,7 +7096,11 @@ export const listNestDistillSchedules = (nestId: string) =>
 /** The last 20 runs of one of your schedules, newest first. */
 export const listDistillScheduleRuns = (id: string) => request<{ jobs: DistillJobView[] }>(`/distill/schedules/${encodeURIComponent(id)}/runs`);
 export const restoreDistillSchedule = (id: string) => request<{ schedule: DistillScheduleView }>(`/distill/schedules/${encodeURIComponent(id)}/restore`, { method: "POST", body: "{}" });
-export const runDistillSchedule = (id: string) => request<DistillStart>(`/distill/schedules/${encodeURIComponent(id)}/run`, { method: "POST", body: "{}" });
+export const runDistillSchedule = (id: string, sourceKind: string) =>
+  distillTracked(
+    request<DistillStart>(`/distill/schedules/${encodeURIComponent(id)}/run`, { method: "POST", body: "{}" }),
+    { source_kind: sourceKind, from: "schedule" },
+  );
 /** One source provider and the connection of the caller to it. */
 export interface ConnectionView {
   id: string;
@@ -6979,4 +7164,133 @@ export async function getDmNest(nestId: string, conversationId: string) {
 /** Ask, answer or stop. The server takes these from a signed-in session only. */
 export async function dmNestAction(nestId: string, conversationId: string, body: { action: "ask" | "stop" } | { action: "answer"; yes: boolean }) {
   return request<DmNestState>(dmNestPath(nestId, conversationId), { method: "POST", body: JSON.stringify(body) });
+}
+
+// ─── Memory: Learn and Forget rules (Setup › Memory) ────────────────────
+
+/** One Learn or Forget row as GET /nests/:id/memory answers it. Loose on purpose: Learn and Forget rows share the table. */
+export interface MemoryRuleRow {
+  id: string;
+  name: string;
+  kind?: "learn" | "forget";
+  type?: string;
+  owner?: { name: string } | string | null;
+  state: string;
+  state_lines?: string[];
+  last_run?: { at: string; status: string; due?: number; judged?: number; lines?: number; reviewer?: string | null; cost_usd?: number } | null;
+  next_run?: string | null;
+  proposals_this_month?: number | null;
+  approved_display?: string | null;
+  cost_this_month_usd?: number | null;
+  backlog?: number | null;
+  backlog_display?: string | null;
+  can_pause?: boolean;
+  can_resume?: boolean;
+  can_run?: boolean;
+  can_edit?: boolean;
+  [k: string]: unknown;
+}
+
+export interface MemorySettings {
+  weekly_review_budget: number;
+  used_this_week: number;
+  left_this_week: number;
+  week_resets_at?: string;
+  cost_cap_usd: number;
+  cost_this_month_usd: number;
+  can_change_budget?: boolean;
+  can_change_cap?: boolean;
+  owner_name?: string | null;
+  callout?: string;
+}
+
+/** A starter on an empty Forget table (questions.md Q26): exactly these fields. */
+export interface MemoryStarter {
+  id: string;
+  title: string;
+  match_count: number;
+  config: unknown;
+}
+
+export interface MemoryScreenData {
+  settings: MemorySettings;
+  strip?: Record<string, unknown>;
+  learn: MemoryRuleRow[];
+  forget: MemoryRuleRow[];
+  starters?: MemoryStarter[];
+  can_manage?: boolean;
+  [k: string]: unknown;
+}
+
+export interface MemoryDigestLine {
+  id: string;
+  node_id: string;
+  verdict: "retire" | "refresh" | "merge" | string;
+  title: string;
+  path?: string;
+  reason: string;
+  ticked?: boolean;
+  can_tick?: boolean;
+  withdrawn?: boolean;
+  withdrawn_text?: string | null;
+  outcome?: string | null;
+  [k: string]: unknown;
+}
+
+export interface MemoryDigest {
+  id: string;
+  nest_id?: string;
+  nest_name?: string | null;
+  status: string;
+  rule_name: string;
+  headline: string;
+  routed_as?: string;
+  came_to_you?: string;
+  can_decide?: boolean;
+  lines: MemoryDigestLine[];
+  [k: string]: unknown;
+}
+
+const memoryPath = (nestId: string, rest = "") => `/nests/${encodeURIComponent(nestId)}/memory${rest}`;
+
+export const getMemory = (nestId: string) => request<MemoryScreenData>(memoryPath(nestId));
+export const getMemoryRule = (nestId: string, ruleId: string) => request<any>(memoryPath(nestId, `/rules/${encodeURIComponent(ruleId)}`));
+export const getMemoryRuleList = (nestId: string, ruleId: string, list: "runs" | "kept" | "retired") =>
+  request<any>(memoryPath(nestId, `/rules/${encodeURIComponent(ruleId)}/${list}`));
+export const createMemoryRule = (nestId: string, body: { kind: "forget"; name: string; config: unknown }) =>
+  request<{ rule_id: string; state: string }>(memoryPath(nestId, "/rules"), { method: "POST", body: JSON.stringify(body) });
+export const previewMemoryRule = (nestId: string, draft: unknown) =>
+  request<any>(memoryPath(nestId, "/preview"), { method: "POST", body: JSON.stringify({ draft, sample_size: 3 }) });
+export const memoryRuleAction = (nestId: string, ruleId: string, action: "run" | "pause" | "resume" | "remove") =>
+  request<any>(memoryPath(nestId, `/rules/${encodeURIComponent(ruleId)}/${action}`), { method: "POST", body: "{}" });
+export const memoryLearnAction = (nestId: string, scheduleId: string, action: "pause" | "resume") =>
+  request<any>(memoryPath(nestId, `/learn/${encodeURIComponent(scheduleId)}/${action}`), { method: "POST", body: "{}" });
+export const setMemoryAutopilot = (nestId: string, ruleId: string, on: boolean) =>
+  request<any>(memoryPath(nestId, `/rules/${encodeURIComponent(ruleId)}/autopilot`), { method: "PUT", body: JSON.stringify({ on }) });
+export const restoreRetiredNote = (nestId: string, nodeId: string) =>
+  request<any>(memoryPath(nestId, `/retired/${encodeURIComponent(nodeId)}/restore`), { method: "POST", body: "{}" });
+export const askRestoreRetiredNote = (nestId: string, nodeId: string, note?: string) =>
+  request<any>(memoryPath(nestId, `/retired/${encodeURIComponent(nodeId)}/ask-restore`), { method: "POST", body: JSON.stringify({ note }) });
+/** The caller's open Forget digests across nests (My Work's digest pane). */
+export const getMyForgetDigests = () => request<{ requests: MemoryDigest[] }>("/deletion-requests/digests");
+export const getForgetDigest = (nestId: string, requestId: string) =>
+  request<{ request: MemoryDigest }>(`/nests/${encodeURIComponent(nestId)}/deletion-requests/${encodeURIComponent(requestId)}`);
+export const decideForgetDigest = (nestId: string, requestId: string, approveLineIds: string[]) =>
+  request<any>(`/nests/${encodeURIComponent(nestId)}/deletion-requests/${encodeURIComponent(requestId)}/decide`, {
+    method: "POST",
+    body: JSON.stringify({ approve_line_ids: approveLineIds }),
+  });
+/** Control room › Memory: every nest's rules (superadmins). */
+/** A superadmin who isn't a member asks the nest's owner for access (EX-1.26, EX-4.2). */
+export const askMemoryAccess = (nestId: string) => request<{ asked: boolean; owner_name: string | null; text: string }>(memoryPath(nestId, "/ask-access"), { method: "POST", body: "{}" });
+
+export const getControlRoomMemory = (filter?: string) =>
+  request<{ rows: MemoryRuleRow[]; total: number; strip: Record<string, unknown> }>(`/control-room/memory${filter ? `?filter=${encodeURIComponent(filter)}` : ""}`);
+
+/** Documents agents changed in my name, across my nests (GET /me/agent-changes, PO-1699). */
+export async function getMyAgentChanges(opts: { agent?: string; nest?: string; limit?: number; offset?: number } = {}) {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(opts)) if (v !== undefined && v !== "") q.set(k, String(v));
+  const s = q.toString();
+  return request<StreamPage>(`/me/agent-changes${s ? `?${s}` : ""}`);
 }

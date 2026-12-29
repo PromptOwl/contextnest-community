@@ -67,7 +67,7 @@ describe("PO-1853 EX-6 to EX-8: one empty state, no parallel copies", () => {
   walk(join(HERE, ".."));
   it("only components/EmptyState.tsx defines an EmptyState", () => {
     const defs = files.filter((f) => /export function EmptyState\b/.test(readFileSync(f, "utf8")));
-    expect(defs.map((f) => f.replace(/.*\/src\//, "src/"))).toEqual(["src/components/EmptyState.tsx"]);
+    expect(defs.map((f) => f.replace(/\\/g, "/").replace(/.*\/src\//, "src/"))).toEqual(["src/components/EmptyState.tsx"]);
   });
   it("the Scope 2 screens draw it", () => {
     for (const f of [

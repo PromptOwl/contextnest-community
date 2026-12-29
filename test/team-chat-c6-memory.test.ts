@@ -457,7 +457,7 @@ describe("AC-C6-07: thread ↔ node relations are recorded automatically and rea
 // ─── AC-C6-08 ───────────────────────────────────────────────────────────
 
 describe("AC-C6-08: the channel knowledge view", () => {
-  it("lists the nodes this channel produced with status, who and when, plus open proposals; the list carries knowledge_count; non-members get 404", async () => {
+  it("PO-1568 lists the nodes this channel produced with status, who and when, plus open proposals; the list carries knowledge_count; non-members get 404", async () => {
     const ch = await jsonRequest(app, "POST", `/nests/${nestId}/channels`, { name: "design" }, owner.apiKey);
     expect(ch.status).toBe(201);
     const D = "nodes/channels/design";
@@ -474,7 +474,10 @@ describe("AC-C6-08: the channel knowledge view", () => {
     const c = await correct(alice, t3.id, { message_id: t3.comments[0].id, node_id: doc.data.node.id, replacement: "# Tokens\n\nSpacing 8px." });
     expect(c.status, JSON.stringify(c.data)).toBe(201);
 
-    const k = await jsonRequest(app, "GET", `/nests/${nestId}/channels/design/knowledge`, undefined, reader.apiKey);
+    // PO-1568: a read member's list leaves out the never-approved draft; a writer sees every status.
+    const seen = await jsonRequest(app, "GET", `/nests/${nestId}/channels/design/knowledge`, undefined, reader.apiKey);
+    expect(seen.data.nodes.map((n: any) => n.node_id)).not.toContain(p.data.node.id);
+    const k = await jsonRequest(app, "GET", `/nests/${nestId}/channels/design/knowledge`, undefined, alice.apiKey);
     expect(k.status, JSON.stringify(k.data)).toBe(200);
     expect(k.data.channel.name).toBe("design");
     const byId = Object.fromEntries(k.data.nodes.map((n: any) => [n.node_id, n]));
@@ -501,7 +504,7 @@ describe("AC-C6-08: the channel knowledge view", () => {
     const list = await jsonRequest(app, "GET", `/nests/${nestId}/channels`, undefined, alice.apiKey);
     expect(list.data.channels.find((c: any) => c.name === "design").knowledge_count).toBe(3);
 
-    const mcp = await callTool(reader.apiKey, "context_channel_knowledge", { channel: "#design" });
+    const mcp = await callTool(alice.apiKey, "context_channel_knowledge", { channel: "#design" });
     expect(mcp.isError, mcp.text).toBe(false);
     expect(mcp.data.nodes).toHaveLength(3);
     expect(mcp.text).toContain("Use 8px spacing");

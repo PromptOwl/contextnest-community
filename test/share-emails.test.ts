@@ -1,6 +1,8 @@
 /**
- * Share emails: one email per document/folder share, one per nest share, and
- * no per-document email to someone the whole nest is already shared with.
+ * Share emails: one notice per document/folder share, one per nest share, and
+ * no per-document notice to someone the whole nest is already shared with.
+ * Email a nest rollup 2 (prd-s4 §3.2): an existing user's notice is an inbox
+ * row the email gate puts in their digest; nothing is mailed at the share.
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { setupTestEnv, createTestApp, registerUser, jsonRequest, resetAuthRateLimit } from "./helpers.js";
@@ -20,6 +22,10 @@ let nestId: string;
 const settle = () => new Promise((r) => setTimeout(r, 100));
 const mailTo = (email: string) =>
   sendMail.mock.calls.map((c) => c[0]).filter((m) => m.to === email);
+const rowsTo = async (email: string, kind: string) => {
+  const { getDb } = await import("../src/db/client.js");
+  return (await getDb().all("SELECT message, subject_id FROM notifications WHERE kind = ? AND user_email = ?", [kind, email])) as Array<{ message: string; subject_id: string }>;
+};
 
 beforeAll(async () => {
   process.env.SMTP_URL = "smtps://user:pass@smtp.test:465";
@@ -60,10 +66,11 @@ describe("share emails", () => {
     const res = await grant("guest@acme.com", "nodes/shared-one");
     expect(res.status).toBe(201);
     await settle();
-    const mails = mailTo("guest@acme.com");
-    expect(mails).toHaveLength(1);
-    expect(mails[0].subject).toBe("Shared One was shared with you");
-    expect(mails[0].text).toContain("Viewer access to Shared One");
+    expect(mailTo("guest@acme.com")).toHaveLength(0);
+    const rows = await rowsTo("guest@acme.com", "doc_shared");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].subject_id).toBe("nodes/shared-one");
+    expect(rows[0].message).toContain("Shared One");
   });
 
   it("sends nothing when an existing grant only changes role", async () => {
@@ -71,6 +78,7 @@ describe("share emails", () => {
     await grant("guest@acme.com", "nodes/shared-one", "write");
     await settle();
     expect(mailTo("guest@acme.com")).toHaveLength(0);
+    expect(await rowsTo("guest@acme.com", "doc_shared")).toHaveLength(1);
   });
 
   it("sends one email for a nest share and none per document after it", async () => {
@@ -83,11 +91,13 @@ describe("share emails", () => {
       owner.apiKey,
     );
     await settle();
-    expect(mailTo("member@acme.com")).toHaveLength(1);
+    expect(mailTo("member@acme.com")).toHaveLength(0);
+    expect(await rowsTo("member@acme.com", "nest_invite")).toHaveLength(1);
 
     sendMail.mockClear();
     await grant("member@acme.com", "nodes/shared-two", "write");
     await settle();
     expect(mailTo("member@acme.com")).toHaveLength(0);
+    expect(await rowsTo("member@acme.com", "doc_shared")).toHaveLength(0);
   });
 });

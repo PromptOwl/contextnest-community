@@ -58,6 +58,7 @@ import { PUBLISH, publishedLine, verdictLine } from "../lib/lifecycle-status";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { MentionTextarea, CommentBody } from "./MentionTextarea";
+import { ReactionBar, ReactionPicker } from "./chat/Reactions";
 import type { MentionMember } from "./MarkdownEditor/picker-match";
 
 const PAGE_SIZE = 25;
@@ -120,11 +121,16 @@ export function DocStream({ pinnedNestId, onOpen }: DocStreamProps) {
   // so the same /me/events signal that moves Home and My Work re-reads it.
   // Only while a post shown is in review; it patches those posts in place.
   const anyInReview = items.some((i) => i.status === "pending_review");
+  const EMPTY_STREAM_PAGE: api.StreamPage = { items: [], total: 0, counts: null, limit: PAGE_SIZE, offset: 0, has_more: false };
   const liveReviews = useQuery({
     queryKey: [...keys.myWorkAll(), "doc-stream", pinnedNestId ?? null, filters, source ?? null],
     queryFn: () => api.getDocStream({ ...filters, source, limit: PAGE_SIZE, facets: false }, pinnedNestId),
     enabled: anyInReview,
     staleTime: Infinity,
+    // load(0) just read this page, so no fetch of its own. A first fetch still in
+    // flight would swallow a signal (React Query joins it, not refetches), and
+    // its answer from before the change would stand (CN-LIVE-005).
+    initialData: EMPTY_STREAM_PAGE,
   });
   useEffect(() => {
     const fresh = liveReviews.data?.items;
@@ -358,6 +364,7 @@ export function DocStream({ pinnedNestId, onOpen }: DocStreamProps) {
                 // Say what just happened, as the server will on the next read.
                 patch(item.id, (i) => reviewedPatch(i, verdict))
               }
+              onReacted={(reactions) => patch(item.id, (i) => ({ ...i, reactions }))}
             />
           ))}
         </ol>
@@ -437,6 +444,7 @@ export function StreamPost({
   onOpen,
   onCommented,
   onReviewed,
+  onReacted,
 }: {
   item: api.StreamItem;
   showNest: boolean;
@@ -445,6 +453,7 @@ export function StreamPost({
   onOpen: (item: api.StreamItem, threadId?: string) => void;
   onCommented: () => void;
   onReviewed: (verdict: "approved" | "rejected") => void;
+  onReacted?: (reactions: api.MessageReaction[]) => void;
 }) {
   const { name, agent } = postIdentity(item);
   const [busy, setBusy] = useState<"approve" | "reject" | null>(null);
@@ -452,6 +461,18 @@ export function StreamPost({
   const [note, setNote] = useState("");
   const inReview = item.status === "pending_review";
   const canReview = inReview && item.review?.canReview === true;
+  const canReact = item.reactions !== null && item.reactions !== undefined;
+  const toggleReaction = async (emoji: string) => {
+    const mine = item.reactions?.some((r) => r.emoji === emoji && r.me) ?? false;
+    try {
+      const res = mine
+        ? await api.removeStreamReaction(item.id, emoji)
+        : await api.addStreamReaction(item.id, emoji);
+      onReacted?.(res.reactions);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Couldn't update reaction.");
+    }
+  };
 
   const copyLink = async () => {
     try {
@@ -560,6 +581,12 @@ export function StreamPost({
         )}
 
         <div className="-ml-2 flex items-center gap-0.5">
+          {canReact && (
+            <ReactionPicker
+              onPick={(emoji) => void toggleReaction(emoji)}
+              className="inline-flex h-9 min-w-9 items-center justify-center rounded-full px-2 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground sm:h-6 sm:min-w-6"
+            />
+          )}
           {item.commentCount !== null && (
             <ActionButton
               icon={MessageSquare}
@@ -609,6 +636,11 @@ export function StreamPost({
               {busy === "reject" && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />}
               Send
             </Button>
+          </div>
+        )}
+        {canReact && (item.reactions?.length ?? 0) > 0 && (
+          <div className="pb-1">
+            <ReactionBar reactions={item.reactions ?? undefined} onToggle={(emoji) => void toggleReaction(emoji)} canReact={canReact} />
           </div>
         )}
         {expanded && item.commentCount !== null && (

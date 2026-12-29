@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Eye, EyeOff } from "lucide-react";
 import * as api from "../lib/api";
-import { track } from "../lib/analytics";
+import { attributionProps, landingAttribution, track } from "../lib/analytics";
 import { CopyButton } from "@/components/ui/copy-button";
 import { useAuth } from "../auth/AuthContext";
 import { toast } from "sonner";
@@ -19,6 +19,13 @@ const inviteEmail =
 const cameFromShare =
   typeof window !== "undefined" &&
   new URLSearchParams(window.location.search).get("ref") === "share";
+
+// "Get ContextNest free" on contextnest.ai links here with ?signup=1 (and to
+// /distill, so the new account lands on Distill). Same rule as a share: open on
+// Register where this server lets people register themselves.
+const cameToSignUp =
+  typeof window !== "undefined" &&
+  new URLSearchParams(window.location.search).get("signup") === "1";
 
 export function Login() {
   const { loginSuccess, logoUrl } = useAuth();
@@ -88,11 +95,18 @@ export function Login() {
         if (cancelled) return;
         setPromptowlGate(h.promptowl_sign_in_gate ?? "open");
         setManualMode(h.manual_sign_in ?? "open");
-        if (cameFromShare && (h.manual_sign_in ?? "open") === "open") setMode("register");
+        const registerOpen = (h.manual_sign_in ?? "open") === "open";
+        if ((cameFromShare || cameToSignUp) && registerOpen) setMode("register");
+        // The sign-up step of the contextnest.ai funnel, with where the visit
+        // came from and whether the page could open on Register.
+        if (cameToSignUp) track("signup_page_arrival", { ...attributionProps(landingAttribution()), register_open: registerOpen });
         setOidc({ enabled: !!h.oidc_enabled, issuer: h.oidc_issuer ?? "" });
         setGoogleUrl(h.promptowl_google_url ?? "");
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled && cameToSignUp)
+          track("signup_page_arrival", { ...attributionProps(landingAttribution()), register_open: false });
+      });
     return () => {
       cancelled = true;
     };

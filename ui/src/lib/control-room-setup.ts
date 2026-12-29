@@ -159,28 +159,28 @@ type Member = NonNullable<SurfacesBindingPreview["people"]>["members_not_readers
  */
 /** po-1467: why the identity rules refused a same-email link, in plain words. */
 const MATCH_REASON: Record<string, string> = {
-  unverified: "their email here is not verified",
+  unverified: "their email on this server is not verified (a password sign-up does not verify it). Ask them to use Connect Slack on their Account page",
   domain: "their email domain is not on this server's sign-in list",
   org_domain: "this server hosts several organizations, and their email domain is not on this Slack connection's list. Add it under Email domains",
   no_match: "no account here has the email Slack has for them",
   no_profile: "Slack did not return their profile. Check again in a minute",
   ambiguous: "their account is already linked to another Slack user, or more than one account has this email",
-  email_unconfirmed: "Slack has not confirmed their email",
+  email_unconfirmed: "Slack has not confirmed their email. If Slack shows them as an invited member, ask them to accept the invite and join the workspace",
   home_team: "their Slack user is from another workspace",
   not_a_member: "their Slack user is a guest or deactivated",
   blocked: "automatic matching is turned off for their Slack user",
 };
 
-function absentGroups(absent: AbsentReader[], members: Member[], ch: string): PeopleGroup[] {
+function absentGroups(absent: AbsentReader[], members: Member[], ch: string, nest: string): PeopleGroup[] {
   const groups: PeopleGroup[] = [];
   const add = (heading: string, people: string[]) => people.length && groups.push({ heading, people });
   add(
-    `Not in ${ch}. Add them in Slack, then check again:`,
+    `Can read ${nest}, but not in ${ch}. Add them to ${ch} in Slack, or remove them from ${nest}, then check again:`,
     absent.filter((r) => r.reason === "not_in_channel").map((r) => r.name ?? r.email ?? "Someone"),
   );
   const notLinked = absent.filter((r) => r.reason === "not_linked");
   add(
-    `In ${ch} with the same email, but not linked to their account:`,
+    `In ${ch} with the same email, but not linked yet. Fix what is shown after each name, then check again:`,
     notLinked.map((r) => `${r.name ?? r.email ?? "Someone"}: ${r.match_reason ? (MATCH_REASON[r.match_reason] ?? `the link could not be made (${r.match_reason})`) : "they match now. Check again"}`),
   );
   // Those members are explained above; don't list them again as unmatched.
@@ -188,19 +188,19 @@ function absentGroups(absent: AbsentReader[], members: Member[], ch: string): Pe
   members = members.filter((m) => !m.slack_email || !linkedEmails.has(m.slack_email.toLowerCase()));
   const noLink = absent.filter((r) => r.reason === "no_slack_link");
   add(
-    "No Slack user in this workspace has the same email:",
+    `Can read ${nest}, but nobody in this Slack workspace has their email. Invite them to Slack with that email, or ask them to use Connect Slack on their Account page, then check again:`,
     noLink.map((r) => (r.name ? `${r.name} (${r.email})` : (r.email ?? "Someone"))),
   );
   if (noLink.length) {
     add(
       `In ${ch} but not matched to an account here:`,
       members
-        .filter((m) => !m.community_user_id && !m.is_bot)
+        .filter((m) => !m.community_user_id && !m.is_bot && !m.email_pending)
         .map((m) => `${m.name ?? m.surface_user_id}: ${m.slack_email ? `Slack email ${m.slack_email}` : "Slack shares no confirmed email"}`),
     );
   }
   add(
-    "No account on this server yet:",
+    "Shared by email, but no account on this server yet. Ask them to sign up with that email, then check again:",
     absent.filter((r) => r.reason === "no_account").map((r) => r.email ?? "Someone"),
   );
   return groups;
@@ -212,8 +212,12 @@ function memberGroups(members: Member[]): { groups?: PeopleGroup[] } {
   const groups = [
     { heading: "Can be added to the nest:", people: members.filter((m) => m.community_user_id).map((m) => (m.email ? `${label(m)} (${m.email})` : label(m))) },
     {
+      heading: "Counted as present, but Slack has not confirmed their email. Nest cards here hide nest text from them until they accept their Slack invite or confirm their email:",
+      people: members.filter((m) => m.email_pending).map(label),
+    },
+    {
       heading: "No matching account on this server, so they can't be added:",
-      people: members.filter((m) => !m.community_user_id && !m.is_bot).map((m) => (m.slack_email ? `${label(m)}: Slack email ${m.slack_email}` : label(m))),
+      people: members.filter((m) => !m.community_user_id && !m.is_bot && !m.email_pending).map((m) => (m.slack_email ? `${label(m)}: Slack email ${m.slack_email}` : label(m))),
     },
     { heading: "Apps in the channel. They can't be given access; remove them in Slack:", people: members.filter((m) => m.is_bot).map(label) },
   ].filter((g) => g.people.length);
@@ -262,7 +266,7 @@ export function guardView(p: SurfacesBindingPreview, ctx: { channel: string; nes
       // The server names at most 20; the counts say how many there are in all.
       const total = Math.max(d.readers_absent, absent.length);
       note = `${plural(total, "person", "people")} who can read ${ctx.nest} can't be found in ${ch}.${total > absent.length ? ` Only ${absent.length} ${absent.length === 1 ? "is" : "are"} listed below.` : ""}`;
-      groups = absentGroups(absent, p.people?.members_not_readers ?? [], ch);
+      groups = absentGroups(absent, p.people?.members_not_readers ?? [], ch, ctx.nest);
     }
     else note = `${ctx.nest} is readable by ${plural(d.readers_total, "person", "people")}, and ${d.readers_absent} of them ${d.readers_absent === 1 ? "isn't" : "aren't"} in ${ch}.`;
     return { state: "refused", label: "Can't listen here", note, ...(groups ? { groups } : {}) };

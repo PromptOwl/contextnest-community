@@ -46,11 +46,30 @@ export function inDoneFolder(id: string, doneTags: readonly string[]): boolean {
   return !!leaf && doneTags.some((t) => t.replace(/^#/, "").split(":").pop()?.toLowerCase() === leaf);
 }
 
-/** Is this task done, by the board's rule: a done tag, or a done folder? */
+/** Is this task done, by the board's rule: a done tag, or a done folder? A
+ *  bare done tag ("done", a Done column's key) also matches it in a namespace
+ *  (`stage:done`), as the server's doneTagSet does (po-1802). */
 export function isTaskDone(id: string | undefined, tags: readonly string[], doneTags: readonly string[]): boolean {
   const bare = (t: string) => t.trim().replace(/^#/, "").toLowerCase();
   const done = new Set(doneTags.map(bare));
-  return tags.some((t) => done.has(bare(t))) || (!!id && inDoneFolder(id, doneTags));
+  const inNamespace = (t: string) => t.indexOf(":") > 0 && done.has(t.slice(t.indexOf(":") + 1));
+  return tags.some((t) => done.has(bare(t)) || inNamespace(bare(t))) || (!!id && inDoneFolder(id, doneTags));
+}
+
+/**
+ * The board's "Completed" display option (Linear's past week/month): hide a
+ * task finished more than `days` ago. One that reads done by its tag or folder
+ * but carries no completed_at stamp has no age, so it is hidden too (po-1802).
+ */
+export function hiddenAsDone(
+  n: { id: string; tags: readonly string[]; completed_at?: string | null },
+  days: number | undefined,
+  doneTags: readonly string[],
+  now = Date.now(),
+): boolean {
+  if (days === undefined) return false;
+  if (n.completed_at) return now - Date.parse(n.completed_at) > days * 86_400_000;
+  return isTaskDone(n.id, n.tags, doneTags);
 }
 
 /** Today as YYYY-MM-DD in the viewer's local zone. */

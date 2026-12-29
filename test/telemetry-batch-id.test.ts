@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { setupTestEnv } from "./helpers.js";
-import { computeBatchId, flushTelemetry } from "../src/telemetry/tracker.js";
+import { computeBatchId, flushTelemetry, startTelemetryLoop, stopTelemetryLoop } from "../src/telemetry/tracker.js";
 import { getDb } from "../src/db/client.js";
 
 describe("computeBatchId", () => {
@@ -83,5 +83,42 @@ describe("flushTelemetry batch_id", () => {
     const after = lastPayload().batch_id;
 
     expect(after).not.toBe(before);
+  });
+});
+
+describe("telemetry loop", () => {
+  let env: ReturnType<typeof setupTestEnv>;
+  const fetchMock = vi.fn();
+
+  beforeEach(() => {
+    env = setupTestEnv();
+    process.env.PROMPTOWL_KEY = "pk_test";
+    getDb();
+    fetchMock.mockReset();
+    vi.stubGlobal("fetch", fetchMock.mockResolvedValue({ ok: true, status: 200, statusText: "OK" }));
+    // Timers only: the database still answers for real.
+    vi.useFakeTimers({ toFake: ["setTimeout", "setInterval", "clearTimeout", "clearInterval"] });
+  });
+
+  afterEach(() => {
+    stopTelemetryLoop();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    env.cleanup();
+  });
+
+  it("runs while telemetry is off, so turning it on sends without a restart (EX-12)", async () => {
+    process.env.TELEMETRY_ENABLED = "false";
+    await getDb().run("INSERT INTO telemetry_events (event, data_json) VALUES ('nest.create', NULL)");
+    startTelemetryLoop();
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // An admin turns Usage telemetry on: the next tick sends.
+    process.env.TELEMETRY_ENABLED = "true";
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(String(fetchMock.mock.calls[0][0])).toContain("/api/telemetry/ingest");
   });
 });

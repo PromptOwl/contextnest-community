@@ -28,6 +28,12 @@ A **steward** is a person (identified by email) who governs a subset of the nest
 
 A reviewer approves or rejects; editing needs the editor role or write access too. Someone who holds both can **Edit & approve** a pending submission (below).
 
+### What a view-only member reads
+
+A member whose access is read only (a `read` collaborator, a team viewer, a nest-scope viewer steward, or a `read` share grantee) reads the **approved version** of each document in a governed nest. This applies to the reader, search, lists, the census, version history, `/context`, bundle exports, PDFs, tables, the graph, Hootie and MCP. A document that was never approved is hidden from them, and it answers as a document that does not exist. They still see watchers, steward emails and channels.
+
+They see the draft when they can edit the document (a `write` grant, or an editor or reviewer steward row on it), or when the draft is their own proposal. An ungoverned nest has no approval, so a view-only member reads the working copy there.
+
 > **Authors can't approve their own work.** Even a reviewer-level steward can't approve a version they themselves authored. Separation of duties, enforced server-side. The one exception is the nest owner while `allow_self_approve` is on (below).
 
 > **The nest owner always approves other people's work.** With no delegated stewards the owner is the implicit reviewer, so a governed nest works the day review is turned on. `allow_self_approve` only decides whether the owner may also approve their **own** submissions.
@@ -52,6 +58,7 @@ If nothing matches and no steward resolves, the **nest owner** is the implicit s
 2. **Author** clicks **Submit for Review**. The doc becomes **pending** and appears in the review queue for anyone whose scope resolves to that doc — and in their **My Work** page across nests. Until someone acts the author can withdraw it back to draft.
 3. A **Reviewer steward** opens **My Work** — the one review queue across nests, with who sent the change, a "What changed" summary and a decision bar — and clicks **Approve**, **Request changes** (send it back; the author is expected to revise) or **Reject** (decline it for good). Both need a note, and the history records which one happened. A bulk bar approves a whole selection at once and names what it will approve. A reviewer who can also edit may instead click **Edit**, fix the document and **Save & approve**: the fix becomes its own version under the reviewer's name, the submission still belongs to the author (so the author still can't approve it themselves), and the author is notified. Not offered on prime documents — prime means every change is seen by two people.
 4. On approve, the doc becomes **approved** and is now AI-readable. The approved version number is pinned (`approvedVersion`), so subsequent drafts don't automatically replace it — AI keeps getting the last blessed version until a new one is approved.
+   On a public docs site, a rebuild that takes more than 2 s after an approval serves the previous approved text until it ends. To take text off the site at once (a leaked secret, say), reject or delete the document: a page whose document is removed always waits for the rebuild. If the rebuild fails, the previous text stays served and each request logs `[site] nest <id>: rebuild failed`; the site settings panel shows the error.
 
 ### Auto-publish owner & admin edits (`allow_self_approve`)
 

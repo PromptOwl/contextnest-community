@@ -73,6 +73,25 @@ async function slackWorkspaces(): Promise<InstallRow[]> {
   )) as InstallRow[];
 }
 
+/** The same, with names filled in: an install older than the `team_name` column asks Slack once (auth.test needs no scope). */
+export async function workspacesWithNames(): Promise<InstallRow[]> {
+  return Promise.all(
+    (await slackWorkspaces()).map(async (w) => {
+      if (w.team_name) return w;
+      try {
+        const token = await getSecret(w.id, "bot_token");
+        const name = token ? str((await slackCall("auth.test", {}, { token })).team).slice(0, 200) : "";
+        if (!name) return w;
+        await getDb().run("UPDATE surface_installs SET team_name = ? WHERE id = ? AND team_name IS NULL", [name, w.id]);
+        return { ...w, team_name: name };
+      } catch (err) {
+        logCaught("connect", err, { install: w.id, call: "auth.test" }, "warn");
+        return w;
+      }
+    }),
+  );
+}
+
 async function appCreds(install: InstallRow): Promise<{ clientId: string | null; clientSecret: string | null }> {
   if (install.mode === "hosted") {
     const h = hostedCreds();
@@ -116,7 +135,7 @@ slackConnectRoutes.get("/connection", async (c) => {
   if (!credentialMayContribute(c)) return c.json({ error: "Your Slack connection can only be read with your own full credential." }, 403);
   const userId = c.get("userId");
   const workspaces = [];
-  for (const w of await slackWorkspaces()) {
+  for (const w of await workspacesWithNames()) {
     const latest = await latestLinkForUser(w.id, userId);
     const active = latest?.status === "active" ? latest : null;
     // Reconnect only when someone else (an administrator) removed the link.

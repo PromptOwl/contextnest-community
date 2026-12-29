@@ -176,3 +176,16 @@ describe("safeHref @unit", () => {
     expect(safeHref(42)).toBeUndefined();
   });
 });
+
+describe("po-1817: a custom date shows its year when it is not this year", () => {
+  const renewal = def({ type: "date" });
+  const now = new Date(2026, 5, 1).getTime();
+  const shown = (iso: string, year: boolean) =>
+    new Date(`${iso}T00:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric", ...(year ? { year: "numeric" } : {}) });
+  it("adds the year for last year and next year, not this year", () => {
+    expect(formatFieldValue(renewal, "2025-03-15", { now })).toBe(shown("2025-03-15", true));
+    expect(formatFieldValue(renewal, "2026-03-15", { now })).toBe(shown("2026-03-15", false));
+    expect(formatFieldValue(renewal, "2027-03-15", { now })).toBe(shown("2027-03-15", true));
+    expect(formatFieldValue(renewal, "2025-03-15", { now })).not.toBe(formatFieldValue(renewal, "2027-03-15", { now }));
+  });
+});

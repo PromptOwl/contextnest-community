@@ -1,10 +1,11 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { addCollaborator, BILLING_CONFIRM_EVENT, type BillingConfirmRequest } from "./api";
+import { BILLING_CLASS_LABEL } from "../components/BillingConfirmDialog";
 
 // CU-wdqcq04t06 — a role change that raises someone's billed class asks first:
 // the 409 billing_confirm goes to the host, and a yes resends with the header.
 
-const CHANGES = [{ email: "rita@x.com", from: "viewer", to: "subscriber" }];
+const CHANGES = [{ email: "rita@x.com", from: "viewer", to: "user" }];
 
 function stub(answer: boolean | null) {
   const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
@@ -48,5 +49,12 @@ describe("billing confirm on a raise", () => {
     const { fetchMock } = stub(null);
     await expect(addCollaborator("n1", { email: "rita@x.com", permission: "write" })).rejects.toThrow();
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("PO-1807 billing confirm wording", () => {
+  it("EX-1 the billing confirm reads \"Viewer → Seat\"", () => {
+    expect(BILLING_CLASS_LABEL.viewer).toBe("Viewer");
+    expect(BILLING_CLASS_LABEL.user).toBe("Seat");
   });
 });

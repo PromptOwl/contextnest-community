@@ -3,6 +3,7 @@ import { existsSync } from "fs";
 import { fileURLToPath } from "url";
 import dotenv from "dotenv";
 import { z } from "zod";
+import { PROMPTOWL_POSTHOG_KEY } from "./shared/posthog-key.js";
 
 // ── .env loading ────────────────────────────────────────────────────────
 // Load .env before any getter reads process.env. Try cwd first (typical
@@ -85,6 +86,12 @@ if (!isTestRun) {
     `[config] dotenv: ${envFileLoaded ? `loaded ${envFileLoaded}` : "no .env file found"}` +
       (canonicalEnvLoaded ? ` + ${canonicalEnvLoaded}` : ""),
   );
+}
+
+/** A whole number ≥ 1 from the environment, else the default. */
+function positiveInt(raw: string | undefined, fallback: number): number {
+  const n = parseInt(raw || "", 10);
+  return Number.isFinite(n) && n >= 1 ? n : fallback;
 }
 
 function dataRoot() {
@@ -659,21 +666,27 @@ export const config = {
   get ENV_FILE_PATH() {
     return process.env.ENV_FILE_PATH || join(dataRoot(), ".env");
   },
+  /**
+   * Usage telemetry and product analytics. Off unless set: a self-hosted
+   * server sends nothing. PromptOwl's own Cloud Run deploys set it to "true"
+   * (deploy-dev.yml, release.yml). Any value but "false" is on.
+   */
   get TELEMETRY_ENABLED() {
-    return process.env.TELEMETRY_ENABLED !== "false";
+    const v = process.env.TELEMETRY_ENABLED?.trim();
+    return !!v && v !== "false";
   },
   get TELEMETRY_INTERVAL_MS() {
     return parseInt(process.env.TELEMETRY_INTERVAL_MS || "3600000", 10);
   },
   /**
-   * PostHog product analytics. Empty key = off, which is the default: a
-   * self-hosted operator brings their own project. The key is a public client
-   * key by design (the browser sends it), so /health may hand it out — but
-   * only while TELEMETRY_ENABLED is on, so one switch stops all outbound
-   * usage data. Editable at runtime from the admin Settings page.
+   * PostHog product analytics. Unset = PromptOwl's own project; an operator
+   * can point it at their own. The key is a public client key by design (the
+   * browser sends it), so /health may hand it out — but only while
+   * TELEMETRY_ENABLED is on, so that one switch stops all outbound usage data.
+   * Editable at runtime from the admin Settings page.
    */
   get POSTHOG_KEY(): string {
-    return (process.env.POSTHOG_KEY || "").trim();
+    return (process.env.POSTHOG_KEY || "").trim() || PROMPTOWL_POSTHOG_KEY;
   },
   get POSTHOG_HOST(): string {
     return (process.env.POSTHOG_HOST || "").trim() || "https://us.i.posthog.com";
@@ -823,6 +836,84 @@ export const config = {
    * asked. Superadmin-editable (hootie_proactive); each person can turn it
    * off for themselves from the briefing card.
    */
+  /**
+   * Email a nest (PRD §5.2, §5.4). Durable daily caps, counted in the
+   * database (nest_email_log / hootie_asks) so a restart doesn't reset them.
+   * WELCOME_EMAILS_PER_SHARER_DAY: welcome emails one person can trigger per
+   * UTC day (each team member counts as one); past it the add still succeeds.
+   * ASK_PER_*: placeless Hootie asks (MCP, REST) per person (a hired agent
+   * counts against its hirer), per nest and per server, per UTC day. Panel
+   * turns are not counted.
+   */
+  get WELCOME_EMAILS_PER_SHARER_DAY(): number {
+    return positiveInt(process.env.WELCOME_EMAILS_PER_SHARER_DAY, 20);
+  },
+  get ASK_PER_PERSON_DAY(): number {
+    return positiveInt(process.env.ASK_PER_PERSON_DAY, 100);
+  },
+  get ASK_PER_NEST_DAY(): number {
+    return positiveInt(process.env.ASK_PER_NEST_DAY, 500);
+  },
+  get ASK_PER_SERVER_DAY(): number {
+    return positiveInt(process.env.ASK_PER_SERVER_DAY, 2000);
+  },
+  /**
+   * Signs the stateless unsubscribe links in nest emails (PRD §5.3.3). Unset →
+   * a key derived from the server's secrets master key (src/shared/secret-box.ts),
+   * so links work with nothing to configure. Changing it invalidates old links.
+   */
+  get EMAIL_UNSUB_SECRET(): string {
+    return process.env.EMAIL_UNSUB_SECRET || "";
+  },
+  /**
+   * Email a nest, rollup 2 (PRD §5.3, §10.3): replies to nest emails go to
+   * Hootie. Needs all four: the switch, the reply domain SES receives for,
+   * the SNS topic SES publishes inbound mail to (POST /email/inbound/sns
+   * accepts only that topic), and the secret that signs reply addresses.
+   * Changing EMAIL_REPLY_SECRET invalidates every reply address.
+   */
+  get EMAIL_NEST_REPLIES(): boolean {
+    return process.env.EMAIL_NEST_REPLIES === "true";
+  },
+  get EMAIL_REPLY_DOMAIN(): string {
+    return (process.env.EMAIL_REPLY_DOMAIN || "").trim().toLowerCase();
+  },
+  get EMAIL_INBOUND_TOPIC_ARN(): string {
+    return (process.env.EMAIL_INBOUND_TOPIC_ARN || "").trim();
+  },
+  get EMAIL_REPLY_SECRET(): string {
+    return process.env.EMAIL_REPLY_SECRET || "";
+  },
+  /**
+   * Service desk: a nest's help address (`help@<slug>.<SERVICE_DESK_DOMAIN>`)
+   * turns email into service requests. Rides the same SES → SNS path as email
+   * replies (EMAIL_INBOUND_TOPIC_ARN). Off unless "true".
+   */
+  get SERVICE_DESK_ENABLED(): boolean {
+    return process.env.SERVICE_DESK_ENABLED === "true";
+  },
+  /** The parent domain of help addresses; each nest gets a subdomain. Unset: EMAIL_REPLY_DOMAIN. */
+  get SERVICE_DESK_DOMAIN(): string {
+    return (process.env.SERVICE_DESK_DOMAIN || process.env.EMAIL_REPLY_DOMAIN || "").trim().toLowerCase();
+  },
+  /** "2": accept only SNS SignatureVersion 2 (SHA256). Unset: 1 or 2. Set the topic's SignatureVersion to 2 first. */
+  get EMAIL_SNS_SIGNATURE_VERSION(): string {
+    return (process.env.EMAIL_SNS_SIGNATURE_VERSION || "").trim();
+  },
+  /** Emailed questions per person per nest, per nest, and per server, per UTC day (PRD §5.4). */
+  get EMAIL_ASK_PER_PERSON_DAY(): number {
+    return positiveInt(process.env.EMAIL_ASK_PER_PERSON_DAY, 20);
+  },
+  get EMAIL_ASK_PER_NEST_DAY(): number {
+    return positiveInt(process.env.EMAIL_ASK_PER_NEST_DAY, 200);
+  },
+  get EMAIL_ASK_PER_SERVER_DAY(): number {
+    return positiveInt(process.env.EMAIL_ASK_PER_SERVER_DAY, 1000);
+  },
+  /** Refusal emails the whole server sends per hour (PRD §5.3.10); past it they are logged, not sent. */
+  get EMAIL_REFUSALS_PER_SERVER_HOUR(): number {
+    return positiveInt(process.env.EMAIL_REFUSALS_PER_SERVER_HOUR, 100);
+  },
   get HOOTIE_PROACTIVE(): boolean {
     return process.env.HOOTIE_PROACTIVE !== "false";
   },
@@ -838,6 +929,19 @@ export const config = {
    */
   get ONBOARDING_ENABLED(): boolean {
     return process.env.ONBOARDING_ENABLED !== "false";
+  },
+  /**
+   * Which extra source buttons the first-run "Add more sources" step shows,
+   * as a comma list: `github`, `gdrive`. Default none: Upload files and Skip
+   * only. Turn `github` on once the ContextNest Distill GitHub app is in the
+   * GitHub marketplace, and `gdrive` once Google has approved the Drive app
+   * (Google Drive also needs GOOGLE_DRIVE_CLIENT_ID and _SECRET set).
+   */
+  get ONBOARDING_SOURCE_BUTTONS(): string[] {
+    return (process.env.ONBOARDING_SOURCE_BUTTONS || "")
+      .split(",")
+      .map((v) => v.trim().toLowerCase())
+      .filter(Boolean);
   },
   /**
    * Server-side "Distill a site or repo" (PO-1185): the server fetches a public
@@ -1393,5 +1497,13 @@ export const config = {
   get IMPORT_IO_CONCURRENCY(): number | undefined {
     const n = parseInt(process.env.IMPORT_IO_CONCURRENCY || "", 10);
     return Number.isFinite(n) && n > 0 ? n : undefined;
+  },
+  /**
+   * How long a nest's document list stays cached (nodes/engine.ts), in ms. Raise it
+   * on a single instance on a network mount, where each refresh reads every file.
+   */
+  get DISCOVERY_TTL_MS(): number {
+    const n = Number(process.env.DISCOVERY_TTL_MS);
+    return Number.isFinite(n) && n > 0 ? n : 30_000;
   },
 };

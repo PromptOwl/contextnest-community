@@ -10,6 +10,9 @@ import { loadServerSettings, seedNewInstallDefaults } from "./db/settings.js";
 import {
   backfillNodeVersionsFromHistory,
   backfillNotificationTitles,
+  backfillNestConfigFiles,
+  backfillTaskStageFlow,
+  backfillNodeIndexAssignee,
 } from "./db/backfill.js";
 import { repairGraftedVersionChains } from "./db/repair-version-chains.js";
 import {
@@ -30,6 +33,7 @@ import { startSurfacesGuardLoop } from "./surfaces/services/guard-runner.js";
 import { startSurfacesIngestLoops } from "./surfaces/services/lifecycle-service.js";
 import { startRunRetention } from "./workflow/run-retention.js";
 import { startReviewSlaLoop } from "./governance/review-sla.js";
+import { startEmailGateLoop } from "./notify/email-gate.js";
 import { sweepStale } from "./shared/rate-limit.js";
 import { purgeExpired as purgeExpiredOAuth } from "./auth/oauth-store.js";
 import { bannerHeading } from "./shared/startup-banner.js";
@@ -113,6 +117,28 @@ async function main() {
     await backfillNotificationTitles(db);
   } catch (err) {
     console.error("[backfill] notification title backfill failed:", err);
+  }
+
+  // One-shot: nests made before config.yaml existed, and imports, have no
+  // settings file, so Structure rules cannot be saved. Gated by schema_migrations.
+  try {
+    await backfillNestConfigFiles(db);
+  } catch (err) {
+    console.error("[backfill] nest config backfill failed:", err);
+  }
+
+  // One-shot: older nests saved task rules with no stage flow, so new tasks get
+  // no stage. Build one from the stage tags they use. Gated by schema_migrations.
+  try {
+    await backfillTaskStageFlow(db);
+  } catch (err) {
+    console.error("[backfill] task stage backfill failed:", err);
+  }
+  // node_index.assignee for rows from before migration 129 (PO-2058).
+  try {
+    await backfillNodeIndexAssignee(db);
+  } catch (err) {
+    console.error("[backfill] node_index assignee backfill failed:", err);
   }
 
   // Load access control config (if present)
@@ -334,6 +360,11 @@ ${config.AUTH_MODE === "key" ? `
   // review governance isn't. Inert while no nest sets an SLA.
   startReviewSlaLoop();
 
+  // The email gate (digests and "needs you" emails). Loads and validates the
+  // email policy file first: an invalid policy refuses to boot. Inert while
+  // email isn't configured.
+  startEmailGateLoop();
+
   // Writes defer their checkpoint and index update to the seal queue; seal
   // what a previous process queued and never got to.
   void import("./nodes/seal-queue.js")
@@ -368,8 +399,8 @@ ${config.AUTH_MODE === "key" ? `
     .then((n) => n && console.log(`[distill] closed ${n} job(s) left running by a previous process`))
     .catch((err) => console.error("[distill] orphan sweep failed", err));
 
-  // Saved distills on a schedule: a 60-second check in this process. It reads
-  // DISTILL_ENABLED on each pass, so the admin switch works at runtime.
+  // Saved distills and Memory rules on a schedule: one 60-second check in this
+  // process. It reads DISTILL_ENABLED on each pass, so the admin switch works at runtime.
   void import("./distill/schedules.js").then((m) => m.startDistillScheduler());
 
   // Rate-limit bucket GC — bounded keys can still accumulate across a long

@@ -5,11 +5,11 @@
  * state, nonce, audience, issuer, signature and PKCE cases.
  *
  * Fakes: a stubbed global fetch plays Slack: the Web API (install exchange,
- * openid.connect.token, auth.revoke, users.info), the OpenID discovery
+ * openid.connect.token, auth.revoke, auth.test, users.info), the OpenID discovery
  * document and its key set. ID tokens are signed with a jose RS256 key pair,
  * so the server's real jose verification runs. Every other host fails.
  */
-import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from "vitest";
 import { createHash, randomBytes } from "crypto";
 import { generateKeyPair, exportJWK, SignJWT, type CryptoKey } from "jose";
 import { setupTestEnv, createTestApp, registerUser, jsonRequest, resetAuthRateLimit } from "./helpers.js";
@@ -91,6 +91,11 @@ async function fakeFetch(url: any, init?: any): Promise<Response> {
     case "users.info": {
       const user = slack.users.get(params.user);
       return json(user ? { ok: true, user: slackUser(user) } : { ok: false, error: "user_not_found" });
+    }
+    case "auth.test": {
+      const team = /xoxb-(\w+)-token/.exec(headers.get("authorization") ?? "")?.[1];
+      const name = team && ({ T1: "Acme", T2: "Beta" } as Record<string, string>)[team];
+      return json(name ? { ok: true, team: name, team_id: team } : { ok: false, error: "invalid_auth" });
     }
     case "chat.postMessage":
       return json({ ok: true, channel: params.channel, ts: `${Date.now() / 1000}` });
@@ -656,6 +661,115 @@ describe("D1 / D8: the switch and Disconnect", () => {
 
   it("no network call left Slack's hosts", () => {
     expect(netCalls).toEqual([]);
+  });
+});
+
+// ═══ EX-28 to EX-33: the workspace name, and the links an administrator sees ═
+
+describe("PO-1762 EX-28 / EX-29: a workspace connected before its name was saved", () => {
+  const savedName = async () => (await one("SELECT team_name FROM surface_installs WHERE id = ?", [installId])).team_name;
+  const setName = (name: string | null) => db().run("UPDATE surface_installs SET team_name = ? WHERE id = ?", [name, installId]);
+  beforeEach(() => setName(null));
+  afterEach(async () => {
+    slack.fail.delete("auth.test");
+    await setName("Acme");
+  });
+
+  it("EX-28 a workspace with no saved name gets it from Slack once, and later loads do not ask", async () => {
+    const before = callsOf("auth.test").length;
+    const first = await connection(vic.apiKey);
+    expect(first.workspaces[0]).toMatchObject({ install_id: installId, team_id: "T1", team_name: "Acme" });
+    expect(await savedName()).toBe("Acme");
+    expect(callsOf("auth.test").length).toBe(before + 1);
+    expect(callsOf("auth.test").at(-1)!.auth).toBe("Bearer xoxb-T1-token");
+
+    const later = await connection(vic.apiKey);
+    expect(later.workspaces[0].team_name).toBe("Acme");
+    expect((await connection(sal.apiKey)).workspaces[0].team_name).toBe("Acme");
+    expect(callsOf("auth.test").length).toBe(before + 1);
+  });
+
+  it("EX-29 when Slack fails, the card still loads with the team id and no name is saved", async () => {
+    slack.fail.set("auth.test", "internal_error");
+    const before = callsOf("auth.test").length;
+    const r = await jsonRequest(app, "GET", "/surfaces/slack/connection", undefined, vic.apiKey);
+    expect(r.status).toBe(200);
+    expect(r.data.available).toBe(true);
+    expect(r.data.workspaces[0]).toMatchObject({ install_id: installId, team_id: "T1", team_name: null, state: "connected" });
+    expect(await savedName()).toBeNull();
+    // Slack was asked, and its refusal is what left the name empty.
+    expect(callsOf("auth.test").length).toBeGreaterThan(before);
+  });
+
+  it("EX-30 an admin's list fills in a missing workspace name", async () => {
+    const r = await jsonRequest(app, "GET", "/surfaces/links", undefined, root.apiKey);
+    expect(r.status).toBe(200);
+    expect(r.data.links.find((l: any) => l.community_user_id === vic.userId && l.status === "active")).toMatchObject({ team_id: "T1", team_name: "Acme" });
+    expect(await savedName()).toBe("Acme");
+  });
+});
+
+describe("PO-1762 EX-30 / EX-31 / EX-33: the Slack links list and Revoke", () => {
+  const list = async (key: string) => {
+    const r = await jsonRequest(app, "GET", "/surfaces/links", undefined, key);
+    expect(r.status).toBe(200);
+    return r.data.links as any[];
+  };
+
+  it("EX-30 an admin's list has the person, Slack name, workspace and status for active and revoked links", async () => {
+    const links = await list(root.apiKey);
+    const active = links.find((l) => l.community_user_id === vic.userId && l.status === "active");
+    expect(active).toMatchObject({
+      install_id: installId, surface: "slack", surface_user_id: "U_VIC",
+      community_email: "vic@acme.test", community_name: "Vic", slack_name: "vic", team_id: "T1", team_name: "Acme",
+    });
+    // Dana's link: an administrator revoked it above.
+    const revoked = links.find((l) => l.community_user_id === dana.userId);
+    expect(revoked).toMatchObject({
+      status: "revoked", surface_user_id: "U_DANA",
+      community_email: "dana@acme.test", community_name: "Dana", slack_name: "dana", team_id: "T1", team_name: "Acme",
+    });
+    expect(revoked.revoked_at).toBeTruthy();
+  });
+
+  it("EX-30 a link whose Slack profile was never read has a null Slack name", async () => {
+    // EX-19 above signed in as U_ALEX, which cached the profile: put back a link Slack was never asked about.
+    await db().run("DELETE FROM surface_users_cache WHERE install_id = ? AND surface_user_id = 'U_ALEX'", [installId]);
+    const link = (await list(root.apiKey)).find((l) => l.surface_user_id === "U_ALEX");
+    expect(link).toMatchObject({ community_email: "alex@acme.test", slack_name: null, team_name: "Acme" });
+  });
+
+  it("EX-31 after an admin revokes a link, the list shows it as revoked and the person's card offers Reconnect", async () => {
+    const link = (await list(root.apiKey)).find((l) => l.community_user_id === rita.userId);
+    expect(link.status).toBe("active");
+    expect((await jsonRequest(app, "DELETE", `/surfaces/links/${link.id}`, undefined, root.apiKey)).status).toBe(200);
+    expect((await list(root.apiKey)).find((l) => l.id === link.id).status).toBe("revoked");
+    expect((await one("SELECT status, revoked_by FROM surface_identity_links WHERE id = ?", [link.id]))).toEqual({ status: "revoked", revoked_by: root.userId });
+    const w = (await connection(rita.apiKey)).workspaces[0];
+    expect(w.state).toBe("needs_reconnect");
+    expect(w.connection).toBeNull();
+  });
+
+  it("EX-33 a non-admin lists only their own links", async () => {
+    const links = await list(sal.apiKey);
+    expect(links.length).toBeGreaterThan(0);
+    expect(links.map((l) => l.community_user_id)).toEqual(links.map(() => sal.userId));
+    expect(links.map((l) => l.community_email)).toEqual(links.map(() => "sal@acme.test"));
+  });
+
+  it("EX-33 a non-admin cannot revoke another person's link, and it stays active", async () => {
+    const [link] = await activeLinks(vic.userId);
+    const r = await jsonRequest(app, "DELETE", `/surfaces/links/${link.id}`, undefined, sal.apiKey);
+    expect(r.status).toBe(403);
+    expect((await activeLinks(vic.userId)).map((l) => l.id)).toEqual([link.id]);
+    expect((await connection(vic.apiKey)).workspaces[0].state).toBe("connected");
+  });
+
+  it("EX-33 a non-admin can revoke their own link", async () => {
+    const [link] = await activeLinks(alex.userId);
+    const r = await jsonRequest(app, "DELETE", `/surfaces/links/${link.id}`, undefined, alex.apiKey);
+    expect(r.status).toBe(200);
+    expect((await list(alex.apiKey)).find((l) => l.id === link.id).status).toBe("revoked");
   });
 });
 

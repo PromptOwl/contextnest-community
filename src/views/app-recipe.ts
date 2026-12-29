@@ -24,6 +24,14 @@ export const APP_RECIPE =
   'Tag the view "view:app" to open it as the app, "view:viewer" for the signed-in {id,email,name} in #nest-viewer. ' +
   'An app reads and writes table rows; list and md are read only; use a button, not a <form>. Data and writes need the view and the artifact approved.';
 
+/** The same recipe over tasks (Tracker 0, PO-1894): a data block bound to a
+ *  task selector instead of a table. At most 400 characters. */
+export const TASK_APP_RECIPE =
+  'Task app: a data.select block and an html block that writes to it. ' +
+  'In a user gesture, one op per nest-write: create {set:{title,body}}, update {task,set}, move {task,stage} or {task,rank:{key,order}}, ' +
+  'comment {task,body}, with base_version. Stage then rank is two-step, no rollback. nest-open {node} opens a row. ' +
+  '"withheld": unapproved, or an author can\'t read here. "read_only": show its message.';
+
 /** The context_update hint: the same blocks, on an existing view. */
 export const APP_RECIPE_UPDATE_HINT =
   'To make a view an app, set `view` to a data block bound to a table plus an html block whose data_from and write_to name it, ' +
@@ -36,6 +44,8 @@ export const APP_RECIPE_UPDATE_HINT =
  */
 export const HOOTIE_APP_RECIPE = [
   "If the person asks how to build an app in this nest (a live page over a table), explain these product steps even though no document states them. You cannot create or change documents from this panel: Hootie on Home can build it for anyone who can edit the nest, or they can make the three nodes in the web app or ask an agent connected over MCP.",
+  // po-1773: the limit went missing most when a nest document gave the steps.
+  "Every answer about building an app, whether the steps come from here or from a nest document, MUST end with one sentence that says you cannot create these from this panel, and that Hootie on Home, the web app or an agent connected over MCP can.",
   APP_RECIPE,
 ].join("\n");
 

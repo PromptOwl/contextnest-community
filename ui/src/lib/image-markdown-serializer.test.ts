@@ -57,3 +57,37 @@ describe("serializeImageNode", () => {
     expect(closed).toEqual([node]);
   });
 });
+
+// PO-1890: TipTap's fromString turns alt="390" into 390 and "true" into true.
+// A real esc calls .replace, so a non-string alt crashed the editor on load.
+describe("serializeImageNode with numeric or boolean attrs (PO-1890)", () => {
+  function realEscState() {
+    const { state, written } = fakeState();
+    state.esc = (text) => text.replace(/[`*\\~[\]_]/g, "\\$&");
+    return { state, written };
+  }
+
+  it("EX-1 writes a number alt as text", () => {
+    const { state, written } = realEscState();
+    serializeImageNode(state, image({ src: "https://x.test/a.png", alt: 390 }));
+    expect(written).toEqual(["![390](https://x.test/a.png)"]);
+  });
+
+  it("EX-2 writes a number title as text", () => {
+    const { state, written } = realEscState();
+    serializeImageNode(state, image({ src: "https://x.test/a.png", alt: "photo", title: 2024 }));
+    expect(written).toEqual(['![photo](https://x.test/a.png "2024")']);
+  });
+
+  it("EX-3 writes a boolean alt as text", () => {
+    const { state, written } = realEscState();
+    serializeImageNode(state, image({ src: "https://x.test/a.png", alt: true }));
+    expect(written).toEqual(["![true](https://x.test/a.png)"]);
+  });
+
+  it("EX-4 leaves a text alt with no title unchanged", () => {
+    const { state, written } = realEscState();
+    serializeImageNode(state, image({ src: "https://x.test/a.png", alt: "A cat" }));
+    expect(written).toEqual(["![A cat](https://x.test/a.png)"]);
+  });
+});

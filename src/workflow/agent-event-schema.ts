@@ -27,6 +27,16 @@ export const IdempotencyKey = z
 
 const SNAKE = /^[a-z0-9_]{1,40}$/;
 
+// PO-1811: zod 4.5+ refuses a time with Z or an offset but no seconds
+// (2026-12-18T10:00Z), which zod 4.4 accepted and "ISO 8601" in API.md allows.
+// Pad hh:mm to hh:mm:00 first so callers see no change; zod then validates
+// everything else as before. z.preprocess, not a transform, so the JSON Schema
+// keeps its type and format; its pattern (which only Hootie's registry passes
+// on) is zod 4.5's, stricter than what is accepted here.
+const ISO_HHMM_ZONED = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(Z|[+-]\d{2}:\d{2})$/;
+const isoDateTime = () =>
+  z.preprocess((v) => (typeof v === "string" ? v.replace(ISO_HHMM_ZONED, "$1:00$2") : v), z.iso.datetime({ offset: true }));
+
 // ─── Typed step details ────────────────────────────────────────────────────
 
 export const DECISION_VERDICTS = ["no_op", "propose", "act", "escalate"] as const;
@@ -95,8 +105,7 @@ export const AgentRunStartBody = z.object({
   inputs: z.unknown().optional().describe("Optional caller inputs recorded on the run."),
   parent_run_id: z.unknown().optional().describe("Optional: spawn as a sub-agent run under a running parent (FEATURE_SUBAGENT_RUNS)."),
   report_only: z.boolean().optional().describe("true: record a run without building the executable bundle (an agent reporting what it did)."),
-  started_at: z.iso
-    .datetime({ offset: true })
+  started_at: isoDateTime()
     .optional()
     .describe("When the run actually started (ISO 8601). At most 24 h in the past, never in the future. Default now."),
   external_ref: z.string().min(1).max(200).optional().describe("The caller's own id for this run (e.g. a session id). Shown, never trusted."),
@@ -138,8 +147,8 @@ export const LEDGER_STATES = ["pending", "approved", "edited", "rejected", "expi
 export const LEDGER_SOURCES = ["surfaces", "metacognition", "runner", "external"] as const;
 
 const LedgerFilters = {
-  from: z.iso.datetime({ offset: true }).optional().describe("Range start (ISO 8601, inclusive). Default 7 days ago."),
-  to: z.iso.datetime({ offset: true }).optional().describe("Range end (ISO 8601, exclusive). Default now."),
+  from: isoDateTime().optional().describe("Range start (ISO 8601, inclusive). Default 7 days ago."),
+  to: isoDateTime().optional().describe("Range end (ISO 8601, exclusive). Default now."),
   agent: z.string().max(500).optional().describe("Only this agent node id."),
   verdict: z.enum(LEDGER_VERDICTS).optional().describe("no_op | propose | act | escalate | error"),
   state: z.enum(LEDGER_STATES).optional().describe("Rows with a proposal in this state: pending | approved | edited | rejected | expired | withdrawn"),

@@ -176,7 +176,9 @@ function portFree(port) {
     const srv = net.createServer();
     srv.once('error', () => resolve(false));
     srv.once('listening', () => srv.close(() => resolve(true)));
-    srv.listen(port, '127.0.0.1');
+    // No host: bind like the server does (:: and 0.0.0.0). A 127.0.0.1 check
+    // passes on Windows while another process holds the port on ::.
+    srv.listen(port);
   });
 }
 

@@ -226,6 +226,20 @@ describe("EX-3: Stop", () => {
     expect(row.runs[0].stopped_by).toBe("Priya Owner");
   });
 
+  it("po-1873: a stop through MCP names the person too, never their address", async () => {
+    let id = "";
+    beforeRound = async (n) => {
+      if (n !== 1) return;
+      await callTool(owner.apiKey, "context_channels", { action: "stop", thread: id });
+    };
+    const r = await post(alice, "@hootie @deal-desk start something long over MCP");
+    id = r.data.thread.id;
+    await thread(alice, id);
+    const row = (await room(alice, nestId)).threads.find((x) => x.thread_id === id);
+    expect(row.status).toBe("stopped");
+    expect(row.runs[0].stopped_by).toBe("Priya Owner");
+  });
+
   it("EX-8 (denied) someone not on the nest can't stop or even find a thread's agents", async () => {
     const t = await open(alice, "a plain post");
     const s = await jsonRequest(app, "POST", `/nests/${nestId}/chat/stop`, { thread: t }, stranger.apiKey);

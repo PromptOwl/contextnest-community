@@ -22,9 +22,8 @@ import * as api from "../lib/api";
 import { useAppNav } from "../lib/app-nav";
 import { useAuth } from "../auth/AuthContext";
 import { keys, reads } from "../lib/queries";
-import { markDoneTags } from "../lib/my-work-tasks";
+import { setTaskDone } from "../lib/task-done";
 import { localToday } from "../lib/board-tasks";
-import { stageNamespace } from "../lib/task-details";
 import {
   decisionRows,
   dueLabel,
@@ -260,13 +259,7 @@ export function HomeRail() {
     const id = `${t.nest_id}:${t.node_id}`;
     setMarkingDone(id);
     try {
-      const [settings, { node }] = await Promise.all([
-        qc.fetchQuery(reads.settings(t.nest_id)) as Promise<any>,
-        api.getNode(t.nest_id, t.node_id),
-      ]);
-      const rules = settings?.task_rules;
-      const tags = markDoneTags(node?.tags ?? [], stageNamespace(rules), settings?.done_tags ?? ["done"], rules?.stage_order);
-      await api.updateNode(t.nest_id, t.node_id, { tags });
+      await setTaskDone(qc, t.nest_id, t.node_id, true);
       toast.success(`Done: ${t.title}`);
     } catch (e: any) {
       toast.error(e?.message || "Could not mark the task done");

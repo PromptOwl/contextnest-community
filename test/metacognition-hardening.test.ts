@@ -125,8 +125,8 @@ function toolResults(): string[] {
   return out;
 }
 
-// Read by the mocked license on every call (the seat-limit case).
-const plan: { maxSubscribers?: number | null } = {};
+// Read by the mocked license on every call (the full-plan case).
+const plan: { plan?: string; maxUsers?: number | null } = {};
 
 const CONFIG = {
   persona: { name: "Curator", avatar: "🦉" },
@@ -278,7 +278,8 @@ describe("the owner is pinned; the persona's reach is its own", () => {
       say("Asked."),
     ];
     const asked = (await run("nodes/curator")).steps.find((s: any) => s.detail?.kind === "access_request");
-    plan.maxSubscribers = 0;
+    // A full plan: every seat in use.
+    Object.assign(plan, { plan: "free", maxUsers: (await (await import("../src/auth/seats.js")).countBilled()).users });
     try {
       const approve = await jsonRequest(
         app,
@@ -289,7 +290,8 @@ describe("the owner is pinned; the persona's reach is its own", () => {
       );
       expect(approve.status, JSON.stringify(approve.data)).toBe(200);
     } finally {
-      delete plan.maxSubscribers;
+      delete plan.plan;
+      delete plan.maxUsers;
     }
     const { resolveNodeGrant } = await import("../src/governance/grants-service.js");
     const { getAgent } = await import("../src/metacognition/store.js");

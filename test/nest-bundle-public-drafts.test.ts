@@ -84,8 +84,9 @@ describe("bundle export: a share grantee gets only their grant", () => {
     guest = await registerUser(app, "guest@test.com", "Guest");
     const created = await jsonRequest(app, "POST", "/nests", { name: "Private Nest" }, owner.apiKey);
     nestId = created.data.nest.id;
-    await jsonRequest(app, "PATCH", `/nests/${nestId}/settings`, { stewardship_enabled: true }, owner.apiKey);
+    // PO-1568: published before governance, so the read share reaches it.
     await jsonRequest(app, "POST", `/nests/${nestId}/nodes`, { title: "Shared Doc", content: "# Shared\n\nshared" }, owner.apiKey);
+    await jsonRequest(app, "PATCH", `/nests/${nestId}/settings`, { stewardship_enabled: true }, owner.apiKey);
     await jsonRequest(app, "POST", `/nests/${nestId}/nodes`, { title: "Other Draft", content: "# Other\n\nnot shared" }, owner.apiKey);
     const share = await jsonRequest(
       app,

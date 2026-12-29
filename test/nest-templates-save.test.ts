@@ -328,6 +328,14 @@ describe("review fixes: what a snapshot must not carry", () => {
     expect(r.data.items.some((i: any) => i.library_id.endsWith("/ops-board"))).toBe(false);
   });
 
+  it("PO-1891 EX-8: a document with a Stripe-style key is left out as a secret", async () => {
+    const { id: K } = await newNest(olivia, "Stripe keys");
+    await make(K, { title: "Billing setup", content: "STRIPE_KEY=sk_live_51HxAbCdEfGhIjKlMnOpQr" }, olivia);
+    const r = await save({ nest_id: K, template_id: "stripe-keys", title: "Stripe keys", dry_run: true }, olivia);
+    expect(r.status, JSON.stringify(r.data)).toBe(200);
+    expect(r.data.left_out).toEqual(expect.arrayContaining([expect.objectContaining({ id: "nodes/billing-setup", reason: "secret" })]));
+  });
+
   it("a person's own folder inside the people folder is not carried, not even as a folder name", async () => {
     const { id: T } = await newNest(olivia, "Team with people");
     const a = await jsonRequest(app, "POST", "/surfaces/seeds/apply", { nest_id: T, seed_id: "generic-team" }, olivia.apiKey);

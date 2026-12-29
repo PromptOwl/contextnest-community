@@ -9,14 +9,14 @@
  *  - EX-2: review off: the frame gets the table's rows and a write token, and
  *    an append through the rows endpoint lands (published).
  *  - EX-4: review on: the three are drafts; the page offers no write bridge
- *    and the frame's data is withheld.
+ *    and the frame runs nothing until the page is approved (PO-1925).
  *  - EX-5: a reader is refused (403) and makes nothing.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { setupTestEnv, createTestApp, registerUser, jsonRequest, authed, resetAuthRateLimit } from "./helpers.js";
 import { createStarterApp, type NodePayload } from "../ui/src/lib/app-starter.js";
 
-type User = { apiKey: string; userId: string; email: string };
+type User = { apiKey: string; userId: string; email: string; cookie: string };
 
 let env: ReturnType<typeof setupTestEnv>;
 let app: any;
@@ -34,7 +34,8 @@ const creator = (nestId: string, who: User) => async (p: NodePayload) => {
 };
 
 const page = (nestId: string, viewId: string, who: User) =>
-  app.request(`/nests/${nestId}/nodes/${viewId}/view/hosted`, { headers: authed(who.apiKey) });
+  // A browser session: an API key never gets the write bridge (Tracker 0 review R1-K).
+  app.request(`/nests/${nestId}/nodes/${viewId}/view/hosted`, { headers: { Cookie: who.cookie } });
 const frameSrc = (body: string) => /<iframe[^>]*src="([^"]+)"/.exec(body)?.[1].replace(/&amp;/g, "&") ?? null;
 const frame = (src: string, who: User) => app.request(src, { headers: { ...authed(who.apiKey), "Sec-Fetch-Dest": "iframe" } });
 const jsonIn = (html: string, id: string) => {
@@ -115,7 +116,7 @@ describe("New → App on a nest with review off (Fernhill)", () => {
 });
 
 describe("New → App on a nest with review on (Oakfield)", () => {
-  it("EX-4: an editor's three nodes are drafts; no write bridge; the frame's data is withheld", async () => {
+  it("EX-4: an editor's three nodes are drafts; no write bridge; the unapproved page does not run", async () => {
     const made = await createStarterApp(creator(oakfield, dana), "Leads");
     for (const id of [made.tableId, made.artifactId, made.viewId]) {
       const n = await jsonRequest(app, "GET", `/nests/${oakfield}/nodes/${id}`, undefined, dana.apiKey);
@@ -130,6 +131,10 @@ describe("New → App on a nest with review on (Oakfield)", () => {
     expect(src).toBeTruthy();
     const html = await (await frame(src!, dana)).text();
     expect(jsonIn(html, "nest-write-token")).toBeNull();
-    expect(jsonIn(html, "nest-data")).toEqual({ d: { ok: false, kind: "data", error: "withheld" } });
+    // PO-1925: the page was never approved, so none of its code runs and no
+    // data is handed to it; the frame says it is waiting for review.
+    expect(jsonIn(html, "nest-data")).toBeNull();
+    expect(html).not.toContain("<script");
+    expect(html).toMatch(/waiting for review/i);
   });
 });

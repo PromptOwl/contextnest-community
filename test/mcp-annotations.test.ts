@@ -16,6 +16,12 @@ type Tool = { name: string; annotations?: Record<string, unknown> };
 
 /** Only reads: nothing in the nest or the server changes. */
 const READ_ONLY = [
+  // Service desk: the request list, one request, the held list.
+  "context_service_desk_list",
+  "context_service_desk_get",
+  "context_service_desk_held_list",
+  // PO-1955: the caller's own distill jobs.
+  "context_distill_jobs",
   // Agent principal (PO-1425): a hired agent's own handle, nest and owner.
   "context_agent_identity",
   "context_public_links",
@@ -102,7 +108,15 @@ const READ_ONLY = [
 
 /** Can overwrite or remove something that already exists. */
 const DESTRUCTIVE = [
+  // Service desk: a request's status/assignee/priority, dropping held mail, the settings.
+  "context_service_desk_set",
+  "context_service_desk_held_drop",
+  "context_service_desk_settings",
+  // PO-1955: update and delete change a schedule that exists; a run fetches its source.
+  "context_distill_schedules",
   "context_appearance_update",
+  // Memory: deciding a digest archives the approved notes (restore brings them back).
+  "context_memory_rules",
   // PO-1656: saves a new version of the caller's (or the organization's) instructions.
   "context_hootie_instructions",
   // Templates admin (PO-1620): the server-wide library list.
@@ -119,6 +133,8 @@ const DESTRUCTIVE = [
   "context_update",
   "context_delete",
   "context_bulk_update",
+  // Tracker 0 (PO-1894): rewrites one column's stored card order.
+  "context_board_rank",
   "context_update_field",
   "context_delete_field",
   "context_resolve_deletion",
@@ -129,6 +145,10 @@ const DESTRUCTIVE = [
   "context_set_visibility",
   // Where the nest opens (PO-1627): set replaces the nest's choice.
   "context_opens_on",
+  // Email a nest: set replaces your own email switch for the nest.
+  "context_nest_email",
+  // Email a nest rollup 2: set replaces your own email mode, time zone, per-nest overrides.
+  "context_email_settings",
   // Accepting an outside edit replaces the document's content (PO-1629).
   "context_external_edit_decide",
   "context_nest_teams",
@@ -173,6 +193,9 @@ const DESTRUCTIVE = [
 
 /** Reaches outside the nest: arbitrary URLs and addresses, the public, or a third-party workspace. */
 const OPEN_WORLD = [
+  // Service desk: a reply and an accepted held email send email to the customer.
+  "context_service_desk_reply",
+  "context_service_desk_held_accept",
   // Public links (PO-1365): a page on the open web, and its removal.
   "context_public_link_create",
   "context_public_link_update",
@@ -180,6 +203,7 @@ const OPEN_WORLD = [
   "context_upload",
   // Fetches a public URL (PO-1185).
   "context_distill",
+  "context_distill_schedules",
   // Each can change what a nest's public docs site serves.
   "context_create",
   "context_update",
@@ -287,6 +311,8 @@ async function allDefinedNames(): Promise<string[]> {
   const { OPENS_ON_TOOL_DEFINITION } = await import("../src/mcp/opens-on-tool.js");
   const { NEST_STREAM_TOOL_DEFINITIONS } = await import("../src/mcp/nest-stream-tool.js");
   const { NEST_SETUP_TOOL_DEFINITION } = await import("../src/mcp/nest-setup-tool.js");
+  const { MEMORY_RULE_TOOL_DEFINITIONS } = await import("../src/mcp/memory-rules-tool.js");
+  const { SERVICE_DESK_TOOL_DEFINITIONS } = await import("../src/mcp/service-desk-tools.js");
   const all = [
     ...NEST_AGENT_TOOL_DEFINITIONS,
     ...CHANNEL_TOOL_DEFINITIONS,
@@ -298,6 +324,8 @@ async function allDefinedNames(): Promise<string[]> {
     OPENS_ON_TOOL_DEFINITION,
     ...NEST_STREAM_TOOL_DEFINITIONS,
     NEST_SETUP_TOOL_DEFINITION,
+    ...MEMORY_RULE_TOOL_DEFINITIONS,
+    ...SERVICE_DESK_TOOL_DEFINITIONS,
     ...MEMORY_TOOL_DEFINITIONS,
     ...TOOL_DEFINITIONS,
     ...SERVER_TOOL_DEFINITIONS,
@@ -315,6 +343,9 @@ beforeAll(async () => {
   process.env.FEATURE_SURFACES = "true";
   process.env.EXPERIMENTAL_AGENT_STREAM = "true";
   process.env.EXPERIMENTAL_DOC_STREAM = "true";
+  // context_ask_nest is offered whenever Hootie is on (Email a nest §5.8).
+  process.env.HOOTIE_ENABLED = "true";
+  process.env.SERVICE_DESK_ENABLED = "true";
   env = setupTestEnv();
   app = await createTestApp("key");
   const owner = await registerUser(app, "owner@annotations.test", "Owner");
@@ -344,6 +375,8 @@ afterAll(async () => {
   delete process.env.FEATURE_SURFACES;
   delete process.env.EXPERIMENTAL_AGENT_STREAM;
   delete process.env.EXPERIMENTAL_DOC_STREAM;
+  delete process.env.HOOTIE_ENABLED;
+  delete process.env.SERVICE_DESK_ENABLED;
   await env.cleanup();
 });
 
@@ -412,7 +445,7 @@ describe("the classification", () => {
     const { mcpRegistry } = await import("../src/hootie/mcp-provider.js");
     const schemas = new Map(mcpRegistry().map((e) => [e.name, (e.write_schema ?? e.input_schema) as { properties?: Record<string, { enum?: unknown[] }> }]));
     const withReads = Object.entries(TOOL_CLASSIFICATION).filter(([, c]) => c.readActions);
-    expect(withReads.map(([n]) => n).sort()).toEqual(["context_nest_teams", "context_systems"]);
+    expect(withReads.map(([n]) => n).sort()).toEqual(["context_distill_schedules", "context_memory_rules", "context_nest_teams", "context_systems"]);
     for (const [name, c] of withReads) {
       expect(c.readOnlyHint, name).toBe(false);
       const declared = schemas.get(name)?.properties?.action?.enum ?? [];

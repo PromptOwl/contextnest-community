@@ -76,6 +76,14 @@ describe("AC-NH-03: LastEditText (rows, cards and the feed)", () => {
     expect(h).not.toContain("·");
     expect(h).toContain("<time");
   });
+
+  it("po-1610: a list row's editor wraps instead of being cut off", () => {
+    const row = renderToStaticMarkup(<LastEditText edit={{ editor: "Taimur via qa-po1213-agent", at: now }} wrap />);
+    expect(row).toContain('class="min-w-0 break-words"');
+    expect(row).not.toContain("truncate");
+    const card = renderToStaticMarkup(<LastEditText edit={{ editor: "Taimur", at: now }} />);
+    expect(card).toContain('class="truncate"');
+  });
 });
 
 describe("AC-NH-05 / PO-1853 EX-6: an empty nest says what a nest holds, with the first steps for the role", () => {

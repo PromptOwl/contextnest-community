@@ -162,7 +162,7 @@ describe("license routes: credits, upgrade_url, ai_paused", () => {
     app = await createTestApp("key", {
       ownerEmail: OWNER,
       superAdmins: [ADMIN],
-      entitlement: { plan: "free", maxUsers: 10, maxAccountOwners: 1, maxSubscribers: 0 },
+      entitlement: { plan: "free", maxUsers: 10, maxAccountOwners: 1 },
       credits,
     });
     owner = await registerUser(app, OWNER);
@@ -246,7 +246,7 @@ describe("license routes in OPEN mode", () => {
     try {
       const app = await createTestApp("open", {
         ownerEmail: "tst-s7-open-owner@promptowl.ai",
-        entitlement: { plan: "free", maxUsers: 10, maxAccountOwners: 1, maxSubscribers: 0 },
+        entitlement: { plan: "free", maxUsers: 10, maxAccountOwners: 1 },
         credits: JSON.parse(JSON.stringify(CREDITS)),
       });
       process.env.PROMPTOWL_KEY = "pk_0123456789abwxyz";

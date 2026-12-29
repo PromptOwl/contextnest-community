@@ -195,7 +195,7 @@ export function MembersPanel({
                 <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden /> Private: only the people below can find and read it.
               </>
             ) : (
-              <>Everyone added to this nest can read and post here, whether or not they joined.</>
+              <>Everyone added to this nest can read and post here, whether or not they joined. Posting does not join. If the channel is made private, only the people who joined keep access.</>
             )}
           </p>
         )}

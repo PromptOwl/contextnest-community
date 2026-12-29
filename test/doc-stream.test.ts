@@ -188,9 +188,11 @@ describe("doc stream: access-filtered, newest first, faceted", () => {
     const ats = data.items.map((i: any) => i.at);
     expect(ats).toEqual([...ats].sort().reverse());
 
+    // PO-1568: a viewer's stream leaves out the never-approved Draft Idea.
     const expected = Number(((await (await db()).get(
-      "SELECT COUNT(*) AS c FROM node_versions WHERE nest_id = ?", [nestA],
+      "SELECT COUNT(*) AS c FROM node_versions WHERE nest_id = ? AND node_id != ?", [nestA, draftDoc],
     )) as { c: number }).c);
+    expect((await stream("")).data.items.some((i: any) => i.nodeId === draftDoc)).toBe(false);
     expect(data.total).toBe(expected);
     expect(data.items).toHaveLength(expected);
 
@@ -315,7 +317,8 @@ describe("doc stream: access-filtered, newest first, faceted", () => {
   });
 
   it("includes a draft version the caller can read, as status draft", async () => {
-    const { data } = await stream("");
+    // PO-1568: the owner reads the draft; a viewer (carol) does not.
+    const { data } = await stream("", alice);
     const draft = data.items.find((i: any) => i.nodeId === draftDoc);
     expect(draft).toBeDefined();
     expect(draft.status).toBe("draft");
@@ -328,7 +331,7 @@ describe("doc stream: access-filtered, newest first, faceted", () => {
        VALUES ('rr-stream-rej', ?, ?, 1, 'alice@acme.com', 'rejected', 'alice@acme.com', 'cite a source')`,
       [nestA, draftDoc],
     );
-    const item = (await stream("")).data.items.find((i: any) => i.nodeId === draftDoc);
+    const item = (await stream("", alice)).data.items.find((i: any) => i.nodeId === draftDoc);
     // By display name, with how it ended (a NULL kind reads as changes), #768 W-3.
     expect(item.rejection).toEqual({ by: "Alice", note: "cite a source", kind: "changes" });
     const gerd = (await stream("")).data.items.find((i: any) => i.nodeId === gerdDoc);

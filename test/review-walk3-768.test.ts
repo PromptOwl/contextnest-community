@@ -41,11 +41,12 @@ beforeAll(async () => {
   nestId = (await jsonRequest(app, "POST", "/nests", { name: "Pricing Handbook" }, dana.apiKey)).data.nest.id;
   await jsonRequest(app, "POST", `/nests/${nestId}/collaborators`, { email: "rita@acme.com", permission: "write" }, dana.apiKey);
   await jsonRequest(app, "POST", `/nests/${nestId}/collaborators`, { email: "vic@acme.com", permission: "read" }, dana.apiKey);
+  // PO-1568: v1 is published before stewards exist, so the viewer can open the doc.
+  await jsonRequest(app, "POST", `/nests/${nestId}/nodes`, { title: "Refund policy", content: "v1" }, dana.apiKey);
   const nestPath = join(env.dataDir, "nests", nestId);
   mkdirSync(nestPath, { recursive: true });
   writeFileSync(join(nestPath, "stewards.yaml"), "nest:\n  - email: rita@acme.com, role: reviewer, can_approve: true\n");
   await jsonRequest(app, "POST", `/nests/${nestId}/stewards/sync`, {}, dana.apiKey);
-  await jsonRequest(app, "POST", `/nests/${nestId}/nodes`, { title: "Refund policy", content: "v1" }, dana.apiKey);
 });
 afterAll(() => {
   delete process.env.EXPERIMENTAL_DOC_STREAM;
@@ -54,7 +55,7 @@ afterAll(() => {
 
 describe("#768 walk 3", () => {
   it("W3-15: a viewer's refused reject names reject, not approve", async () => {
-    await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${DOC}/submit-review`, {}, dana.apiKey);
+    await editAndSubmit("v1 edited");
     const r = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${DOC}/reject`, { note: "x", kind: "reject" }, vic.apiKey);
     expect(r.status).toBe(403);
     const msg = JSON.stringify(r.data);

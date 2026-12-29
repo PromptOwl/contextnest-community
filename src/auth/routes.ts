@@ -61,6 +61,7 @@ import { createInvitedUser } from "./invited-user.js";
 import { markEmailVerified } from "./email-verified.js";
 import { requestBaseUrl } from "../shared/base-url.js";
 import { isAgentPrincipalEmail, agentNamedOnNestsOf } from "../agents/principals.js";
+import { purgeEmailRows } from "../email-nest/schema-ddl.js";
 
 /** is_admin for user-facing payloads: license admin OR superadmin. */
 function isServerAdminEmail(email: string): boolean {
@@ -1578,6 +1579,8 @@ authRoutes.delete("/users/:userId", async (c) => {
     // distill schedules are theirs alone: nothing runs in a removed person's name.
     await tx.run("DELETE FROM source_connections WHERE user_id = ?", [target.id]);
     await tx.run("DELETE FROM distill_schedules WHERE user_id = ?", [target.id]);
+    // Email a nest: their emailed questions and answers, reply addresses, email choices and counts (SF-4).
+    await purgeEmailRows(tx, { userId: target.id });
     await tx.run("DELETE FROM users WHERE id = ?", [target.id]);
   });
   await deleteAllSessionsForUser(target.id);

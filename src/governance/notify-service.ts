@@ -74,6 +74,9 @@ export async function notifyReviewRequested(params: {
   nodeId: string;
   requestedBy: string;
   reviewId: string;
+  /** The reviewer stewards who can approve it: they get the row too (the
+   *  email gate's "needs you" email), once, even when they also watch. */
+  reviewers?: string[];
 }): Promise<number> {
   const { nestId, nodeId, requestedBy, reviewId } = params;
   const db = getDb();
@@ -91,6 +94,12 @@ export async function notifyReviewRequested(params: {
                ))`,
       [nestId, nodeId, nestId, nodeId],
     )) as Array<{ user_email: string; via: string }>;
+    const seen = new Set(rows.map((r) => r.user_email.toLowerCase()));
+    for (const e of params.reviewers ?? []) {
+      if (seen.has(e.toLowerCase())) continue;
+      seen.add(e.toLowerCase());
+      rows.push({ user_email: e, via: nodeId });
+    }
 
     const now = new Date().toISOString();
     // Human title, not the storage id — an inbox row reading
@@ -263,6 +272,10 @@ export async function notifyNestInvite(params: {
   viaTeam?: string;
   /** Who added them, by name: the notice says so (PO-1853 EX-12, "Priya added you to Juniper"). */
   by?: string | null;
+  /** Who added them, by email: the row's actor (the digest names them). */
+  byEmail?: string | null;
+  /** The welcome email already told them (someone new): the row is never emailed. */
+  noEmail?: boolean;
 }): Promise<void> {
   const { nestId, inviteeEmail, permission, nestName, viaTeam, by } = params;
   // A notice, not a gate: the nest is already theirs (EX-12).
@@ -270,13 +283,16 @@ export async function notifyNestInvite(params: {
     ? `Your team "${viaTeam}" was given access to "${nestName}" as ${permissionLabel(permission)}`
     : `${by ? `${by} added you` : "You were added"} to "${nestName}" as ${permissionLabel(permission)}`;
   try {
-    await insertNotification({
-      nestId,
-      userEmail: inviteeEmail,
-      kind: "nest_invite",
-      subjectId: nestId,
-      message,
-    });
+    await insertNotification(
+      {
+        nestId,
+        userEmail: inviteeEmail,
+        kind: "nest_invite",
+        subjectId: nestId,
+        message,
+      },
+      { from: params.byEmail ?? null, noEmail: params.noEmail },
+    );
   } catch (err) {
     console.error("[notify] invite inbox insert failed", nestId, inviteeEmail, err);
   }
@@ -312,11 +328,15 @@ export async function listNotifications(
     limit?: number;
     /** Every unread row (up to UNREAD_COUNT_MAX) rather than a page: what a count needs. */
     everyUnread?: boolean;
+    /** Exactly these rows, read or not (the email gate's batch): the same read and the same access check. */
+    ids?: string[];
   } = {},
 ): Promise<Notification[]> {
-  const limit = opts.everyUnread ? UNREAD_COUNT_MAX : Math.min(opts.limit ?? NOTIFICATIONS_PAGE, 200);
+  const byIds = opts.ids ? opts.ids.slice(0, UNREAD_COUNT_MAX) : null;
+  if (byIds && byIds.length === 0) return [];
+  const limit = byIds ? byIds.length : opts.everyUnread ? UNREAD_COUNT_MAX : Math.min(opts.limit ?? NOTIFICATIONS_PAGE, 200);
   // Over-read: rows the person can no longer open are dropped below.
-  const scan = opts.everyUnread ? UNREAD_COUNT_MAX : Math.min(limit * 4, 800);
+  const scan = byIds ? byIds.length : opts.everyUnread ? UNREAD_COUNT_MAX : Math.min(limit * 4, 800);
   // subject_id is a review or deletion-request id, not a node id, so the
   // document comes from those tables — resolved in the same read rather than
   // a second round of lookups. Folder/nest deletions have no document to open.
@@ -329,7 +349,7 @@ export async function listNotifications(
               -- A mention, a reply on a thread you're in, or a comment on a
               -- document you follow names the document directly; there's no
               -- request row.
-              CASE WHEN n.kind IN ('mention', 'assigned', 'comment_reply', 'comment', 'external_edit', 'task_due') THEN n.subject_id END
+              CASE WHEN n.kind IN ('mention', 'assigned', 'comment_reply', 'comment', 'external_edit', 'task_due', 'doc_shared', 'steward') THEN n.subject_id END
             ) AS node_id,
             CASE WHEN rr.status = 'pending' THEN 'review'
                  WHEN dr.status = 'pending' THEN 'deletion'
@@ -341,15 +361,16 @@ export async function listNotifications(
        LEFT JOIN review_requests rr ON rr.id = n.subject_id
        LEFT JOIN deletion_requests dr ON dr.id = n.subject_id
        LEFT JOIN access_requests ar ON ar.id = n.subject_id
-      WHERE LOWER(n.user_email) = LOWER(?)${opts.unreadOnly || opts.everyUnread ? " AND n.read_at IS NULL" : ""}
+      WHERE LOWER(n.user_email) = LOWER(?)${byIds ? ` AND n.id IN (${byIds.map(() => "?").join(", ")})` : opts.unreadOnly || opts.everyUnread ? " AND n.read_at IS NULL" : ""}
       ORDER BY n.created_at DESC LIMIT ${scan}`,
-    [userEmail],
+    [userEmail, ...(byIds ?? [])],
   )) as Notification[];
   return (await readableNotifications(userEmail, rows)).slice(0, limit);
 }
 
-/** Kinds whose row is about a live document the person must still be able to open. */
-const NODE_KINDS = new Set(["mention", "comment", "comment_reply", "assigned", "external_edit", "task_due"]);
+/** Kinds whose row is about a live document the person must still be able to open. A
+ *  review verdict is about its document too (its node id comes from the review). */
+const NODE_KINDS = new Set(["mention", "comment", "comment_reply", "assigned", "external_edit", "task_due", "doc_shared", "steward", "review_approved", "review_rejected"]);
 
 /**
  * Inbox rows are written only for people who could read the node then, but

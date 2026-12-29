@@ -127,8 +127,13 @@ export function ChannelMenu({
           </DropdownMenuItem>
         )}
         {has("make-private") && (
-          <DropdownMenuItem onSelect={() => void onSetPrivate(true).then(() => toast.success(`${channel.name} is private now`)).catch(fail("Could not make it private"))} className="gap-2" data-testid="channel-make-private">
-            <Lock className="h-4 w-4 text-muted-foreground" aria-hidden /> Make private
+          <DropdownMenuItem onSelect={() => void onSetPrivate(true).then(() => toast.success(`${channel.name} is private now`)).catch(fail("Could not make it private"))} className="items-start gap-2" data-testid="channel-make-private">
+            <Lock className="mt-0.5 h-4 w-4 text-muted-foreground" aria-hidden />
+            {/* po-1565: posting is not joining, so say who keeps access. */}
+            <span className="flex flex-col">
+              <span>Make private</span>
+              <span className="text-xs text-muted-foreground">Only people who joined keep access</span>
+            </span>
           </DropdownMenuItem>
         )}
         {has("make-public") && (

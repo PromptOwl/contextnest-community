@@ -91,8 +91,13 @@ export function pinMenuLabels(): { everyone: string; me: string } {
 export const HOOTIE_APP_QUESTION = "How do I build an app in this nest?";
 
 /** The line's words. `assistant` is the server's Hootie name (brand.ts). */
-export function appsEmptyText(assistant: string): { lead: string; askHootie: string; newApp: string } {
-  return { lead: "Build your first app:", askHootie: `ask ${assistant}`, newApp: "New → App" };
+export function appsEmptyText(assistant: string): { lead: string; askHootie: string; newApp: string; pinHint: string } {
+  return { lead: "Build your first app:", askHootie: `ask ${assistant}`, newApp: "New → App", pinHint: "Pin an app to show it here: open it and choose Pin." };
+}
+
+/** Apps in a nest by the census's type counts: views, tables and artifacts (as pinTileProps). */
+export function appsInCensus(types: Record<string, number> | undefined): number {
+  return (types?.view ?? 0) + (types?.table ?? 0) + (types?.artifact ?? 0);
 }
 
 /**
@@ -101,14 +106,17 @@ export function appsEmptyText(assistant: string): { lead: string; askHootie: str
  * app, so both are for someone who can write to the nest (PO-1853 EX-7,
  * friction audit FR-13: a reader was offered "ask Hootie" to build one);
  * ask Hootie only while Hootie is on. With neither, the line is hidden.
+ * The nest already has apps, none pinned: say to pin one instead (po-1884).
  */
 export function appsEmptyActions(i: {
   docPinsEnabled: boolean;
   appCount: number;
   canWrite: boolean;
   hootieEnabled: boolean;
-}): { askHootie: boolean; newApp: boolean } | null {
+  appsInNest?: number;
+}): { askHootie: boolean; newApp: boolean; pinHint?: boolean } | null {
   if (!i.docPinsEnabled || i.appCount > 0 || !i.canWrite) return null;
+  if ((i.appsInNest ?? 0) > 0) return { askHootie: false, newApp: false, pinHint: true };
   return { askHootie: i.hootieEnabled, newApp: true };
 }
 

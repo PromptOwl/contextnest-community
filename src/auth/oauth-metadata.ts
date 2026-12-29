@@ -29,7 +29,8 @@ export const SCOPE_OFFLINE = "offline_access";
 export const CHALLENGE_SCOPE = [SCOPE_READ, SCOPE_WRITE, SCOPE_OFFLINE].join(" ");
 
 /** Where the protected resource metadata for the server-level endpoint lives. */
-export const PRM_PATH = "/.well-known/oauth-protected-resource/mcp";
+export const PRM_ROOT = "/.well-known/oauth-protected-resource";
+export const PRM_PATH = `${PRM_ROOT}/mcp`;
 /** Where the authorization server metadata lives. */
 export const ASM_PATH = "/.well-known/oauth-authorization-server";
 
@@ -72,10 +73,13 @@ function canonical(baseUrl: string): string {
  */
 export function protectedResourceMetadata(
   baseUrl: string,
+  /** The path described: `/mcp`, a nest deep link `/mcp/nests/<id>`, or ""
+   *  for the REST API at the base itself (PO-1969). */
+  mcpPath = "/mcp",
 ): ProtectedResourceMetadata {
   const base = canonical(baseUrl);
   return {
-    resource: `${base}/mcp`,
+    resource: `${base}${mcpPath}`,
     authorization_servers: [base],
     // The minimal set for basic functionality, per the spec's scope
     // minimization guidance. offline_access is deliberately absent: it is not
@@ -134,12 +138,62 @@ export function authorizationServerMetadata(
  * The `resource_metadata` pointer saves the client from probing well-known
  * paths, and works even when the metadata is hosted off-origin.
  */
-export function mcpChallenge(baseUrl: string, error?: "invalid_token"): string {
+export function mcpChallenge(
+  baseUrl: string,
+  error?: "invalid_token",
+  /** The resource's path, as for protectedResourceMetadata ("" = REST). */
+  mcpPath = "/mcp",
+): string {
   const base = canonical(baseUrl);
-  return [
-    "Bearer",
+  // RFC 6750 §3: auth-params are comma-separated. The metadata URL is per path
+  // (RFC 9728 §3.1), so a nest deep link points at its own document.
+  const params = [
     ...(error ? [`error="${error}"`] : []),
-    `resource_metadata="${base}${PRM_PATH}"`,
+    `resource_metadata="${base}${PRM_ROOT}${mcpPath}"`,
     `scope="${CHALLENGE_SCOPE}"`,
-  ].join(" ");
+  ];
+  return `Bearer ${params.join(", ")}`;
+}
+
+const NEST_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Who a token is for (RFC 8707): the MCP endpoints or the REST API, and the
+ *  nest a resource names, if any (lower case). */
+export interface Audience {
+  kind: "mcp" | "rest";
+  nestId: string | null;
+}
+
+/**
+ * The ONE audience classifier (PO-1969). A grant's `resource`, or a requested
+ * one, is exactly one of:
+ *   NULL                      → MCP (legacy grants, clients that omit it)
+ *   <base>/mcp                → MCP
+ *   <base>/mcp/nests/<uuid>   → MCP, nest deep link (still person-wide)
+ *   <base>                    → REST
+ *   <base>/nests/<uuid>       → REST, bound to that nest
+ * Anything else is null: no audience here. Exact matches only — never a
+ * prefix test, so `<base>.evil.example`, `<base>/mcp/../nests/<id>` or
+ * `<base>/mcp` can never read as REST. With no base URL configured only NULL
+ * classifies (fail closed: the REST resource is off).
+ */
+export function audienceOf(resource: string | null, baseUrl: string): Audience | null {
+  if (resource === null) return { kind: "mcp", nestId: null };
+  const base = canonical(baseUrl);
+  if (!base) return null;
+  if (resource === base) return { kind: "rest", nestId: null };
+  if (resource === `${base}/mcp`) return { kind: "mcp", nestId: null };
+  for (const [kind, prefix] of [["mcp", `${base}/mcp/nests/`], ["rest", `${base}/nests/`]] as const) {
+    if (!resource.startsWith(prefix)) continue;
+    const id = resource.slice(prefix.length);
+    if (NEST_UUID.test(id)) return { kind, nestId: id.toLowerCase() };
+  }
+  return null;
+}
+
+/** The canonical resource string for an audience: what a grant stores. */
+export function resourceOf(audience: Audience, baseUrl: string): string {
+  const base = canonical(baseUrl);
+  const root = audience.kind === "mcp" ? `${base}/mcp` : base;
+  return audience.nestId ? `${root}/nests/${audience.nestId}` : root;
 }

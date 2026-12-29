@@ -1,0 +1,137 @@
+{
+  "admin settings: base URL": {
+    "status": 400,
+    "body": {
+      "error": "Public base URL must be a full http(s) URL, e.g. https://nest.example.com",
+      "fieldErrors": {
+        "public_base_url": "Public base URL must be a full http(s) URL, e.g. https://nest.example.com"
+      }
+    }
+  },
+  "admin settings: body cap too small": {
+    "status": 400,
+    "body": {
+      "error": "Max upload size must be between 1 MB and 500 MB.",
+      "fieldErrors": {
+        "max_body_bytes": "Max upload size must be between 1 MB and 500 MB."
+      }
+    }
+  },
+  "admin settings: from address": {
+    "status": 400,
+    "body": {
+      "error": "From address must be a valid email like nest@company.com.",
+      "fieldErrors": {
+        "notify_email_from": "From address must be a valid email like nest@company.com."
+      }
+    }
+  },
+  "admin settings: from address with a nested comment": {
+    "status": 400,
+    "body": {
+      "error": "From address must be a valid email like nest@company.com.",
+      "fieldErrors": {
+        "notify_email_from": "From address must be a valid email like nest@company.com."
+      }
+    }
+  },
+  "admin settings: sign-in gate": {
+    "status": 400,
+    "body": {
+      "error": "PromptOwl sign-in must be set to Everyone, Admins only, or Off.",
+      "fieldErrors": {
+        "promptowl_sign_in_gate": "PromptOwl sign-in must be set to Everyone, Admins only, or Off."
+      }
+    }
+  },
+  "invite: malformed JSON body": {
+    "status": 400,
+    "body": {
+      "error": "Request body isn't valid JSON."
+    }
+  },
+  "invite: missing email": {
+    "status": 400,
+    "body": {
+      "error": "email is required"
+    }
+  },
+  "invite: nested comment": {
+    "status": 400,
+    "body": {
+      "error": "Enter a valid email address."
+    }
+  },
+  "invite: not an email": {
+    "status": 400,
+    "body": {
+      "error": "Enter a valid email address."
+    }
+  },
+  "invite: quoted local part with a semicolon": {
+    "status": 400,
+    "body": {
+      "error": "Enter a valid email address."
+    }
+  },
+  "ledger export: unknown format": {
+    "status": 422,
+    "body": {
+      "field": "format",
+      "error": "format: Invalid option: expected one of \"csv\"|\"ndjson\"",
+      "code": "invalid_field"
+    }
+  },
+  "ledger: limit 0": {
+    "status": 422,
+    "body": {
+      "field": "limit",
+      "error": "limit: Too small: expected number to be >=1",
+      "code": "invalid_field"
+    }
+  },
+  "ledger: limit not a number": {
+    "status": 422,
+    "body": {
+      "field": "limit",
+      "error": "limit: Invalid input: expected number, received NaN",
+      "code": "invalid_field"
+    }
+  },
+  "ledger: limit too big": {
+    "status": 422,
+    "body": {
+      "field": "limit",
+      "error": "limit: Too big: expected number to be <=200",
+      "code": "invalid_field"
+    }
+  },
+  "ledger: search too long": {
+    "status": 422,
+    "body": {
+      "field": "q",
+      "error": "q: Too big: expected string to have <=200 characters",
+      "code": "invalid_field"
+    }
+  },
+  "rollups: unknown grain": {
+    "status": 422,
+    "body": {
+      "field": "grain",
+      "error": "grain: Invalid option: expected one of \"day\"|\"week\"",
+      "code": "invalid_field"
+    }
+  },
+  "template save: empty body": {
+    "status": 400,
+    "body": {
+      "error": "nest_id: Invalid input: expected string, received undefined; library_nest_id: Invalid input: expected string, received undefined; template_id: Invalid input: expected string, received undefined; title: Invalid input: expected string, received undefined"
+    }
+  },
+  "template save: wrong types": {
+    "status": 400,
+    "body": {
+      "error": "nest_id: Invalid input: expected string, received number; title: Too small: expected string to have >=1 characters; include_rows: Invalid input: expected boolean, received string; exclude: Invalid input: expected array, received string"
+    }
+  }
+}

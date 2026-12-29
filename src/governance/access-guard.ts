@@ -4,7 +4,39 @@
  * unaffected.
  */
 
-import { hiddenSurfaceDrafts, seesSurfaceDrafts, isHidden, anyHidden } from "../surfaces/draft-visibility.js";
+import { hiddenSurfaceDrafts, seesSurfaceDrafts, isHidden, anyHidden, approvedOnlyForSurfaceEdit, surfaceEditsHiddenFor, HIDE_ALL, type HiddenSet } from "../surfaces/draft-visibility.js";
+
+/**
+ * A Forget rule's own agent document (Memory, src/memory/service.ts): its
+ * scope, prompt and config are the rule, which only the nest's editors and
+ * up may see (EX-1.16). A reader, a public reader or a non-member is not
+ * served it, listed it or found it, the same way a pending Surfaces draft is
+ * hidden (the same "write or above" check).
+ */
+const MEMORY_RULE_DOC = /^nodes\/agents\/memory\//;
+export const isMemoryRuleDoc = (nodeId: string) => MEMORY_RULE_DOC.test(nodeId);
+
+/**
+ * A service request's document (src/email-nest/service-desk.ts) holds a
+ * customer's email, name and the team's notes: only people added to the nest
+ * read it — never a visibility-only reader or a server admin who wasn't added,
+ * even after the desk is turned off and the nest opened. Matched on the last
+ * segment, which a move keeps, with its comments node; the table decides.
+ */
+const SERVICE_REQUEST_DOC = /\/sr-\d+(--annotations)?$/;
+const requestDocOf = (id: string) => id.replace(/--annotations$/, "");
+export async function serviceRequestDocs(nestId: string, ids: string[]): Promise<Set<string>> {
+  const candidates = ids.filter((id) => SERVICE_REQUEST_DOC.test(id));
+  if (!candidates.length) return new Set();
+  const rows = (await getDb().all(
+    `SELECT node_id FROM service_requests WHERE nest_id = ? AND node_id IN (${candidates.map(() => "?").join(", ")})`,
+    [nestId, ...candidates.map(requestDocOf)],
+  )) as Array<{ node_id: string }>;
+  const requests = new Set(rows.map((r) => r.node_id));
+  return new Set(candidates.filter((id) => requests.has(requestDocOf(id))));
+}
+/** A person added to the nest (owner, collaborator, steward, team) — not a visibility-only reader or an unadded server admin. */
+export const isNestMember = async (nestId: string, userId: string) => isChatMember(await resolveNestAccess(nestId, userId));
 import { getDb } from "../db/client.js";
 import { isStewardshipEnabled } from "../nests/service.js";
 import {
@@ -16,7 +48,7 @@ import {
   stewardCoverageForUser,
 } from "./stewardship-service.js";
 import { isPublicReader, resolveNestPermission } from "../shared/access.js";
-import { getApprovedVersion, getApprovedVersions, getVersion } from "./version-service.js";
+import { getApprovedVersion, getApprovedVersions, getVersion, unpublishedNodeIds } from "./version-service.js";
 import {
   resolveNodeGrant,
   listUserGrants,
@@ -78,6 +110,8 @@ export async function canReadNode(
   // A pending Surfaces draft (a new document proposed from chat) is unseen
   // until approved, except by the nest's editors and admins (AC-JDG-13).
   if (isHidden(await hiddenSurfaceDrafts(nestId), nodeId) && !(await seesSurfaceDrafts(nestId, userId))) return false;
+  if (isMemoryRuleDoc(nodeId) && !(await seesSurfaceDrafts(nestId, userId))) return false;
+  if ((await serviceRequestDocs(nestId, [nodeId])).size && !(await isNestMember(nestId, userId))) return false;
   // A conversation or a private channel (C2): the node's own shares decide
   // (its grants rows are its member list) — and the reader must still be a
   // person added to the nest, so a share outliving their access opens
@@ -136,6 +170,8 @@ async function canReadNodeBase(
       (await seesOwnDraft(nestId, nodeId, userId, userEmail))
     );
   }
+  // po-1568: a view-only member never opens a document that is only a draft.
+  if ((await withheldDraft(nestId, nodeId, userId)) && (await getApprovedVersion(nestId, nodeId)) === null) return false;
   if (!(await isStewardshipEnabled(nestId))) return true;
   if ((await canUserAccess(nestId, nodeId, userEmail)).allowed) return true;
   return (await resolveNodeGrant(nestId, userId, nodeId)) !== null;
@@ -156,6 +192,65 @@ export async function seesOwnDraft(
 ): Promise<boolean> {
   if ((await resolveNodeGrant(nestId, userId, nodeId)) === "write") return true;
   return !!userEmail && (await ownsWorkingDraft(nestId, nodeId, userEmail));
+}
+
+/** po-1568: an editor or reviewer steward row covers this one node. */
+async function editStewardOf(nestId: string, nodeId: string, userEmail: string): Promise<boolean> {
+  if (!userEmail) return false;
+  const me = userEmail.toLowerCase();
+  return (await resolveStewardsForNode(nestId, nodeId)).some(
+    (r) => r.steward.userEmail.toLowerCase() === me && (r.steward.role === "editor" || r.steward.role === "reviewer"),
+  );
+}
+
+/** po-1568: the one rule for "this view-only member sees this draft": a write
+ *  grant, their own draft (seesOwnDraft), or an editor/reviewer steward row. */
+async function seesDraftOf(nestId: string, nodeId: string, userId: string, userEmail: string): Promise<boolean> {
+  return (await seesOwnDraft(nestId, nodeId, userId, userEmail)) || (await editStewardOf(nestId, nodeId, userEmail));
+}
+
+/**
+ * po-1568: a view-only member (read at most) is served the approved version of
+ * a node whose working copy is an unpublished draft — unless they edit it (a
+ * write grant, an editor/reviewer steward row), it is their own draft, or it is
+ * a chat container (a channel or DM starts as a draft and its members read it).
+ */
+export async function withheldDraft(nestId: string, nodeId: string, userId: string): Promise<boolean> {
+  const access = await resolveNestAccess(nestId, userId);
+  if (!access.viewOnly || isChannelId(nodeId) || isConversationId(nodeId)) return false;
+  // Only governance has approval: an ungoverned nest keeps full read, leftover draft rows included.
+  if (!(await isStewardshipEnabled(nestId))) return false;
+  if ((await unpublishedNodeIds(nestId, nodeId)).length === 0) return false;
+  const email = access.callerEmail ?? "";
+  return !(await seesDraftOf(nestId, nodeId, userId, email));
+}
+
+/** List form of `withheldDraft`: one nest-wide query, plus two for the exceptions. */
+export async function withheldDrafts(nestId: string, userId: string): Promise<Set<string>> {
+  const access = await resolveNestAccess(nestId, userId);
+  if (!access.viewOnly || !(await isStewardshipEnabled(nestId))) return new Set();
+  const ids = (await unpublishedNodeIds(nestId)).filter((id) => !isChannelId(id) && !isConversationId(id));
+  if (ids.length === 0) return new Set();
+  const email = access.callerEmail ?? "";
+  const own = await ownDraftIds(nestId, userId, email, ids.map((id) => ({ id })));
+  const edits = email ? await stewardCoverageForUser(nestId, email, { roles: ["editor", "reviewer"] }) : null;
+  if (edits?.nestWide) return new Set();
+  return new Set(ids.filter((id) => !own.has(id) && !edits?.nodeIds.has(id)));
+}
+
+/** Serve this caller the approved body of this node: a pending Surfaces edit
+ *  below write, or a draft withheld from a view-only member. */
+export async function approvedOnlyFor(nestId: string, nodeId: string, userId: string): Promise<boolean> {
+  return (await approvedOnlyForSurfaceEdit(nestId, nodeId, userId)) || (await withheldDraft(nestId, nodeId, userId));
+}
+
+/** Set form of `approvedOnlyFor`. A fail-closed Surfaces read (HIDE_ALL) stays as it is. */
+export async function approvedOnlyIdsFor(nestId: string, userId: string): Promise<HiddenSet> {
+  const surface = await surfaceEditsHiddenFor(nestId, userId);
+  if (surface[HIDE_ALL]) return surface;
+  const withheld = await withheldDrafts(nestId, userId);
+  if (withheld.size === 0) return surface;
+  return new Set([...surface, ...withheld]) as HiddenSet;
 }
 
 /** Version statuses that went through review (or never needed it): the only
@@ -193,9 +288,16 @@ export async function versionHistoryScope(
    *  request does not pay for the document read. */
   opts: { readOnlyKey?: boolean; liveVersion?: number | null | (() => Promise<number | null>) } = {},
 ): Promise<VersionHistoryScope> {
-  const publicReader = await isPublicReader(nestId, userId);
+  const access = await resolveNestAccess(nestId, userId);
+  const publicReader = access.isPublicReader;
   const identities = !publicReader && !opts.readOnlyKey && !(await isHeadlessIdentity(userId));
-  if (!publicReader) return { approvedOnly: false, approvedVersion: null, ownDraftVersion: null, identities };
+  // po-1568: a view-only member sees the history a public reader sees (names
+  // kept), unless they see this document's draft (the same rule as the body).
+  const viewer =
+    !!access.viewOnly &&
+    (await isStewardshipEnabled(nestId)) &&
+    !(await seesDraftOf(nestId, nodeId, userId, access.callerEmail ?? userEmail));
+  if (!publicReader && !viewer) return { approvedOnly: false, approvedVersion: null, ownDraftVersion: null, identities };
   const approvedVersion = await getApprovedVersion(nestId, nodeId);
   const liveVersion = typeof opts.liveVersion === "function" ? await opts.liveVersion() : opts.liveVersion;
   const ownDraftVersion =
@@ -376,6 +478,9 @@ export async function wholeNestRead(
   userEmail: string,
 ): Promise<WholeNestRead | null> {
   if (!(await readsEveryDocument(nestId, userId, userEmail))) return null;
+  // Service requests are for people added to the nest: anyone else is narrowed.
+  const hasRequests = await getDb().get("SELECT 1 AS x FROM service_requests WHERE nest_id = ? LIMIT 1", [nestId]);
+  if (hasRequests && !(await isNestMember(nestId, userId))) return null;
   // Only the chat containers are run past the guard, and nothing more in a
   // nest that has no chat.
   const chat = (await chatContainerIds(nestId)).map((id) => ({ id }));
@@ -388,6 +493,8 @@ export async function wholeNestRead(
  *  rule. Ask `wholeNestRead`. */
 async function readsEveryDocument(nestId: string, userId: string, userEmail: string): Promise<boolean> {
   if (await isPublicReader(nestId, userId)) return false;
+  // po-1568: a view-only member with withheld drafts is narrowed by filterAccessible.
+  if ((await withheldDrafts(nestId, userId)).size > 0) return false;
   if (!(await isStewardshipEnabled(nestId))) {
     if ((await listUserGrants(nestId, userId)).length === 0) return true;
     return (await resolveNestPermission(nestId, userId)) !== "none";
@@ -413,10 +520,16 @@ export async function filterAccessible<T extends { id: string }>(
   approvedVersions?: Map<string, number>,
 ): Promise<T[]> {
   const hidden = await hiddenSurfaceDrafts(nestId);
-  const visible =
+  const surfaceVisible =
     anyHidden(hidden) && nodes.some((n) => isHidden(hidden, n.id)) && !(await seesSurfaceDrafts(nestId, userId))
       ? nodes.filter((n) => !isHidden(hidden, n.id))
       : nodes;
+  const memoryVisible =
+    surfaceVisible.some((n) => isMemoryRuleDoc(n.id)) && !(await seesSurfaceDrafts(nestId, userId))
+      ? surfaceVisible.filter((n) => !isMemoryRuleDoc(n.id))
+      : surfaceVisible;
+  const requests = await serviceRequestDocs(nestId, memoryVisible.map((n) => n.id));
+  const visible = requests.size && !(await isNestMember(nestId, userId)) ? memoryVisible.filter((n) => !requests.has(n.id)) : memoryVisible;
   // Private channels and conversations this caller is not a member of are
   // not listed (C2): the node's shares are its member list.
   const hiddenChat = await hiddenContainersFor(nestId, userId, visible.map((n) => n.id));
@@ -450,6 +563,12 @@ async function filterAccessibleBase<T extends { id: string }>(
       if (tagged) channels.add(n.id);
     }
     return nodes.filter((n) => approved.has(n.id) && !channels.has(n.id));
+  }
+  // po-1568: a view-only member does not see a document that is only a draft.
+  const withheld = await withheldDrafts(nestId, userId);
+  if (withheld.size && nodes.some((n) => withheld.has(n.id))) {
+    const approved = approvedVersions ?? (await getApprovedVersions(nestId));
+    nodes = nodes.filter((n) => !withheld.has(n.id) || approved.has(n.id));
   }
   const grants = await listUserGrants(nestId, userId);
   if (!(await isStewardshipEnabled(nestId))) {

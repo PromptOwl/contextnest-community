@@ -141,7 +141,9 @@ describe("comment-create notification", () => {
     // The owner neither watches nor reviews.
     expect(await inbox(owner, "comment")).toEqual([]);
 
-    expect(commentEmails().sort()).toEqual([mo.email, rita.email, wally.email].sort());
+    // Email a nest rollup 2 (prd-s4 §3.2): the rows above are what the email
+    // gate sends (digest); nothing is mailed at the event.
+    expect(commentEmails()).toEqual([]);
   });
 
   it("skips a watcher who can't open the document", async () => {

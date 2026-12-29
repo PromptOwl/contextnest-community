@@ -23,9 +23,10 @@ import { HowItWorks } from "./HowItWorks";
 import { Overview } from "./Overview";
 import { Ledger } from "./Ledger";
 import { Agents } from "./Agents";
+import { MemoryTab } from "./Memory";
 import { ALL_NESTS, nestOptions, type ControlRoomScope, type NestRef } from "./scope";
 
-const TABS = ["overview", "ledger", "agents", "setup", "how"] as const;
+const TABS = ["overview", "ledger", "agents", "setup", "how", "memory"] as const;
 /** `?section=` (App owns `?tab=` and strips it on every navigation). */
 const SECTION_PARAM = "section";
 /** `?entry=<ledger entry id>` opens the trace drawer (Copy link). */
@@ -188,6 +189,7 @@ export default function ControlRoomPage() {
               )}
             </TabsTrigger>
             <TabsTrigger value="how" className="px-3 py-1.5">How it works</TabsTrigger>
+            <TabsTrigger value="memory" className="px-3 py-1.5">Memory</TabsTrigger>
           </TabsList>
         </div>
 
@@ -205,6 +207,9 @@ export default function ControlRoomPage() {
         </TabsContent>
         <TabsContent value="how" className="mt-5">
           <HowItWorks settings={setup.settings} orgName={setup.status?.org_name ?? null} onAgents={() => setTab("agents")} />
+        </TabsContent>
+        <TabsContent value="memory" className="mt-5">
+          {shown === "memory" && <MemoryTab />}
         </TabsContent>
       </Tabs>
     </div>

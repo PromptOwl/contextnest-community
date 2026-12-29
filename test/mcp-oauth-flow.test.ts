@@ -954,9 +954,12 @@ describe("MCP OAuth — hardening", () => {
       new URL(res.headers.get("location")!).searchParams.get("error");
     const good = pkce();
     expect(errorOf(await authz(`&code_challenge=x`))).toBe("invalid_request");
-    expect(
-      errorOf(await authz(`&code_challenge=${good.challenge}&resource=${encodeURIComponent("https://other.example/mcp")}`)),
-    ).toBe("invalid_target");
+    // A resource that isn't this server is shown to the person, never
+    // redirected to the client (PO-1969 EX-19).
+    const other = await authz(`&code_challenge=${good.challenge}&resource=${encodeURIComponent("https://other.example/mcp")}`);
+    expect(other.status).toBe(400);
+    expect(other.headers.get("location")).toBeNull();
+    expect(await other.text()).toContain("invalid_target");
     // A trailing slash on the right resource is fine.
     expect((await authz(`&code_challenge=${good.challenge}&resource=${encodeURIComponent(`${BASE}/mcp/`)}`)).status).toBe(200);
     // A verifier shorter than RFC 7636's 43 characters is refused, even if it hashes right.

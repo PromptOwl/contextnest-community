@@ -1,24 +1,28 @@
 import { viewAppInfo } from "../views/app-mode.js";
 import { personaNames } from "../metacognition/managed.js";
 import { recordNodeAccess } from "../governance/access-log.js";
-import { approvedOnlyForSurfaceEdit } from "../surfaces/draft-visibility.js";
 import { parseTaskFieldsFilter, taskFieldsFromInput } from "./task-fields.js";
 import { Hono } from "hono";
 import { parseDocument } from "@promptowl/contextnest-engine";
-import type { AuthEnv } from "../auth/middleware.js";
+import { isAgentCaller, writeCredential, type AuthEnv } from "../auth/middleware.js";
 import { engineCache } from "./engine.js";
 import { bulkUpdateNodes } from "./bulk-update.js";
 import { bulkMoveNodes, bulkDeleteNodes } from "./bulk-actions.js";
-import { ValidationError, NotFoundError } from "../shared/errors.js";
+import { ValidationError, NotFoundError, VersionConflictError } from "../shared/errors.js";
+import { submitDraftIfAsked } from "../governance/draft-state.js";
 // SECURITY: `:nodeId` params on these routes become filesystem paths in the
 // engine's storage layer (join(nestRoot, id + ".md"), no containment). A `../`
 // id is rejected up front by the assertSafeNodeId chokepoint mounted on
 // /nests/:nestId/nodes/:nodeId{.+} in app.ts — covers every node route across
 // this + the annotations + governance routers, so handlers here can trust nodeId.
 import { attributeRequest, readClient } from "../shared/client-metadata.js";
+import { convertSelection, undoConvert } from "./convert.js";
+import { linkedNode } from "./wiki-embeds.js";
+import { linkedReader } from "./served-body.js";
 import { trackEvent } from "../telemetry/tracker.js";
 import { getDb } from "../db/client.js";
 import * as versions from "../governance/version-service.js";
+import { titleForNode } from "../governance/title-resolver.js";
 import { reconstructApproved } from "../governance/approved-body.js";
 import * as stewardship from "../governance/stewardship-service.js";
 import * as reviews from "../governance/review-service.js";
@@ -27,6 +31,8 @@ import {
   resolveCallerEmail,
   canReadNode,
   seesOwnDraft,
+  approvedOnlyFor,
+  canReadVersionNumber,
 } from "../governance/access-guard.js";
 import { isNestArchived, isPublicReader, permissionLevel } from "../shared/access.js";
 import { requestBaseUrl } from "../shared/base-url.js";
@@ -45,6 +51,8 @@ import {
 } from "../nests/push-confirmation-service.js";
 import { resolveNodeGrant } from "../governance/grants-service.js";
 import { applyArtifactSandboxHeaders } from "../shared/artifact-sandbox.js";
+import { AWAITING_REVIEW_HTML, readArtifact, versionParam } from "../annotations/service.js";
+import { ARTIFACT_NODE_TYPE } from "../annotations/types.js";
 import {
   nodeToMarkdown,
   isMarkdownFormat,
@@ -80,9 +88,11 @@ import {
   toNodeResponse,
   bodyOnly,
   withComputedFields,
+  constructOfRaw,
   fieldsOfRaw,
   setStoredFields,
   canSeeEditors,
+  type ConstructBlock,
 } from "./service.js";
 import {
   addRelation,
@@ -162,6 +172,41 @@ function rawNodeBody(c: any, response: any, storedRaw: string | undefined) {
   return c.body(payload, 200, {
     "Content-Type": rawContentType(response.type),
   });
+}
+
+/**
+ * `?format=raw` of an artifact serves bytes that run as a page, so it takes
+ * the same check and the same `?v=N` as `/hosted` (PO-1925, readArtifact):
+ * the approved version (or an earlier release pinned by `v`), a draft or
+ * pending `v` → 404, never approved → 404 with the waiting page. Null: the
+ * stored bytes already ARE what runs (`servedVersion`), serve them as before.
+ * A substituted body carries no stored frontmatter (that block describes the
+ * live copy); rawNodeBody derives no other header from the node.
+ */
+async function rawArtifact(
+  c: any,
+  nestId: string,
+  nodeId: string,
+  userId: string,
+  userEmail: string,
+  response: any,
+  servedVersion: number | null,
+) {
+  const v = versionParam(c.req.query("v"));
+  const missing = () => c.json({ error: "Version not found" }, 404);
+  if (v !== undefined) {
+    const { storage } = await engineCache.get(nestId);
+    if (!(await canReadVersionNumber(nestId, nodeId, userId, userEmail, v, storage))) return missing();
+  }
+  const run = await readArtifact(nestId, nodeId, v);
+  c.header("Cache-Control", "private, no-store");
+  if (run.html === null) {
+    if (v !== undefined && run.refused === "version_not_approved") return missing();
+    applyArtifactSandboxHeaders(c);
+    return c.html(AWAITING_REVIEW_HTML, 404);
+  }
+  if (run.version === null || run.version === servedVersion) return null;
+  return rawNodeBody(c, { ...response, content: run.html }, undefined);
 }
 
 // GET /nests/:nestId/nodes?type=&tag=&status=&limit=
@@ -287,6 +332,8 @@ nodeRoutes.post("/", async (c) => {
     status?: string;
     schedule?: string;
     model?: string;
+    construct?: ConstructBlock | null;
+    description?: string;
     folder?: string;
     prime?: boolean;
     always_include?: boolean;
@@ -314,12 +361,7 @@ nodeRoutes.post("/", async (c) => {
   // published, whatever the nest's self-publish postures.
   if (c.get("orgContribution") === true && c.get("nestPermission") === "read") {
     assertContributorCreate(body as Record<string, unknown>);
-    await assertNotPushGated({
-      nestId,
-      userId: c.get("userId"),
-      keyId: c.get("apiKeyId") ?? null,
-      agentSurface: false,
-    });
+    await assertNotPushGated({ nestId, userId: c.get("userId"), ...writeCredential(c) });
     const { node, review } = await contributeDocument(
       nestId,
       {
@@ -342,20 +384,21 @@ nodeRoutes.post("/", async (c) => {
     );
   }
 
-  // Agent-write gate. Only an API-key caller is held: a person creating a
-  // document in the web UI authenticates with a session cookie and is exactly
-  // who would be confirming it. Same hold, same 202 contract as bulk publish.
-  const keyId = c.get("apiKeyId") ?? null;
+  // Agent-write gate. Only an agent is held (an API key, or an app signed in
+  // with OAuth): a person creating a document in the web UI authenticates
+  // with a session cookie and is exactly who would be confirming it. Same
+  // hold, same 202 contract as bulk publish.
+  const { keyId, agentSurface: agent } = writeCredential(c);
   // An HTML page sent as a document by an agent is stored as the artifact it
   // is (nodes/html-artifact.ts, PO-1336) — the same guard context_create
-  // applies. API-key callers only, like the hold below: a person who types a
-  // code block into the editor meant a code block.
-  const html = keyId ? htmlWriteGuard({ type: body.type, content: body.content }) : null;
+  // applies. Agents only, like the hold below: a person who types a code
+  // block into the editor meant a code block.
+  const html = agent ? htmlWriteGuard({ type: body.type, content: body.content }) : null;
   if (html) {
     body.content = html.content;
     if (html.type) body.type = html.type;
   }
-  if (keyId) {
+  if (agent) {
     const pending = await holdWriteIfGated({
       nestId,
       userId: c.get("userId"),
@@ -373,6 +416,8 @@ nodeRoutes.post("/", async (c) => {
             status: body.status,
             schedule: body.schedule,
             model: body.model,
+            construct: body.construct,
+            description: body.description,
             folder: body.folder,
             prime: body.prime,
             alwaysInclude: body.always_include,
@@ -396,6 +441,8 @@ nodeRoutes.post("/", async (c) => {
       status: body.status,
       schedule: body.schedule,
       model: body.model,
+      construct: body.construct,
+      description: body.description,
       folder: body.folder,
       prime: body.prime,
       alwaysInclude: body.always_include,
@@ -565,6 +612,52 @@ nodeRoutes.post("/:nodeId{.+}/move", async (c) => {
   return c.json({ ok: true, node: toNodeResponse(node), previousId });
 });
 
+// GET /nests/:nestId/nodes/:nodeId/embed — one linked node as the document
+// page opens it in place (PO-1855): the version this reader gets, its task
+// fields and whether they may edit it. 404 for a node they can't read, the
+// same as one that doesn't exist. MCP twin: context_get { include_links }.
+nodeRoutes.get("/:nodeId{.+}/embed", async (c) => {
+  const nestId = c.req.param("nestId")!;
+  const userId = c.get("userId");
+  const { versions: versionManager } = await engineCache.get(nestId);
+  const ctx = {
+    versionManager,
+    nestId,
+    userId,
+    userEmail: await resolveCallerEmail(userId),
+    capability: c.get("keyCapability"),
+  };
+  // context_get's read, plus the person's own working draft, as the page shows it.
+  const embed = await linkedNode(nestId, c.req.param("nodeId")!, ctx, linkedReader(ctx, { ownDraft: true }));
+  if (!embed) throw new NotFoundError("Not found");
+  return c.json({ embed });
+});
+
+// POST /nests/:nestId/nodes/:nodeId/convert — Make N tasks / Make document
+// (PO-1854): { to: "task", lines } or { to: "document", heading }, with
+// nth when the text repeats. Undo is the
+// same route with { undo: <made, as the convert returned it> }. The MCP twin
+// is context_convert; both call nodes/convert.ts.
+nodeRoutes.post("/:nodeId{.+}/convert", async (c) => {
+  const nestId = c.req.param("nestId")!;
+  const nodeId = c.req.param("nodeId")!;
+  const userId = c.get("userId");
+  const caller = {
+    userId,
+    userEmail: await resolveCallerEmail(userId),
+    capability: c.get("keyCapability"),
+    client: attributeRequest(c, undefined),
+    // An API key is an agent surface, as on POST /nodes; a person's session is not.
+    agent: c.get("apiKeyId") ? { keyId: c.get("apiKeyId") ?? null, keyLabel: c.get("apiKeyLabel") ?? null } : null,
+  };
+  const body = await c.req.json<Record<string, any>>().catch(() => ({}) as Record<string, any>);
+  if (Array.isArray(body.undo)) {
+    return c.json(await undoConvert(nestId, nodeId, body.undo, caller));
+  }
+  if (body.to !== "task" && body.to !== "document") throw new ValidationError('to must be "task" or "document"');
+  return c.json(await convertSelection(nestId, nodeId, { to: body.to, lines: body.lines, heading: body.heading, nth: body.nth }, caller));
+});
+
 // Watchers — "tag a person to this node". Watchers of an agent hear when its
 // output lands for review; watchers of a document hear when the document
 // itself does. Suffix routes, same shape as /revert and /move.
@@ -671,13 +764,16 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
   // the live bytes, hootie-inbox-spec §4.2). Staging the drift as a suggestion
   // stays here — it is what makes the next pendingChange lookup resolve a real
   // id, and only this surface does it.
+  // One body for every miss (po-1568): a hidden draft must not differ from a missing id.
   let node = await getNodeForCaller(
     nestId,
     { id: nodeId },
     userId,
     userEmail,
     { verifyChecksum: true, includeArchived: true },
-  );
+  ).catch((err) => {
+    throw err instanceof NotFoundError ? new NotFoundError("Node not found") : err;
+  });
   if (node.pendingChange) {
     try {
       await scanDocumentForDrift(nestId, nodeId, userEmail || "system:read");
@@ -764,8 +860,9 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
   // mirrors the listing's flag; it narrows what is served, never widens it.
   const approvedOnly = c.req.query("approved_only") === "1" || c.req.query("approved_only") === "true";
   // A pending Surfaces edit is a chat-derived draft: below write, serve the
-  // approved body as a public reader gets it (security round 2, M1d).
-  const surfaceEdit = await approvedOnlyForSurfaceEdit(nestId, nodeId, userId);
+  // approved body as a public reader gets it (security round 2, M1d). So is a
+  // draft withheld from a view-only member (po-1568).
+  const surfaceEdit = await approvedOnlyFor(nestId, nodeId, userId);
   // A write grantee, or a contributor on their own proposal, reads the draft
   // they edit (seesOwnDraft) — approved-only would hide what they just saved.
   const approvedBody = publicReader && !(await seesOwnDraft(nestId, nodeId, userId, userEmail));
@@ -777,6 +874,7 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
       let approvedRaw = "";
       // Field values are the approved version's too, never the live draft's.
       setStoredFields(response, {});
+      response.construct = undefined;
       try {
         ({ raw: approvedRaw, version: approved } = await reconstructApproved(
           versionManager,
@@ -786,6 +884,7 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
         ));
         response.content = bodyOnly(nodeId, approvedRaw);
         setStoredFields(response, fieldsOfRaw(nodeId, approvedRaw));
+        response.construct = constructOfRaw(nodeId, approvedRaw);
         await withComputedFields(nestId, [response]);
         // A pdf node's `pdf:` block must describe the same version as the
         // body — the approved one, whose binary is what /pdf serves here —
@@ -813,6 +912,10 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
         else delete response.last_edit;
       }
       if (isRawFormat(c)) {
+        if (response.type === ARTIFACT_NODE_TYPE) {
+          const ran = await rawArtifact(c, nestId, nodeId, userId, userEmail, response, approved);
+          if (ran) return ran;
+        }
         return rawNodeBody(c, response, approvedRaw);
       }
       if (isMarkdownFormat(c)) {
@@ -820,7 +923,7 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
           "Content-Type": "text/markdown; charset=utf-8",
         });
       }
-      return c.json({ node: response });
+      return c.json({ node: response, ...((response as { archived?: unknown }).archived ? { archived: true } : {}) });
     }
     // Nothing approved yet. A public reader never gets here (canReadNode
     // refused them above), but an owner asking for approved_only would fall
@@ -877,6 +980,10 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
     nodeId,
   );
   if (isRawFormat(c)) {
+    if (response.type === ARTIFACT_NODE_TYPE) {
+      const ran = await rawArtifact(c, nestId, nodeId, userId, userEmail, response, node.frontmatter?.version ?? null);
+      if (ran) return ran;
+    }
     // node.rawContent is the exact stored bytes (readDocument and the
     // drift-path loadLatestApprovedNode both come through parseDocument),
     // so frontmatter=1 prepends the block exactly as stored.
@@ -887,7 +994,8 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
       "Content-Type": "text/markdown; charset=utf-8",
     });
   }
-  return c.json({ node: response });
+  // archived: true beside the node (Memory): a retired note says so at the top level.
+  return c.json({ node: response, ...((response as { archived?: unknown }).archived ? { archived: true } : {}) });
 });
 
 // PATCH /nests/:nestId/nodes/:nodeId — greedy catch-all; see the
@@ -905,6 +1013,7 @@ nodeRoutes.patch("/:nodeId{.+}", async (c) => {
     changeNote?: string;
     schedule?: string;
     model?: string;
+    construct?: unknown;
     prime?: boolean | null;
     always_include?: boolean | null;
     client?: unknown;
@@ -915,9 +1024,18 @@ nodeRoutes.patch("/:nodeId{.+}", async (c) => {
     parent?: string | null;
     fields?: Record<string, unknown>;
     view?: unknown;
+    /** Compare-and-set: refused (409) unless the head is still this version. */
+    base_version?: number;
+    /** Move a task to this stage (its stage-group tag). */
+    stage?: string;
+    /** Send a draft this write leaves to review. */
+    submit_review?: boolean;
   }>();
   if (body.type !== undefined && typeof body.type !== "string") {
     throw new ValidationError("type must be a string");
+  }
+  if (body.base_version !== undefined && !(Number.isInteger(body.base_version) && body.base_version >= 0)) {
+    throw new ValidationError("base_version must be a whole number");
   }
 
   // Org contributor (CU-wdqcq05rz6): admitted at read tier for this route
@@ -928,12 +1046,7 @@ nodeRoutes.patch("/:nodeId{.+}", async (c) => {
   // be someone else's unapproved draft. proposeEdit's own checks decide.
   if (c.get("orgContribution") === true && c.get("nestPermission") === "read") {
     assertContributorPatch(body as Record<string, unknown>);
-    await assertNotPushGated({
-      nestId,
-      userId: c.get("userId"),
-      keyId: c.get("apiKeyId") ?? null,
-      agentSurface: false,
-    });
+    await assertNotPushGated({ nestId, userId: c.get("userId"), ...writeCredential(c) });
     const authorEmail = await getUserEmail(c);
     const { node, version, review } = await proposeEdit(
       nestId,
@@ -959,28 +1072,18 @@ nodeRoutes.patch("/:nodeId{.+}", async (c) => {
     });
   }
 
-  // Conflict detection via X-Base-Version header — REST-only contract.
+  // Conflict detection: the X-Base-Version header (REST) or the body's
+  // base_version (MCP-shaped callers, the view bridge). One check, made by
+  // updateNode inside the write lock; the two must agree when both are sent.
   const baseVersionHeader = c.req.header("X-Base-Version");
-  if (baseVersionHeader) {
-    const baseVersion = parseInt(baseVersionHeader, 10);
-    const conflict = await versions.checkConflict(nestId, nodeId, baseVersion);
-    if (conflict.conflict) {
-      console.warn(
-        `[version-conflict] nest=${nestId} node=${nodeId} base=${baseVersion} current=${conflict.currentVersion} updated_by=${conflict.updatedBy ?? "?"}`,
-      );
-      return c.json(
-        {
-          error: "Version conflict",
-          your_version: baseVersion,
-          current_version: conflict.currentVersion,
-          updated_by: conflict.updatedBy,
-          updated_at: conflict.updatedAt,
-          rejected_content: body.content || body.append || null,
-        },
-        409,
-      );
-    }
+  if (baseVersionHeader && !/^\d+$/.test(baseVersionHeader.trim())) {
+    throw new ValidationError("X-Base-Version must be a whole number");
   }
+  const headerBase = baseVersionHeader ? parseInt(baseVersionHeader, 10) : undefined;
+  if (headerBase !== undefined && body.base_version !== undefined && headerBase !== body.base_version) {
+    throw new ValidationError("base_version mismatch: the X-Base-Version header and the body's base_version differ");
+  }
+  const baseVersion = body.base_version ?? headerBase;
 
   const authorEmail = await getUserEmail(c);
 
@@ -989,7 +1092,7 @@ nodeRoutes.patch("/:nodeId{.+}", async (c) => {
   // read skips the guard (never guess "document" and re-type a task or skill);
   // updateNode reads the node again and reports the error.
   let html: ReturnType<typeof htmlWriteGuard> = null;
-  if (c.get("apiKeyId") && typeof body.content === "string") {
+  if (isAgentCaller(c) && typeof body.content === "string") {
     const { storage } = await engineCache.get(nestId);
     const stored = await storage.readDocument(nodeId).catch(() => null);
     html = stored
@@ -1005,10 +1108,14 @@ nodeRoutes.patch("/:nodeId{.+}", async (c) => {
     }
   }
 
-  const { node, version: responseVersion, inviteOffer } = await updateNode(
+  const client = attributeRequest(c, body.client);
+  let updated: Awaited<ReturnType<typeof updateNode>>;
+  try {
+    updated = await updateNode(
     nestId,
     nodeId,
     {
+      stage: body.stage,
       content: body.content,
       append: body.append,
       tags: body.tags,
@@ -1018,21 +1125,59 @@ nodeRoutes.patch("/:nodeId{.+}", async (c) => {
       changeNote: body.changeNote,
       schedule: body.schedule,
       model: body.model,
+      construct: body.construct,
       prime: body.prime,
       alwaysInclude: body.always_include,
-      client: attributeRequest(c, body.client),
+      client,
       type: body.type,
       ...taskFieldsFromInput(body),
       ...customFieldsFromBody(body),
       ...viewFromBody(body),
     },
     authorEmail,
-  );
+    baseVersion !== undefined ? { expectHead: baseVersion } : {},
+    );
+  } catch (err) {
+    if (err instanceof VersionConflictError) {
+      // Who changed it, for the 409 (a read only: the check itself was the lock's).
+      const last = await versions.checkConflict(nestId, nodeId, baseVersion!);
+      console.warn(
+        `[version-conflict] nest=${nestId} node=${nodeId} base=${baseVersion} current=${err.currentVersion} updated_by=${last.updatedBy ?? "?"}`,
+      );
+      return c.json(
+        {
+          error: "Version conflict",
+          message: versions.conflictMessage(await titleForNode(nestId, nodeId), baseVersion, err.currentVersion),
+          your_version: baseVersion,
+          current_version: err.currentVersion,
+          updated_by: last.updatedBy,
+          updated_at: last.updatedAt,
+          rejected_content: body.content || body.append || null,
+        },
+        409,
+      );
+    }
+    throw err;
+  }
+  const { node, version: responseVersion, inviteOffer } = updated;
   const tableRefs = await tableRefReport(nestId, node, c.get("userId"), authorEmail);
+  // Only a caller that asked to submit gets the review answer: the PATCH
+  // response keeps its shape for everyone else.
+  const review = body.submit_review === undefined ? {} : await submitDraftIfAsked({
+    nestId,
+    nodeId: node.id,
+    version: responseVersion,
+    ask: body.submit_review === true,
+    requestedBy: authorEmail,
+    note: body.changeNote,
+    baseUrl: requestBaseUrl(c.req.url),
+    client,
+  });
 
   return c.json({
     node: (await withComputedFields(nestId, [toNodeResponse(node)]))[0],
     version: responseVersion,
+    ...review,
     ...webLinkFields(c, nestId, node.id),
     ...(html ? { notice: htmlWriteNotice(html) } : {}),
     ...(tableRefs ? { table_refs: tableRefs } : {}),

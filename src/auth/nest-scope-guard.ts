@@ -75,6 +75,9 @@ export function nestKeyVerdict(
 
   // Agent entry points — already filtered to the key's nest (buildNestIndex).
   if (path === "/mcp") return { allowed: true };
+  // The nest deep link (PRD §5.9): the handler answers a key scoped to another
+  // nest with the same no-access reply as everyone without access.
+  if (/^\/mcp\/nests\/[^/]+$/.test(path)) return { allowed: true };
   if (path === "/index" && isGet) return { allowed: true };
 
   // Read-only cross-nest views — each narrows itself to the key's nest.
@@ -91,6 +94,12 @@ export function nestKeyVerdict(
   if ((path === "/ledger" || path.startsWith("/ledger/") || path === "/rollups") && isGet) {
     return { allowed: true };
   }
+
+  // Memory (rules, digests' decide) and its Control room answer a key for
+  // another nest themselves, with the same 404 not_found as a nest that does
+  // not exist (Memory §7.3), so the response confirms nothing.
+  if (path === "/control-room/memory" && isGet) return { allowed: true };
+  if (/^\/nests\/[^/]+\/(memory(\/.*)?|deletion-requests\/[^/]+\/decide)$/.test(path)) return { allowed: true };
 
   // The key's own nest, every sub-route. The nests-app gate still applies the
   // owner's permission on top.
@@ -238,14 +247,19 @@ export const nestScopedKeyGuard = createMiddleware<AuthEnv>(async (c, next) => {
       // MCP clients only display a JSON-RPC error's message; a bare {error}
       // body shows up as a generic connection failure.
       let id: string | number | null = null;
+      let tool: unknown;
       try {
-        id = (await c.req.json())?.id ?? null;
+        const body = await c.req.json();
+        id = body?.id ?? null;
+        tool = body?.params?.name;
       } catch {
         /* unparseable body — id stays null */
       }
+      // context_memory_rules answers another nest's key as a missing nest (Memory §7.3).
+      const message = tool === "context_memory_rules" ? "not_found: Nest not found." : error;
       return c.json(
-        { jsonrpc: "2.0", id, error: { code: -32000, message: error } },
-        403,
+        { jsonrpc: "2.0", id, error: { code: -32000, message } },
+        tool === "context_memory_rules" ? 404 : 403,
       );
     }
     return c.json({ error, code: NEST_SCOPED_KEY_CODE }, 403);

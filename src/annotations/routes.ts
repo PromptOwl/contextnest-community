@@ -12,14 +12,17 @@ import {
   listThreads,
   syncAnnotationsNode,
   readArtifact,
+  versionParam,
+  AWAITING_REVIEW_HTML,
   resolveHostedNodeId,
 } from "./service.js";
 import { deleteComment, editComment } from "./comment-edits.js";
+import { addDocumentCommentReaction, removeDocumentCommentReaction } from "../channels/reactions.js";
 import { ARTIFACT_NODE_TYPE, type AnnotationAnchor } from "./types.js";
 import { isArchivedForCaller } from "../nodes/service.js";
 import { requestBaseUrl } from "../shared/base-url.js";
 import { attributeRequest } from "../shared/client-metadata.js";
-import { channelPostRefusal } from "../channels/channel-service.js";
+import { channelPostRefusal, isNestMember } from "../channels/channel-service.js";
 import { messageClient } from "../channels/message-meta.js";
 import { fanOutPostedMessage } from "../channels/post-message.js";
 import { inviteFields } from "../mentions/invite-offer.js";
@@ -61,7 +64,8 @@ annotationRoutes.get("/:nodeId{.+}/annotations", async (c) => {
     return c.json({ error: "Access denied" }, 403);
   }
   if (await isArchivedForCaller(nestId, nodeId, userEmail)) throw new NotFoundError("Node not found");
-  return c.json({ threads: await listThreads(nestId, nodeId) });
+  // Which view an app comment came through: for people added to the nest.
+  return c.json({ threads: await listThreads(nestId, nodeId, { viaView: !!userId && (await isNestMember(nestId, userId)), viewerUserId: userId }) });
 });
 
 // POST /nests/:nestId/nodes/:nodeId/annotations — create a thread (anchored or whole-artifact)
@@ -194,8 +198,33 @@ for (const action of ["edit", "delete"] as const) {
     const at = { nodeId, threadId: c.req.param("threadId")!, commentId: c.req.param("commentId")! };
     if (action === "edit") await editComment(caller, at, input.body, requestBaseUrl(c.req.url));
     else await deleteComment(caller, at);
-    const thread = (await listThreads(nestId, nodeId)).find((t) => t.id === at.threadId) ?? null;
+    const thread = (await listThreads(nestId, nodeId, { viewerUserId: userId })).find((t) => t.id === at.threadId) ?? null;
     return c.json({ thread });
+  });
+}
+
+// POST /nests/:nestId/nodes/:nodeId/annotations/:threadId/comments/:commentId/reactions
+// POST /nests/:nestId/nodes/:nodeId/annotations/:threadId/comments/:commentId/reactions/remove
+// React or unreact on a document annotation comment (po-1223, AC-RX-01).
+// POST (not DELETE) so commenting/reacting stays at read tier like edit/delete.
+// Someone who can't open the document gets 404, so a stranger can't tell it exists; an
+// org or public reader gets 403. A chat message is 404: channels have their own route.
+for (const [path, act] of [
+  ["reactions", addDocumentCommentReaction],
+  ["reactions/remove", removeDocumentCommentReaction],
+] as const) {
+  annotationRoutes.post(`/:nodeId{.+}/annotations/:threadId/comments/:commentId/${path}`, async (c) => {
+    const userId = c.get("userId");
+    const input = await c.req
+      .json<{ emoji?: unknown; client?: unknown }>()
+      .catch((): { emoji?: unknown; client?: unknown } => ({}));
+    const caller = {
+      nestId: c.req.param("nestId")!,
+      userId,
+      userEmail: await resolveCallerEmail(userId),
+      client: messageClient(attributeRequest(c, input.client), input.client, c.get("apiKeyLabel")),
+    };
+    return c.json(await act(caller, getNodeId(c), c.req.param("threadId")!, c.req.param("commentId")!, input.emoji));
   });
 }
 
@@ -250,10 +279,7 @@ annotationRoutes.get("/:nodeId{.+}/hosted", async (c) => {
   }
 
   // Optional ?v=N pins a frozen snapshot; otherwise the approved version.
-  const vRaw = c.req.query("v");
-  const vNum = vRaw !== undefined ? Number(vRaw) : NaN;
-  const version =
-    Number.isFinite(vNum) && vNum > 0 ? Math.floor(vNum) : undefined;
+  const version = versionParam(c.req.query("v"));
   // A pinned snapshot is a read of that version (PO-1465): a visibility-only
   // reader may pin only a version the version list shows them.
   if (
@@ -263,7 +289,9 @@ annotationRoutes.get("/:nodeId{.+}/hosted", async (c) => {
     return c.json({ error: "Version not found" }, 404);
   }
 
-  const { html, version: served, type } = await readArtifact(
+  // readArtifact serves only a release (PO-1925): a draft `v` is refused, and
+  // a page never approved runs nothing — it says it is waiting for review.
+  const { html, version: served, type, refused } = await readArtifact(
     nestId,
     nodeId,
     version,
@@ -273,6 +301,13 @@ annotationRoutes.get("/:nodeId{.+}/hosted", async (c) => {
   // doc is gone (type === null) we still serve the reconstructed snapshot.
   if (type !== null && type !== ARTIFACT_NODE_TYPE) {
     return c.json({ error: "Not a hosted artifact" }, 404);
+  }
+  if (version !== undefined && refused === "version_not_approved") return c.json({ error: "Version not found" }, 404);
+  // Same URL swaps waiting page → approved page on approval: never cache.
+  c.header("Cache-Control", "private, no-store");
+  if (html === null) {
+    applyArtifactSandboxHeaders(c);
+    return c.html(AWAITING_REVIEW_HTML, 404);
   }
   // Strict, self-contained CSP — shared with the node `?format=raw` artifact
   // path so the sandbox policy can't drift between the two HTML-serving

@@ -36,7 +36,7 @@ export const gdriveSource: DistillSource<DriveRef> = {
   kind: "gdrive",
   parse(input) {
     const id = typeof input.id === "string" ? input.id.trim() : "";
-    if (!VALID_DRIVE_ID.test(id)) throw new ValidationError("source.id must be the id of a Google Drive folder or file. Pick one from the list.");
+    if (!VALID_DRIVE_ID.test(id)) throw new ValidationError("source.id must be the id of a Google Drive folder or file. Copy it from the link, or give the link as url.");
     const name = typeof input.name === "string" ? input.name.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 200) : "";
     return { id, name: name || "Google Drive" };
   },

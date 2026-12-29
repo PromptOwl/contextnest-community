@@ -177,8 +177,9 @@ describe("doc stream as a feed (po-1214)", () => {
     const forAlice = (await stream("")).data.items.find((i: any) => i.nodeId === reviewDoc);
     expect(forAlice.status).toBe("pending_review");
     expect(forAlice.review).toEqual({ canReview: true });
+    // PO-1568: a read-only member never sees a never-approved post in review.
     const forRory = (await stream("", rory)).data.items.find((i: any) => i.nodeId === reviewDoc);
-    expect(forRory.review).toEqual({ canReview: false });
+    expect(forRory).toBeUndefined();
     // The submitter does not approve their own work (separation of duties).
     const forDana = (await stream("", dana)).data.items.find((i: any) => i.nodeId === reviewDoc);
     expect(forDana.review).toEqual({ canReview: false });
@@ -297,9 +298,8 @@ describe("doc stream as a feed (po-1214)", () => {
     expect(rest.data.total).toBe(all);
   });
 
-  it("AC-ST-05: Given review.canReview false, When a read-only member approves or requests changes anyway, Then the server refuses (403)", async () => {
-    const forRory = (await stream("", rory)).data.items.find((i: any) => i.nodeId === reviewDoc);
-    expect(forRory.review).toEqual({ canReview: false });
+  it("AC-ST-05 PO-1568: When a read-only member approves or requests changes on a post they cannot see, Then the server refuses (403)", async () => {
+    expect((await stream("", rory)).data.items.find((i: any) => i.nodeId === reviewDoc)).toBeUndefined();
     const approve = await jsonRequest(app, "POST", `/nests/${nest}/nodes/${reviewDoc}/approve`, {}, rory.apiKey);
     expect(approve.status).toBe(403);
     const reject = await jsonRequest(app, "POST", `/nests/${nest}/nodes/${reviewDoc}/reject`, { note: "no" }, rory.apiKey);

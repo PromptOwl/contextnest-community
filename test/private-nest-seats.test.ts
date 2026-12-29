@@ -3,7 +3,7 @@
  *
  * On a `private` or `org` nest any role (collaborator, grant, steward, team
  * member) bills as a user. On a `public` nest the old classes stay: read =
- * free viewer, write = subscriber, admin = user. A nest at `org` makes every
+ * free viewer, write and admin = user. A nest at `org` makes every
  * human account a user. Raises past the plan are refused 402 plan_limit;
  * a server already over its plan keeps everyone. Public -> private asks to
  * confirm (409 billing_confirm) and is refused 402 past the plan.
@@ -110,7 +110,7 @@ async function mcp(apiKey: string, nest: string, name: string, args: Record<stri
 
 describe("S5 Self-Hosted, 30 seats", () => {
   beforeAll(async () => {
-    await boot({ plan: "self_hosted", maxUsers: 30, maxAccountOwners: null, maxSubscribers: null });
+    await boot({ plan: "self_hosted", maxUsers: 30, maxAccountOwners: null });
     await fillTo(29);
   });
 
@@ -130,7 +130,7 @@ describe("S5 Self-Hosted, 30 seats", () => {
 
 describe("S5 Free server, 10 people", () => {
   beforeAll(async () => {
-    await boot({ plan: "free", maxUsers: 10, maxAccountOwners: 1, maxSubscribers: 0 });
+    await boot({ plan: "free", maxUsers: 10, maxAccountOwners: 1 });
     await fillTo(8);
   });
 
@@ -162,7 +162,7 @@ describe("S5 grants, teams, MCP, over plan, visibility (unlimited unless set)", 
   let reader: U;
   let stranger: U;
   beforeAll(async () => {
-    await boot({ plan: "self_hosted", maxUsers: null, maxAccountOwners: null, maxSubscribers: null });
+    await boot({ plan: "self_hosted", maxUsers: null, maxAccountOwners: null });
     reader = await registerUser(app, mail("reader"));
     stranger = await registerUser(app, mail("stranger"));
     await resetAuthRateLimit();
@@ -341,7 +341,7 @@ describe("S5 grants, teams, MCP, over plan, visibility (unlimited unless set)", 
       app, "POST", `/nests/${pub}/stewards`, { scope: "nest", users: [{ email: rv.email, role: "reviewer" }] }, owner.apiKey,
     );
     expect(st.status, JSON.stringify(st.data)).toBeLessThan(300);
-    expect(await classOf(w.userId)).toBe("subscriber");
+    expect(await classOf(w.userId)).toBe("user");
     expect(await classOf(a.userId)).toBe("user");
     expect(await classOf(rv.userId)).toBe("user");
   });
@@ -350,7 +350,7 @@ describe("S5 grants, teams, MCP, over plan, visibility (unlimited unless set)", 
 describe("S5 org visibility counts as private", () => {
   let lurker: U;
   beforeAll(async () => {
-    await boot({ plan: "self_hosted", maxUsers: null, maxAccountOwners: null, maxSubscribers: null });
+    await boot({ plan: "self_hosted", maxUsers: null, maxAccountOwners: null });
     lurker = await registerUser(app, mail("org-lurker"));
   });
 
