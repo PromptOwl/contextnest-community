@@ -78,9 +78,10 @@ export type ChatEffect =
   | { kind: "none" };
 
 /**
- * One event → what to do, given who I am and what is open. A new message in
- * the open container is pulled with `?since=`; one elsewhere bumps that
- * row's unread unless I wrote it. Edits, reactions and deletes come as
+ * One event → what to do, given who I am and what is open. A new message
+ * bumps its row's unread unless I wrote it; in the open container it is also
+ * pulled with `?since=`, and the bump is what gets it marked as read (the
+ * list itself is re-read once a minute while the stream is up). Edits, reactions and deletes come as
  * `message.changed` and mean a re-read of that thread.
  */
 export function chatEffects(e: ChatEvent, ctx: { me: string | null; openKey: string | null }): ChatEffect[] {
@@ -90,8 +91,9 @@ export function chatEffects(e: ChatEvent, ctx: { me: string | null; openKey: str
       const d = e.data as Extract<ChatEvent, { event: "message.new" }>["data"];
       const key = keyOfContainerId(d.conversation);
       if (!key) return [{ kind: "none" }];
-      if (key === ctx.openKey) return [{ kind: "pull" }];
-      return d.author.toLowerCase() === me ? [{ kind: "none" }] : [{ kind: "bump", key }];
+      const unread: ChatEffect[] = d.author.toLowerCase() === me ? [] : [{ kind: "bump", key }];
+      if (key === ctx.openKey) return [{ kind: "pull" }, ...unread];
+      return unread.length ? unread : [{ kind: "none" }];
     }
     case "message.changed": {
       const d = e.data as Extract<ChatEvent, { event: "message.changed" }>["data"];
