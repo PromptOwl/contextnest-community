@@ -235,6 +235,7 @@ import {
   type LicenseInfo,
 } from "./auth/license.js";
 import { markOAuthAppUser, runWithRequestCache } from "./shared/request-cache.js";
+import { runWithServerTiming, serverTimingHeader, startPhase } from "./shared/server-timing.js";
 import { countBilled, assertCanGrant, assertCanAddAccountOwner, planLimitMessage, billingConfirmed } from "./auth/seats.js";
 import { hasEntitlement } from "./auth/entitlements.js";
 import {
@@ -633,7 +634,12 @@ function oauthBearer(accepts: ReadonlyArray<Audience["kind"]>, fallThrough: Midd
   });
 }
 
-const flexAuthMiddleware = createMiddleware<AuthEnv>(async (c, next) => {
+const flexAuthMiddleware = createMiddleware<AuthEnv>(async (c, proceed) => {
+  const signedIn = startPhase("auth");
+  const next = () => {
+    signedIn();
+    return proceed();
+  };
   const hasBearer = c.req.header("Authorization")?.startsWith("Bearer cnst_");
   if (hasBearer || hasSessionCookie(c)) {
     return authMiddleware(c, next);
@@ -836,6 +842,15 @@ export function createApp(): Hono<AuthEnv> {
   // Pricing spec v21: a role change that raises someone's billed class needs
   // explicit confirmation; apps and scripts give it with this header.
   app.use("*", (c, next) => billingConfirmed.run(c.req.header("X-Confirm-Billing") === "true", next));
+  // Where the time went (po-1998). Not on a refusal: its timings could hint
+  // that something the caller may not see exists.
+  app.use("*", (c, next) =>
+    runWithServerTiming(async () => {
+      await next();
+      const timing = c.res.status < 400 && !c.req.path.startsWith("/assets/") ? serverTimingHeader() : null;
+      if (timing) c.header("Server-Timing", timing);
+    }),
+  );
   // One access lookup per (nest, user) per request (PO-2025).
   app.use("*", (_c, next) => runWithRequestCache(next));
 

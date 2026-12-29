@@ -129,6 +129,20 @@ describe("AC-NH-02/07: the census feed carries the editor", () => {
   });
 });
 
+describe("po-1998: chat does not push documents out of the census feed", () => {
+  it("Given five newer channels, then recent holds them and the 5 newest documents", async () => {
+    const id = (await jsonRequest(app, "POST", "/nests", { name: "Busy chat" }, owner.apiKey)).data.nest.id;
+    const add = (body: Record<string, unknown>) => jsonRequest(app, "POST", `/nests/${id}/nodes`, { content: "x", ...body }, owner.apiKey);
+    for (let i = 1; i <= 6; i++) expect((await add({ title: `Doc ${i}` })).status).toBe(201);
+    for (let i = 1; i <= 5; i++) expect((await add({ title: `room ${i}`, folder: "channels", tags: ["#channel"] })).status).toBe(201);
+    const { data } = await jsonRequest(app, "GET", `/nests/${id}/census`, undefined, owner.apiKey);
+    const recent = data.census.recent as any[];
+    expect(recent.filter((r) => r.id.startsWith("nodes/channels/"))).toHaveLength(5);
+    expect(recent.filter((r) => !r.id.startsWith("nodes/channels/")).map((r) => r.title)).toEqual(["Doc 6", "Doc 5", "Doc 4", "Doc 3", "Doc 2"]);
+    for (const r of recent) expect(r.last_edit?.edited_by).toBe("owner@home.test");
+  });
+});
+
 describe("review: the editor is a real edit, and the feed's time agrees with its order", () => {
   it("Given an auto-publish bump row is the newest version, then last_edit still names the last real edit", async () => {
     const rows = await listRows(owner.apiKey);

@@ -316,6 +316,33 @@ describe("PO-1568 viewers read the approved version only", () => {
     expect(item.last_edit).toEqual(row.last_edit);
   });
 
+  it("po-1998 EX-5..EX-9 census `recent` and tags: working roles see the draft doc, a viewer and a public reader do not, others are refused", async () => {
+    const nest = (await must(jsonRequest(app, "POST", "/nests", { name: "Census Access" }, owner.apiKey))).nest.id;
+    const add = (body: object) => must(jsonRequest(app, "POST", `/nests/${nest}/nodes`, body, owner.apiKey));
+    await add({ title: "Open Doc", content: "Approved.", tags: ["#open"] });
+    await must(jsonRequest(app, "PATCH", `/nests/${nest}/settings`, { stewardship_enabled: true }, owner.apiKey));
+    await add({ title: "Hidden Doc", content: NEVER, tags: ["#hidden-tag"] });
+    for (const [u, permission] of [[viewer, "read"], [writer, "write"]] as const)
+      await must(jsonRequest(app, "POST", `/nests/${nest}/collaborators`, { email: u.email, permission }, owner.apiKey));
+    await must(jsonRequest(app, "POST", `/nests/${nest}/stewards`, { scope: "nest", users: [{ email: reviewer.email, role: "reviewer" }] }, owner.apiKey));
+    const seen = async (u: User) => {
+      const c = (await must(get(`/nests/${nest}/census`, u))).census;
+      return { ids: c.recent.map((r: any) => r.id).sort(), tags: Object.keys(c.tags).sort(), named: c.recent.some((r: any) => r.last_edit) };
+    };
+
+    for (const u of [owner, writer, reviewer])
+      expect(await seen(u), u.email).toEqual({ ids: ["nodes/hidden-doc", "nodes/open-doc"], tags: ["#hidden-tag", "#open"], named: true });
+    expect(await seen(viewer)).toEqual({ ids: ["nodes/open-doc"], tags: ["#open"], named: true });
+
+    // teamViewer has no standing in this nest.
+    const refused = await get(`/nests/${nest}/census`, teamViewer);
+    expect(refused.status).toBeGreaterThanOrEqual(400);
+    expect(JSON.stringify(refused.data)).not.toMatch(/open-doc|hidden-doc/);
+
+    await must(jsonRequest(app, "PATCH", `/nests/${nest}/visibility`, { visibility: "public", acknowledge_public: true }, owner.apiKey));
+    expect(await seen(teamViewer)).toEqual({ ids: ["nodes/open-doc"], tags: ["#open"], named: false });
+  });
+
   it("EX-8 a never-approved doc is not found for a viewer (GET, list, search, context_get) and the owner still reads it", async () => {
     const own = await node(owner, UNAPPROVED);
     expect(own.status).toBe(200);

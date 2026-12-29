@@ -44,6 +44,19 @@ Everything else is **403** `{ "code": "headless_reader" }` — the folder tree a
 
 All bodies are JSON unless noted. All errors return `{ "error": "msg" }` with appropriate HTTP status.
 
+## Response timing (`Server-Timing`)
+
+A successful response carries a `Server-Timing` header with where the server spent its time, in milliseconds. Browsers show it in the Timing tab of a network request.
+
+| Name | Time |
+|---|---|
+| `auth` | Reading the session or API key. Absent for OAuth tokens and PromptOwl tickets. |
+| `access` | Working out what the caller may do in the nest. |
+| `db` | Waiting for the database, including for a free connection. Queries that run together count once. |
+| `total` | The whole request on the server, until the response starts. |
+
+The parts overlap: `auth` and `access` include their own database time, so they do not add up to `total`. A part that did not run is left out. Responses of 400 and above, and static files, have no header.
+
 ## OpenAI domain verification
 
 | Method | Path | Notes |
@@ -2291,7 +2304,7 @@ The caller's own Server-Sent Events stream: it says when something that waits on
 
 ### The count (`GET /me/work/count`)
 
-`GET /me/work/count?today=YYYY-MM-DD` returns the totals `GET /me/work` sends, without its lists: `waiting_on_me_total`, `assigned_open_total`, `notifications_unread_total`, `urgent_reviews_total`, and `urgent_tasks_total` (open tasks assigned to the caller that are urgent, or overdue on `today`, the caller's calendar day; without `today` only urgent ones). It is the same code as `/me/work`, so the numbers are the same. The web app's badge, header ribbon and My Work preview read it. Both routes stop their database work when the client disconnects (the answer is then a 499 nobody reads). Who decides in a nest is looked up only in nests with a pending review or access request, a few nests at a time; the review totals are COUNT queries, and the task and mention access checks stop on disconnect too. In the web app a burst of signals is gathered for 3.5 s and re-read once per tab, and a re-read aborts the read it replaces.
+`GET /me/work/count?today=YYYY-MM-DD` returns the totals `GET /me/work` sends, without its lists: `waiting_on_me_total`, `assigned_open_total`, `notifications_unread_total`, `urgent_reviews_total`, and `urgent_tasks_total` (open tasks assigned to the caller that are urgent, or overdue on `today`, the caller's calendar day; without `today` only urgent ones). It is the same code as `/me/work`, so the numbers are the same. The web app's badge, header ribbon and My Work preview read it. Both routes stop their database work when the client disconnects (the answer is then a 499 nobody reads). Who decides in a nest is looked up only in nests with a pending review or access request, a few nests at a time; the review totals are COUNT queries, and the task and mention access checks stop on disconnect too. In the web app a burst of signals is gathered for 3.5 s and re-read once per tab. A re-read for a change aborts the read it replaces; a routine one (the tab is shown again, the timer, a reconnect) joins it.
 
 ### Review rows (`GET /me/work` → `items`, `waiting`)
 A `type: "review"` row carries `up_to_date`: `false` when the document has a newer version than the one under review. The My Work page leaves those out of "Select all up-to-date". `context_my_work` returns the same field.
@@ -3058,7 +3071,7 @@ One call for everything the Documents page needs to describe the *whole* nest, w
   }
 }
 ```
-`recent` is the "Recently edited" feed on the Documents page: up to 5 documents, newest first. Each item carries `last_edit` (the list row's block: the human, then the agent in `client.agent`), naming the latest edit, draft included, as a member's list does: the census has no approved-content mode. `last_edit` is the latest *sealed* version, so after a move `updated_at` is newer than `last_edit.edited_at` and the two are different writes; a client that pairs them should name the editor only when the times agree (the Documents page allows a minute). `last_edit` is omitted for public readers and headless keys.
+`recent` is the "Recently edited" feed on the Documents page, newest first: the 5 newest nodes, plus the 5 newest that are not channels or conversations, so 5 to 10 items in a nest with recent chat and up to 5 otherwise. Each item carries `last_edit` (the list row's block: the human, then the agent in `client.agent`), naming the latest edit, draft included, as a member's list does: the census has no approved-content mode. `last_edit` is the latest *sealed* version, so after a move `updated_at` is newer than `last_edit.edited_at` and the two are different writes; a client that pairs them should name the editor only when the times agree (the Documents page allows a minute). `last_edit` is omitted for public readers and headless keys.
 `aiReady` counts documents with a published version agents are served, whatever the status of their latest version — so it can exceed `statuses.approved`: a document with v2 published and v3 in review counts once here and once under `pending_review`.
 
 ### POST `/nests/:nestId/reindex` (write+)

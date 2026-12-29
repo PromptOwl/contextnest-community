@@ -2188,7 +2188,8 @@ export interface NestCensus {
   aiReady?: number;
   authors: string[];
   editedLast7d: number;
-  /** Newest first, capped at 5: the "Recently edited" feed on Documents.
+  /** Newest first: the 5 newest nodes, and the 5 newest that are not chat.
+   *  The "Recently edited" feed on Documents.
    *  `last_edit` names the human and agent; absent for a public reader. */
   recent: Array<{ id: string; title: string; type: string; updated_at?: string; last_edit?: LastEdit }>;
 }
@@ -2664,17 +2665,6 @@ export async function exportNestBundle(
   a.click();
   a.remove();
   URL.revokeObjectURL(url);
-}
-
-export async function listTags(nestId: string): Promise<string[]> {
-  const res = await request<{ tags?: Record<string, number> }>(
-    `/nests/${nestId}/overview`,
-  );
-  const tags = res?.tags ?? {};
-  return Object.keys(tags)
-    .map((t) => t.replace(/^#+/, ""))
-    .filter(Boolean)
-    .sort((a, b) => a.localeCompare(b));
 }
 
 // ─── Governance ─────────────────────────────────────────────────────────

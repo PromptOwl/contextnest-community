@@ -128,9 +128,6 @@ export const keys = {
   commentCounts: (nestId: string) =>
     [...keys.nest(nestId), "comment-counts"] as const,
   overview: (nestId: string) => [...keys.nest(nestId), "overview"] as const,
-  // Derived from the same /overview response, but a separate entry because it
-  // caches the extracted tag list rather than the raw payload.
-  tags: (nestId: string) => [...keys.nest(nestId), "tags"] as const,
   graph: (nestId: string) => [...keys.nest(nestId), "graph"] as const,
   edgeTypes: (nestId: string) => [...keys.nest(nestId), "edge-types"] as const,
   edges: (nestId: string) => [...keys.nest(nestId), "edges"] as const,
@@ -653,6 +650,8 @@ export function invalidateForPath(qc: QueryClient, path: string): void {
   }
   // The "I'm here" beacon changes no cached read (PO-2078).
   if (path === "/me/seen") return;
+  // Nor do the email settings: no cached read holds them (po-1998).
+  if (path === "/me/email-settings") return;
   if (path.startsWith("/me")) {
     drop(keys.me);
   }
@@ -748,30 +747,23 @@ export async function asDocumentGraph<G extends Parameters<typeof withoutChannel
   return (await hidesChannelDocs(nestId)) ? withoutChannelsInGraph(graph) : graph;
 }
 
+/** A tag count map as sorted names without the `#`. */
+const tagNamesOf = (tags: Record<string, number> = {}): string[] =>
+  Object.keys(tags)
+    .map((t) => t.replace(/^#+/, ""))
+    .filter(Boolean)
+    .sort((a, b) => a.localeCompare(b));
+
+/** How many documents "Recently edited" shows. */
+const RECENT_SHOWN = 5;
+
 /**
- * The census without the nest's channel nodes. "Recently edited" is a short
- * list cut on the server, so when a channel is taken out of it the next most
- * recent documents are read from the nest's metadata to fill the gap.
+ * The census without the nest's channel nodes. The server sends the newest
+ * documents next to any newer channels, so the list is full once they are out.
  */
 async function asDocumentCensus(nestId: string, res: { census: api.NestCensus }): Promise<{ census: api.NestCensus }> {
-  const channels = await hiddenChannelDocs(nestId);
-  if (channels.length === 0) return res;
-  const census = withoutChannelsInCensus(res.census, channels);
-  const missing = res.census.recent.length - census.recent.length;
-  if (missing <= 0 || !activeClient) return { ...res, census };
-  try {
-    const have = new Set(census.recent.map((r) => r.id));
-    const { nodes } = await activeClient.fetchQuery(reads.nodesMeta(nestId));
-    const more = (nodes as any[])
-      .filter((n) => !have.has(n.id) && n.updated_at)
-      .sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)))
-      .slice(0, missing)
-      .map((n) => ({ id: n.id, title: n.title, type: n.type, updated_at: n.updated_at }));
-    const recent = [...census.recent, ...more].sort((a, b) => String(b.updated_at ?? "").localeCompare(String(a.updated_at ?? "")));
-    return { ...res, census: { ...census, recent } };
-  } catch {
-    return { ...res, census };
-  }
+  const census = withoutChannelsInCensus(res.census, await hiddenChannelDocs(nestId));
+  return { ...res, census: { ...census, recent: census.recent.slice(0, RECENT_SHOWN) } };
 }
 
 /** Cross-nest search hits without the channel nodes of nests the caller is on. */
@@ -914,8 +906,13 @@ export const reads = {
     queryOptions({
       queryKey: keys.census(nestId),
       // null for a grant-only caller: the census is the WHOLE nest's shape.
-      queryFn: async (): Promise<{ census: api.NestCensus | null }> =>
-        (await isGrantOnly(nestId)) ? { census: null } : asDocumentCensus(nestId, await api.getNestCensus(nestId)),
+      // `tagNames` is every tag in use, for the tag pickers. It is taken before
+      // the channels are left out, so a tag only a channel carries is offered.
+      queryFn: async (): Promise<{ census: api.NestCensus | null; tagNames: string[] }> => {
+        if (await isGrantOnly(nestId)) return { census: null, tagNames: [] };
+        const res = await api.getNestCensus(nestId);
+        return { ...(await asDocumentCensus(nestId, res)), tagNames: tagNamesOf(res.census?.tags) };
+      },
       staleTime: STALE.listing,
     }),
   stewards: (nestId: string) =>
@@ -1042,13 +1039,6 @@ export const reads = {
       queryKey: keys.globalSearch(query, limit),
       queryFn: async () => asDocumentHits(await api.searchAllNests(query, limit)),
       staleTime: STALE.listing,
-    }),
-  // Tag vocabulary — reference data, and the steward picker reopens often.
-  tags: (nestId: string) =>
-    queryOptions({
-      queryKey: keys.tags(nestId),
-      queryFn: () => api.listTags(nestId),
-      staleTime: STALE.reference,
     }),
   graph: (nestId: string) =>
     queryOptions({

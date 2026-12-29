@@ -161,6 +161,23 @@ describe("PO-1636 denied: GET /folders counts to the same member", () => {
   });
 });
 
+describe("po-1998 access: the census `recent` list and tags for the same member", () => {
+  it("EX-8 names neither the DM nor the private channel, and offers no tag used only there", async () => {
+    const { tags } = (await get(alice, `/nodes/${SECRET}`)).data.node;
+    const tagged = await jsonRequest(app, "PATCH", `/nests/${nestId}/nodes/${SECRET}`, { tags: [...tags, "#hush-hush"] }, alice.apiKey);
+    expect(tagged.status, JSON.stringify(tagged.data)).toBeLessThan(300);
+    const census = async (u: User) => (await get(u, "/census")).data.census;
+
+    const member = await census(alice);
+    expect(member.recent.map((r: { id: string }) => r.id)).toEqual(expect.arrayContaining([dmId, SECRET, PLAN]));
+    expect(Object.keys(member.tags)).toContain("#hush-hush");
+
+    const hers = await census(wendy);
+    expect(hers.recent.map((r: { id: string }) => r.id).sort()).toEqual([GENERAL, PLAN]);
+    expect(Object.keys(hers.tags)).not.toContain("#hush-hush");
+  });
+});
+
 // Recording 04 (2026-12-07): Sam, an editor not in Fernhill's DM, still got an
 // EMPTY "Conversations" folder in the tree — there only because a DM exists.
 // A chat container folder the caller can read nothing in is left out

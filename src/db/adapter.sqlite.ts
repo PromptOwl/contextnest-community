@@ -6,6 +6,7 @@ import type {
   SqlParam,
 } from "./adapter.js";
 import { noteStatement } from "../shared/request-cache.js";
+import { startPhase } from "../shared/server-timing.js";
 
 /**
  * SQLite adapter backed by a single synchronous `better-sqlite3` connection.
@@ -28,34 +29,42 @@ export class SqliteAdapter implements DatabaseAdapter {
   constructor(private readonly db: Database.Database) {}
 
   async get<T = any>(sql: string, params: SqlParam[] = []): Promise<T | undefined> {
+    const done = startPhase("db");
     try {
       return this.db.prepare(sql).get(...(params as any[])) as T | undefined;
     } finally {
+      done();
       noteStatement(sql);
     }
   }
 
   async all<T = any>(sql: string, params: SqlParam[] = []): Promise<T[]> {
+    const done = startPhase("db");
     try {
       return this.db.prepare(sql).all(...(params as any[])) as T[];
     } finally {
+      done();
       noteStatement(sql);
     }
   }
 
   async run(sql: string, params: SqlParam[] = []): Promise<RunResult> {
+    const done = startPhase("db");
     try {
       const info = this.db.prepare(sql).run(...(params as any[]));
       return { changes: info.changes };
     } finally {
+      done();
       noteStatement(sql);
     }
   }
 
   async exec(sql: string): Promise<void> {
+    const done = startPhase("db");
     try {
       this.db.exec(sql);
     } finally {
+      done();
       noteStatement(sql);
     }
   }
