@@ -79,8 +79,22 @@ import { postFlatComment } from "../annotations/node-comments.js";
 import { isArchivedForCaller } from "../nodes/service.js";
 import { readableDeletionRequests } from "./access-guard.js";
 
-const CHANNEL_USES_THREADS =
-  "A channel takes messages as threads: POST …/nodes/<channel id>/annotations (reply: …/annotations/<thread>/comments), or MCP context_comment.";
+const CHAT_USES_THREADS =
+  "A channel or conversation takes messages as threads: POST …/nodes/<its id>/annotations (reply: …/annotations/<thread>/comments), or MCP context_comment.";
+
+/** The refusal for a flat comment write on a chat container, or null for a
+ *  document. A caller who can't read there gets 404, chat or not. */
+async function flatCommentRefusal(
+  nestId: string,
+  nodeId: string,
+  userId: string,
+  email: string,
+): Promise<{ status: 404 | 409; error: string } | null> {
+  const conversation = nodeId.startsWith("nodes/conversations/");
+  if (!conversation && !isChannelId(nodeId)) return null;
+  if (!(await canReadNode(nestId, nodeId, userId, email))) return { status: 404, error: "Not found" };
+  return conversation || (await isChannelNode(nestId, nodeId)) ? { status: 409, error: CHAT_USES_THREADS } : null;
+}
 
 // ═════════════════════════════════════════════════════════════════════════
 // Nest-level routes (mounted at /:nestId)
@@ -1087,13 +1101,11 @@ governanceNodeRoutes.post("/:nodeId{.+}/comments", async (c) => {
   }
   const author = await getUserEmail(c);
   // A channel's messages are its threads, under the channel's own access
-  // rule; this older flat store takes nothing for a channel, from anyone
-  // (PO-1190). Someone who can't read under nodes/channels/ gets one answer
+  // rule; this route takes nothing for a channel, from anyone (PO-1190), nor
+  // for a conversation (po-2169: it writes the store chat reads). Someone who can't read under nodes/channels/ gets one answer
   // whether or not a channel is there, so this is no way to list them.
-  if (isChannelId(nodeId)) {
-    if (!(await canReadNode(nestId, nodeId, c.get("userId"), author))) return c.json({ error: "Not found" }, 404);
-    if (await isChannelNode(nestId, nodeId)) return c.json({ error: CHANNEL_USES_THREADS }, 409);
-  }
+  const refusal = await flatCommentRefusal(nestId, nodeId, c.get("userId"), author);
+  if (refusal) return c.json({ error: refusal.error }, refusal.status);
   const body = await c.req.json<{
     body?: string;
     version?: number;
@@ -1134,10 +1146,8 @@ governanceNodeRoutes.post(
       return c.json({ error: "Comment not found" }, 404);
     }
     const resolvedBy = await getUserEmail(c);
-    if (isChannelId(nodeId)) {
-      if (!(await canReadNode(nestId, nodeId, c.get("userId"), resolvedBy))) return c.json({ error: "Not found" }, 404);
-      if (await isChannelNode(nestId, nodeId)) return c.json({ error: CHANNEL_USES_THREADS }, 409);
-    }
+    const refusal = await flatCommentRefusal(nestId, nodeId, userId, resolvedBy);
+    if (refusal) return c.json({ error: refusal.error }, refusal.status);
     try {
       const comment = await comments.resolveComment({
         nestId,

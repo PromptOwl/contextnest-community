@@ -13,7 +13,7 @@ import { DISTILL_JOB_COLUMNS, DISTILL_JOB_SCHEDULE_COLUMNS, DISTILL_JOB_SCHEDULE
 import { CONNECTIONS_DDL } from "../connections/schema-ddl.js";
 import { controlRoomLedgerIndexesAndBackfill } from "./control-room-ddl.js";
 import { runTotals } from "../workflow/run-totals.js";
-import { HIRED_AGENT_OWNER_BACKFILL, RENUMBERED_MIGRATIONS, SLACK_LINK_ACCESS_BACKFILL } from "./migrations.js";
+import { HIRED_AGENT_OWNER_BACKFILL, RENUMBERED_MIGRATIONS, SLACK_LINK_ACCESS_BACKFILL, unifyCommentsBackfill } from "./migrations.js";
 import { ORPHAN_CHAT_MEMBERSHIPS_BACKFILL } from "../chat/orphan-memberships.js";
 import { MEMORY_COLUMNS, MEMORY_DDL } from "../memory/schema-ddl.js";
 
@@ -171,7 +171,8 @@ export const HISTORICAL_MIGRATIONS = [
   "131_service_desk",
   "132_message_reactions_doc_targets",
   "133_orphan_chat_memberships_again",
-  "134_license_cache_credits",
+  "134_unify_comments",
+  "135_license_cache_credits",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -183,6 +184,7 @@ const ONE_TIME_BACKFILLS = [
   "120_orphan_chat_memberships",
   "121_account_notices",
   "133_orphan_chat_memberships_again",
+  "134_unify_comments",
 ];
 
 /**
@@ -1097,6 +1099,10 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
   for (const id of ONE_TIME_BACKFILLS) {
     if (!(await db.get("SELECT id FROM schema_migrations WHERE id = ?", [id]))) pendingOnce.add(id);
   }
+
+  // Migration 134 parity: REST comments move into the annotation store (po-2169).
+  // Before the ids are seeded, so a copy that fails runs again on the next boot.
+  if (pendingOnce.has("134_unify_comments")) await db.exec(unifyCommentsBackfill("postgres"));
 
   // Seed historical migration ids as already-applied (idempotent).
   for (const id of HISTORICAL_MIGRATIONS) {
