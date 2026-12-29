@@ -203,9 +203,9 @@ describe("review: the editor is a real edit, and the feed's time agrees with its
   // adding a bind to the query shrinks the chunk instead of breaking it.
   it("Given the binds one id takes, then a full chunk stays under SQLite's 999-variable cap", async () => {
     const { attributionChunkSize, ATTRIBUTION_FIXED_BINDS } = await import("../src/governance/version-service.js");
-    // Unbounded: the IN list (1 per id). Bounded: the IN list plus (node_id, version) (3 per id).
+    // Unbounded: the id (1 per id). Bounded: the id and its version (2 per id).
     expect(attributionChunkSize(false) * 1 + ATTRIBUTION_FIXED_BINDS).toBeLessThanOrEqual(999);
-    expect(attributionChunkSize(true) * 3 + ATTRIBUTION_FIXED_BINDS).toBeLessThanOrEqual(999);
+    expect(attributionChunkSize(true) * 2 + ATTRIBUTION_FIXED_BINDS).toBeLessThanOrEqual(999);
     expect(attributionChunkSize(true)).toBeLessThan(attributionChunkSize(false));
   });
 
@@ -240,28 +240,33 @@ describe("review: the editor is a real edit, and the feed's time agrees with its
   it("Given the latest-attribution query, then SQLite answers it from the (nest_id, node_id, version) index, not a table scan", async () => {
     const plan = (await getDb().all(
       `EXPLAIN QUERY PLAN
-       SELECT node_id, MAX(version) AS v FROM node_versions
-        WHERE nest_id = ? AND node_id IN (?, ?) AND author NOT LIKE ?
-        GROUP BY node_id`,
-      [nestId, "a", "b", "system:auto-publish:%"],
+       WITH wanted(id) AS (VALUES (?), (?))
+       SELECT nv.node_id, nv.version FROM wanted w
+         JOIN node_versions nv
+           ON nv.id = (SELECT v.id FROM node_versions v
+                             WHERE v.nest_id = ? AND v.node_id = w.id AND v.author NOT LIKE ? ESCAPE '\\'
+                             ORDER BY v.version DESC LIMIT 1)`,
+      ["a", "b", nestId, "system:auto-publish:%"],
     )) as Array<{ detail: string }>;
     const details = plan.map((p) => p.detail).join(" | ");
     expect(details).toMatch(/USING (COVERING )?INDEX \S+ \(nest_id=\? AND node_id=\?/);
-    expect(details).not.toMatch(/SCAN node_versions$/m);
+    expect(details).not.toMatch(/SCAN (node_versions|nv|v)\b/);
   });
 
   it("Given the per-node upper bound (the approved-version read), then SQLite still answers it from the index", async () => {
     const plan = (await getDb().all(
       `EXPLAIN QUERY PLAN
-       SELECT node_id, MAX(version) AS v FROM node_versions
-        WHERE nest_id = ? AND node_id IN (?, ?) AND ((node_id = ? AND version <= ?) OR (node_id = ? AND version <= ?))
-          AND author NOT LIKE ?
-        GROUP BY node_id`,
-      [nestId, "a", "b", "a", 1, "b", 2, "system:auto-publish:%"],
+       WITH wanted(id, cap) AS (VALUES (?, CAST(? AS INTEGER)), (?, CAST(? AS INTEGER)))
+       SELECT nv.node_id, nv.version FROM wanted w
+         JOIN node_versions nv
+           ON nv.id = (SELECT v.id FROM node_versions v
+                             WHERE v.nest_id = ? AND v.node_id = w.id AND v.version <= w.cap AND v.author NOT LIKE ? ESCAPE '\\'
+                             ORDER BY v.version DESC LIMIT 1)`,
+      ["a", 1, "b", 2, nestId, "system:auto-publish:%"],
     )) as Array<{ detail: string }>;
     const details = plan.map((p) => p.detail).join(" | ");
     expect(details).toMatch(/USING (COVERING )?INDEX \S+ \(nest_id=\? AND node_id=\?/);
-    expect(details).not.toMatch(/SCAN node_versions$/m);
+    expect(details).not.toMatch(/SCAN (node_versions|nv|v)\b/);
   });
 
   // Pins which writes move updated_at WITHOUT sealing a version, so the UI's

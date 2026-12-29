@@ -213,18 +213,18 @@ export async function getVersionAttribution(
   return row ? (await namePersonas([rowToVersion(row)]))[0] : null;
 }
 
-/** Binds getLatestVersionAttributions spends once per query: nest_id twice
- *  and the bump-row LIKE prefix. */
-export const ATTRIBUTION_FIXED_BINDS = 3;
+/** Binds getLatestVersionAttributions spends once per query: nest_id and the
+ *  bump-row LIKE prefix. */
+export const ATTRIBUTION_FIXED_BINDS = 2;
 /** Binds it may spend on ids, keeping a chunk well under SQLite's old
  *  999-variable cap with the fixed binds on top. */
 const ATTRIBUTION_ID_BIND_BUDGET = 750;
 
-/** Ids per query: the IN list takes one bind per id, and a bound adds
- *  (node_id, version), so three. A bind added to the query belongs here, and
- *  the chunk shrinks with it instead of overflowing the cap. */
+/** Ids per query: one bind per id, two with a bound (id and version). A bind
+ *  added to the query belongs here, and the chunk shrinks with it instead of
+ *  overflowing the cap. */
 export function attributionChunkSize(bounded: boolean): number {
-  const bindsPerId = bounded ? 3 : 1;
+  const bindsPerId = bounded ? 2 : 1;
   return Math.floor(ATTRIBUTION_ID_BIND_BUDGET / bindsPerId);
 }
 
@@ -250,27 +250,22 @@ export async function getLatestVersionAttributions(
   const CHUNK = attributionChunkSize(!!upTo);
   for (let i = 0; i < ids.length; i += CHUNK) {
     const chunk = ids.slice(i, i + CHUNK);
-    // The IN list is what lets the planner seek (nest_id, node_id) per node;
-    // the bound alone (an OR chain) only narrows to the nest.
-    const inList = `node_id IN (${chunk.map(() => "?").join(",")})`;
-    const match = upTo
-      ? `${inList} AND (${chunk.map(() => "(node_id = ? AND version <= ?)").join(" OR ")})`
-      : inList;
-    const matchArgs = upTo ? [...chunk, ...chunk.flatMap((id) => [id, upTo.get(id)!])] : chunk;
+    // One index seek per document, from the list outwards. Written as a grouped
+    // join, Postgres chose the plan by its statistics, and with old ones it
+    // read the versions of every nest in the database.
     const rows = (await getDb().all(
-      `SELECT nv.node_id, nv.version, nv.author, nv.created_at, nv.change_note, nv.status,
+      `WITH wanted(${upTo ? "id, cap" : "id"}) AS (VALUES ${chunk.map(() => (upTo ? "(?, CAST(? AS INTEGER))" : "(?)")).join(",")})
+       SELECT nv.node_id, nv.version, nv.author, nv.created_at, nv.change_note, nv.status,
               nv.client_json, sa.name AS system_name
-         FROM node_versions nv
-         JOIN (SELECT node_id, MAX(version) AS v
-                 FROM node_versions
-                WHERE nest_id = ? AND ${match}
-                  AND author NOT LIKE ? ESCAPE '\\'
-                GROUP BY node_id) latest
-           ON latest.node_id = nv.node_id AND latest.v = nv.version
+         FROM wanted w
+         JOIN node_versions nv
+           ON nv.id = (SELECT v.id FROM node_versions v
+                        WHERE v.nest_id = ? AND v.node_id = w.id${upTo ? " AND v.version <= w.cap" : ""}
+                          AND v.author NOT LIKE ? ESCAPE '\\'
+                        ORDER BY v.version DESC LIMIT 1)
          LEFT JOIN users u ON u.email = nv.author
-         LEFT JOIN system_accounts sa ON sa.user_id = u.id
-        WHERE nv.nest_id = ?`,
-      [nestId, ...matchArgs, SYSTEM_AUTHOR_LIKE, nestId],
+         LEFT JOIN system_accounts sa ON sa.user_id = u.id`,
+      [...(upTo ? chunk.flatMap((id) => [id, upTo.get(id)!]) : chunk), nestId, SYSTEM_AUTHOR_LIKE],
     )) as any[];
     for (const row of rows) out.set(row.node_id, rowToVersion(row));
   }
@@ -783,17 +778,26 @@ export async function getDisplayStatuses(
   return (await getDisplayState(nestId)).statuses;
 }
 
+/** Ids getDisplayState names in one query: well under SQLite's bind limit. */
+const DISPLAY_STATE_MAX_IDS = 500;
+
 /** getDisplayStatuses plus the live (approved) version per node, which the same
  *  queries already read — a row whose newer version is in review or sent back
  *  is still serving this one. */
 export async function getDisplayState(
   nestId: string,
+  /** The documents asked about. Left out, or for a long list, the whole nest
+   *  is read: then the answer holds more documents than these. */
+  ids?: string[],
 ): Promise<{ statuses: Map<string, DisplayStatus>; approved: Map<string, number> }> {
   const db = getDb();
+  const few = ids && ids.length <= DISPLAY_STATE_MAX_IDS ? ids : null;
+  const only = few ? ` AND node_id IN (${few.map(() => "?").join(",") || "NULL"})` : "";
+  const args = [nestId, ...(few ?? [])];
   const [pendingRows, currentRows, approvedRows, forGoodRows] = await Promise.all([
     db.all(
-      "SELECT DISTINCT node_id FROM review_requests WHERE nest_id = ? AND status = 'pending'",
-      [nestId],
+      `SELECT DISTINCT node_id FROM review_requests WHERE nest_id = ? AND status = 'pending'${only}`,
+      args,
     ) as Promise<Array<{ node_id: string }>>,
     // The latest version per node, via a grouped self-join — portable across
     // the SQLite and Postgres adapters (no window functions, no row values).
@@ -801,18 +805,18 @@ export async function getDisplayState(
       `SELECT nv.node_id, nv.version, nv.status
          FROM node_versions nv
          JOIN (SELECT node_id, MAX(version) AS max_version
-                 FROM node_versions WHERE nest_id = ? GROUP BY node_id) latest
+                 FROM node_versions WHERE nest_id = ?${only} GROUP BY node_id) latest
            ON latest.node_id = nv.node_id AND latest.max_version = nv.version
         WHERE nv.nest_id = ?`,
-      [nestId, nestId],
+      [...args, nestId],
     ) as Promise<Array<{ node_id: string; version: number; status: string }>>,
     db.all(
-      "SELECT node_id, approved_version FROM approved_versions WHERE nest_id = ?",
-      [nestId],
+      `SELECT node_id, approved_version FROM approved_versions WHERE nest_id = ?${only}`,
+      args,
     ) as Promise<Array<{ node_id: string; approved_version: number }>>,
     db.all(
-      "SELECT node_id, version FROM review_requests WHERE nest_id = ? AND status = 'rejected' AND resolution_kind = 'reject'",
-      [nestId],
+      `SELECT node_id, version FROM review_requests WHERE nest_id = ? AND status = 'rejected' AND resolution_kind = 'reject'${only}`,
+      args,
     ) as Promise<Array<{ node_id: string; version: number }>>,
   ]);
   const forGood = new Set(forGoodRows.map((r) => `${r.node_id}@${Number(r.version)}`));
