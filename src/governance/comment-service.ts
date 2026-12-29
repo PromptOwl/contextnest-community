@@ -235,7 +235,7 @@ export async function getActivity(params: {
        SELECT t.id, t.node_id, t.resolved_by, t.resolved_at,
               (SELECT c.body FROM annotation_comments c
                 WHERE c.thread_id = t.id AND c.deleted_at IS NULL
-                ORDER BY c.created_at ASC, CASE WHEN c.id = t.id THEN 0 ELSE 1 END, c.id ASC LIMIT 1) AS body
+                ORDER BY c.created_at ASC, CASE WHEN c.id = c.thread_id THEN 0 ELSE 1 END, c.id ASC LIMIT 1) AS body
          FROM annotation_threads t
         WHERE t.nest_id = ?${threadFilter}
           AND t.status = 'resolved' AND t.resolved_by IS NOT NULL AND t.resolved_at IS NOT NULL

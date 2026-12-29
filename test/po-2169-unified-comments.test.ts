@@ -4,9 +4,20 @@ import {
   createTestApp,
   registerUser,
   jsonRequest,
+  resetAuthRateLimit,
 } from "./helpers.js";
-import { getRawSqliteDb } from "../src/db/client.js";
-import { runMigrations } from "../src/db/migrations.js";
+import { unifyCommentsBackfill } from "../src/db/migrations.js";
+
+// Also on Postgres when TEST_DATABASE_URL is set (the "Unit tests (Postgres)" job).
+const PG_URL = process.env.TEST_DATABASE_URL;
+const DRIVERS = PG_URL ? (["sqlite", "postgres"] as const) : (["sqlite"] as const);
+
+/** The app's own database, and the migration's copy run on it as an upgrade does. */
+const appDb = async () => (await import("../src/db/client.js")).getDb();
+const runCopy = async () => {
+  const db = await appDb();
+  await db.exec(unifyCommentsBackfill(db.dialect));
+};
 
 /**
  * po-2169: Unified comment store (REST comments -> annotation_threads /
@@ -22,7 +33,7 @@ import { runMigrations } from "../src/db/migrations.js";
  * - AC-7: Unauthorized reader cannot see comments exist
  * - AC-8: Activity log shows each REST comment exactly once
  */
-describe("po-2169: unified comment store", () => {
+describe.each(DRIVERS)("po-2169: unified comment store (%s)", (driver) => {
   let env: ReturnType<typeof setupTestEnv>;
   let app: any;
   let owner: { apiKey: string; userId: string; email: string };
@@ -31,7 +42,11 @@ describe("po-2169: unified comment store", () => {
   let nodeId: string;
 
   beforeAll(async () => {
+    if (driver === "postgres") process.env.TEST_SUITE_PG_URL = PG_URL;
     env = setupTestEnv();
+    process.env.TEAM_CHAT_ENABLED = "true";
+    process.env.EXPERIMENTAL_AGENT_STREAM = "true";
+    await resetAuthRateLimit();
     app = await createTestApp("key", { superAdmins: ["owner@po2169.test"] });
     owner = await registerUser(app, "owner@po2169.test", "Owner");
     outsider = await registerUser(app, "outsider@po2169.test", "Outsider");
@@ -53,9 +68,14 @@ describe("po-2169: unified comment store", () => {
       owner.apiKey,
     );
     nodeId = nodeData.node.id;
-  }, 30000);
+  }, 120_000);
 
-  afterAll(() => env.cleanup());
+  afterAll(async () => {
+    delete process.env.TEST_SUITE_PG_URL;
+    delete process.env.TEAM_CHAT_ENABLED;
+    delete process.env.EXPERIMENTAL_AGENT_STREAM;
+    await env.cleanup();
+  });
 
   const restComments = (suffix = "") =>
     `/nests/${nestId}/nodes/${nodeId}/comments${suffix}`;
@@ -116,30 +136,30 @@ describe("po-2169: unified comment store", () => {
   });
 
   it("AC-2, AC-5, AC-6: migration copies legacy comments + nested replies, keeps IDs, and is idempotent", async () => {
-    const db = getRawSqliteDb()!;
+    const db = await appDb();
     const rootId = "legacy-root-2169";
     const replyId = "legacy-reply-2169";
     const nestedId = "legacy-nested-2169";
 
-    db.prepare(
+    await db.run(
       `INSERT INTO comments (id, nest_id, node_id, author, body, status, created_at, anchor_text)
        VALUES (?, ?, ?, ?, ?, 'open', '2026-01-01 10:00:00', 'Unified')`,
-    ).run(rootId, nestId, nodeId, "owner@po2169.test", "Legacy root comment");
-    db.prepare(
+      [rootId, nestId, nodeId, "owner@po2169.test", "Legacy root comment"],
+    );
+    await db.run(
       `INSERT INTO comments (id, nest_id, node_id, parent_id, author, body, status, created_at)
        VALUES (?, ?, ?, ?, ?, ?, 'open', '2026-01-01 10:01:00')`,
-    ).run(replyId, nestId, nodeId, rootId, "owner@po2169.test", "Legacy first reply");
-    db.prepare(
+      [replyId, nestId, nodeId, rootId, "owner@po2169.test", "Legacy first reply"],
+    );
+    await db.run(
       `INSERT INTO comments (id, nest_id, node_id, parent_id, author, body, status, created_at)
        VALUES (?, ?, ?, ?, ?, ?, 'open', '2026-01-01 10:02:00')`,
-    ).run(nestedId, nestId, nodeId, replyId, "owner@po2169.test", "Legacy nested reply");
+      [nestedId, nestId, nodeId, replyId, "owner@po2169.test", "Legacy nested reply"],
+    );
 
-    // Re-run migration 134 by clearing its marker once, then running a second time with marker intact
-    db.prepare("DELETE FROM schema_migrations WHERE id = '134_unify_comments'").run();
-    runMigrations(db);
-    // Run again to verify idempotency (AC-6)
-    db.prepare("DELETE FROM schema_migrations WHERE id = '134_unify_comments'").run();
-    runMigrations(db);
+    // Twice: a second run must not copy a comment again (AC-6)
+    await runCopy();
+    await runCopy();
 
     const panel = await jsonRequest(app, "GET", panelAnnotations(), undefined, owner.apiKey);
     expect(panel.status).toBe(200);
@@ -209,22 +229,21 @@ describe("po-2169: unified comment store", () => {
     expect(hits[0].type).toBe("comment");
   });
 
-  /** Insert legacy rows, then run the copy as an upgrade does. */
-  const migrateLegacy = (rows: Array<Record<string, unknown>>) => {
-    const db = getRawSqliteDb()!;
+  /** Insert legacy rows, then run the copy. */
+  const migrateLegacy = async (rows: Array<Record<string, unknown>>) => {
+    const db = await appDb();
     for (const r of rows) {
       const row: Record<string, unknown> = { nest_id: nestId, node_id: nodeId, author: owner.email, created_at: "2026-01-02 10:00:00", ...r };
       const cols = Object.keys(row);
-      db.prepare(`INSERT INTO comments (${cols.join(",")}) VALUES (${cols.map(() => "?").join(",")})`).run(...Object.values(row));
+      await db.run(`INSERT INTO comments (${cols.join(",")}) VALUES (${cols.map(() => "?").join(",")})`, Object.values(row) as any[]);
     }
-    db.prepare("DELETE FROM schema_migrations WHERE id = '134_unify_comments'").run();
-    runMigrations(db);
+    await runCopy();
   };
   const list = async (path: string) => (await jsonRequest(app, "GET", path, undefined, owner.apiKey)).data;
 
   it("AC-2: the migration keeps offsets, resolution and replies at any depth", async () => {
     const deep = Array.from({ length: 40 }, (_, i) => ({ id: `deep-${i}`, body: `deep ${i}`, ...(i ? { parent_id: `deep-${i - 1}` } : {}) }));
-    migrateLegacy([
+    await migrateLegacy([
       { id: "span", body: "span only", anchor_start: 3, anchor_end: 9 },
       { id: "quoted", body: "quoted", anchor_start: 3, anchor_end: 9, anchor_text: "Unified", status: "resolved", resolved_by: owner.email, resolved_at: "2026-01-02 11:00:00" },
       ...deep,
@@ -267,16 +286,54 @@ describe("po-2169: unified comment store", () => {
   });
 
   it("chat messages stay out of the REST list and both activity logs", async () => {
-    const db = getRawSqliteDb()!;
+    const db = await appDb();
     const secret = "chat message that must not leak";
     for (const [id, node] of [["chat-c", "nodes/channels/ops"], ["chat-d", "nodes/conversations/11111111-1111-4111-8111-111111111111"]]) {
-      db.prepare("INSERT INTO annotation_threads (id, nest_id, node_id, created_by) VALUES (?, ?, ?, ?)").run(id, nestId, node, owner.email);
-      db.prepare("INSERT INTO annotation_comments (id, thread_id, author, body) VALUES (?, ?, ?, ?)").run(id, id, owner.email, secret);
+      await db.run("INSERT INTO annotation_threads (id, nest_id, node_id, created_by) VALUES (?, ?, ?, ?)", [id, nestId, node, owner.email]);
+      await db.run("INSERT INTO annotation_comments (id, thread_id, author, body) VALUES (?, ?, ?, ?)", [id, id, owner.email, secret]);
     }
     const { getActivity, listComments } = await import("../src/governance/comment-service.js");
     const { getScopedActivity } = await import("../src/governance/scoped-activity-service.js");
     expect(JSON.stringify(await getActivity({ nestId, limit: 1000 }))).not.toContain(secret);
     expect(JSON.stringify(await getScopedActivity({ nestId, scope: {}, limit: 200, offset: 0 }))).not.toContain(secret);
     expect(await listComments(nestId, "nodes/channels/ops")).toEqual([]);
+  });
+
+  it("a conversation takes nothing on the flat routes: 409 for its member, 404 for anyone else", async () => {
+    await resetAuthRateLimit();
+    const mate = await registerUser(app, "mate@po2169.test", "Mate");
+    const other = await registerUser(app, "other@po2169.test", "Other");
+    for (const u of [mate, other]) {
+      const added = await jsonRequest(app, "POST", `/nests/${nestId}/collaborators`, { email: u.email, permission: "write" }, owner.apiKey);
+      expect(added.status, JSON.stringify(added.data)).toBeLessThan(300);
+    }
+    const dm = await jsonRequest(app, "POST", `/nests/${nestId}/conversations`, { members: [mate.email] }, owner.apiKey);
+    expect(dm.status, JSON.stringify(dm.data)).toBeLessThan(300);
+    const node = `/nests/${nestId}/nodes/${dm.data.conversation.id}`;
+    const posted = await jsonRequest(app, "POST", `${node}/annotations`, { body: "between us" }, mate.apiKey);
+    expect(posted.status, JSON.stringify(posted.data)).toBe(201);
+    const { thread, comment_id } = posted.data;
+
+    for (const [user, status] of [[mate, 409], [other, 404]] as const) {
+      expect((await jsonRequest(app, "POST", `${node}/comments`, { body: "flat" }, user.apiKey)).status).toBe(status);
+      expect((await jsonRequest(app, "POST", `${node}/comments`, { body: "flat", parentId: comment_id }, user.apiKey)).status).toBe(status);
+      expect((await jsonRequest(app, "POST", `${node}/comments/${comment_id}/resolve`, {}, user.apiKey)).status).toBe(status);
+    }
+    const now = (await jsonRequest(app, "GET", `${node}/annotations`, undefined, mate.apiKey)).data.threads;
+    expect(now).toHaveLength(1);
+    expect(now[0]).toMatchObject({ id: thread.id, status: "open" });
+    expect(now[0].comments).toHaveLength(1);
+  });
+
+  it("a thread whose top comment was deleted still lists, takes replies and resolves", async () => {
+    const root = (await jsonRequest(app, "POST", restComments(), { body: "to delete" }, owner.apiKey)).data.comment;
+    const reply = (await jsonRequest(app, "POST", restComments(), { body: "stays", parentId: root.id }, owner.apiKey)).data.comment;
+    expect((await jsonRequest(app, "POST", panelAnnotations(`/${root.id}/comments/${root.id}/delete`), {}, owner.apiKey)).status).toBe(200);
+    const left = (await list(restComments())).comments.find((c: any) => c.id === reply.id);
+    expect(left.parentId).toBeUndefined();
+    const next = await jsonRequest(app, "POST", restComments(), { body: "another", parentId: reply.id }, owner.apiKey);
+    expect(next.data.comment.parentId).toBe(reply.id);
+    expect((await jsonRequest(app, "POST", restComments(`/${root.id}/resolve`), {}, owner.apiKey)).status).toBe(404);
+    expect((await jsonRequest(app, "POST", restComments(`/${reply.id}/resolve`), {}, owner.apiKey)).status).toBe(200);
   });
 });
