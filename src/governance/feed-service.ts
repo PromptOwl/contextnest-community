@@ -239,7 +239,7 @@ export async function getNestFeed(params: {
                   CASE WHEN c.id = (
                     SELECT c2.id FROM annotation_comments c2
                      WHERE c2.thread_id = c.thread_id
-                     ORDER BY c2.created_at ASC, c2.id ASC LIMIT 1
+                     ORDER BY c2.created_at ASC, CASE WHEN c2.id = c2.thread_id THEN 0 ELSE 1 END, c2.id ASC LIMIT 1
                   ) THEN 0 ELSE 1 END AS is_reply
              FROM annotation_comments c
              JOIN annotation_threads t ON t.id = c.thread_id

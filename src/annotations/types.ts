@@ -60,6 +60,8 @@ export interface AnnotationThread {
   nodeId: string;
   snapshotVersion: number | null;
   anchor: AnnotationAnchor | null;
+  /** The highlight's character offsets, when a REST comment gave them. */
+  offsets?: { start: number; end: number };
   status: ThreadStatus;
   createdBy: string; // email
   createdAt: string;

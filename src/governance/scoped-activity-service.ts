@@ -20,6 +20,7 @@
  * job; nothing here narrows by caller.
  */
 import { getDb } from "../db/client.js";
+import { DOCUMENT_THREADS_SQL } from "./comment-service.js";
 import { buildTitleMap } from "./title-resolver.js";
 import { SYSTEM_AUTHOR_PREFIX } from "./version-service.js";
 import { deserializeClient, type ClientMetadata } from "../shared/client-metadata.js";
@@ -241,13 +242,13 @@ export async function getScopedActivity(params: {
   }
 
   if (want("comments")) {
-    const s = scopeSql(scope);
-    const a = actorSql(actor, ["author", "resolved_by"]);
+    const s = scopeSql(scope, "t.node_id");
+    const a = actorSql(actor, ["c.author"]);
     const rows = (await db.all(
-      `SELECT id, node_id, author, body, status, created_at, resolved_by, resolved_at
-         FROM comments
-        WHERE nest_id = ?${s.sql}${a.sql}
-        ORDER BY COALESCE(resolved_at, created_at) DESC
+      `SELECT c.id, t.node_id, c.author, c.body, c.created_at
+         FROM annotation_comments c JOIN annotation_threads t ON t.id = c.thread_id
+        WHERE t.nest_id = ? AND ${DOCUMENT_THREADS_SQL} AND c.deleted_at IS NULL${s.sql}${a.sql}
+        ORDER BY c.created_at DESC
         LIMIT ?`,
       [nestId, ...s.args, ...a.args, window],
     )) as any[];
@@ -261,15 +262,27 @@ export async function getScopedActivity(params: {
         at: toIso(r.created_at),
         detail: excerpt(String(r.body || "")),
       });
-      if (r.status === "resolved" && r.resolved_by && r.resolved_at) {
-        push({
-          id: `cr:${r.id}`,
-          type: "comment_resolved",
-          nodeId: r.node_id,
-          actor: r.resolved_by,
-          at: toIso(r.resolved_at),
-        });
-      }
+    }
+    // Once per thread, not once per comment in it.
+    const ra = actorSql(actor, ["t.resolved_by"]);
+    const resolved = (await db.all(
+      `SELECT t.id, t.node_id, t.resolved_by, t.resolved_at
+         FROM annotation_threads t
+        WHERE t.nest_id = ? AND ${DOCUMENT_THREADS_SQL}${s.sql}${ra.sql}
+          AND t.status = 'resolved' AND t.resolved_by IS NOT NULL AND t.resolved_at IS NOT NULL
+          AND EXISTS (SELECT 1 FROM annotation_comments c WHERE c.thread_id = t.id AND c.deleted_at IS NULL)
+        ORDER BY t.resolved_at DESC
+        LIMIT ?`,
+      [nestId, ...s.args, ...ra.args, window],
+    )) as any[];
+    for (const r of resolved) {
+      push({
+        id: `cr:${r.id}`,
+        type: "comment_resolved",
+        nodeId: r.node_id,
+        actor: r.resolved_by,
+        at: toIso(r.resolved_at),
+      });
     }
   }
 

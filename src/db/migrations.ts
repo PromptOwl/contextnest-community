@@ -15,6 +15,35 @@ import { controlRoomLedgerIndexesAndBackfill } from "./control-room-ddl.js";
 import { runTotals } from "../workflow/run-totals.js";
 import { ORPHAN_CHAT_MEMBERSHIPS_BACKFILL } from "../chat/orphan-memberships.js";
 
+/**
+ * po-2169: copy the REST `comments` rows into the annotation store. Ids are
+ * kept; a reply to a reply joins its root's thread; a thread takes its root's
+ * status. `WHERE true` lets SQLite parse ON CONFLICT after a SELECT.
+ */
+export const unifyCommentsBackfill = (dialect: "sqlite" | "postgres"): string => `
+  INSERT INTO annotation_threads
+    (id, nest_id, node_id, snapshot_version, anchor_json, status, created_by, created_at, resolved_by, resolved_at)
+  SELECT id, nest_id, node_id, version,
+         CASE WHEN COALESCE(anchor_text, '') <> '' OR (anchor_start IS NOT NULL AND anchor_end IS NOT NULL)
+              THEN CAST(${dialect === "sqlite" ? "json_object" : "json_build_object"}(
+                     'quote', COALESCE(anchor_text, ''), 'before', '', 'after', '',
+                     'start', anchor_start, 'end', anchor_end) AS TEXT)
+         END,
+         status, author, created_at, resolved_by, resolved_at
+    FROM comments
+   WHERE parent_id IS NULL
+  ON CONFLICT (id) DO NOTHING;
+
+  WITH RECURSIVE tree(id, thread_id, author, body, created_at) AS (
+    SELECT id, id, author, body, created_at FROM comments WHERE parent_id IS NULL
+    UNION ALL
+    SELECT c.id, p.thread_id, c.author, c.body, c.created_at
+      FROM comments c JOIN tree p ON c.parent_id = p.id
+  )
+  INSERT INTO annotation_comments (id, thread_id, author, body, created_at)
+  SELECT id, thread_id, author, body, created_at FROM tree WHERE true
+  ON CONFLICT (id) DO NOTHING;`;
+
 /** PO-1580: the hirer's user id for key agents hired before 105, when the address still names a person. Shared with Postgres. */
 export const HIRED_AGENT_OWNER_BACKFILL = `
   UPDATE hired_agents SET hired_by_user_id = (
@@ -3354,6 +3383,15 @@ export function runMigrations(db: Database.Database): void {
   if (!hasMigration("133_orphan_chat_memberships_again")) {
     db.exec(ORPHAN_CHAT_MEMBERSHIPS_BACKFILL);
     recordMigration("133_orphan_chat_memberships_again");
+  }
+
+  // 134: po-2169 — one comment store. The `comments` table stays, unread, as
+  //   the copy to fall back on.
+  if (!hasMigration("134_unify_comments")) {
+    db.transaction(() => {
+      db.exec(unifyCommentsBackfill("sqlite"));
+      recordMigration("134_unify_comments");
+    })();
   }
 }
 

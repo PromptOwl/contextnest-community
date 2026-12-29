@@ -2,7 +2,8 @@
  * Comment Service — standalone collaboration comments (CU-wdqcpzudt3).
  *
  * Comments are deliberately NOT part of the engine version/hash chain. They
- * are plain SQLite rows (see migration 010) that live *alongside* a node:
+ * are rows of the annotation store (annotations/service.ts), here in the flat
+ * REST shape, that live *alongside* a node:
  * threaded, attributed, anchored to a highlight span, and resolvable — the
  * "Comments" half of Word's Comments + Track Changes (Track Changes already
  * ships as the suggestion/review services).
@@ -14,14 +15,21 @@
 
 import { v4 as uuid } from "uuid";
 import { getDb } from "../db/client.js";
-import { nowExpr } from "../db/sql.js";
+import { nowExpr, nowMsExpr } from "../db/sql.js";
 import { listNestExternalEdits } from "./external-edit-service.js";
 import { listNodeChanges } from "../nodes/node-changes.js";
 import { describeTaskActivity, listTaskActivity } from "../nodes/task-activity.js";
-import { listThreads } from "../annotations/service.js";
+import { addComment, getThread, listThreads } from "../annotations/service.js";
+import { clampAnchor } from "../annotations/projection.js";
 import type { AnnotationThread } from "../annotations/types.js";
 import { isChannelId } from "../channels/channel-node.js";
 import type { Comment, CommentStatus, ActivityEntry } from "./types.js";
+
+/** `t` (annotation_threads) is on a document. Chat keeps its messages in the
+ *  same store under its own access rules; the REST list and the activity logs
+ *  never carry them. Same rule as documentThreads. */
+export const DOCUMENT_THREADS_SQL = `(t.node_id NOT LIKE 'nodes/conversations/%'
+  AND (t.node_id NOT LIKE 'nodes/channels/%' OR t.node_id LIKE 'nodes/channels/%/%'))`;
 
 // ─── Create ─────────────────────────────────────────────────────────────
 
@@ -41,145 +49,94 @@ export async function createComment(params: {
     throw new Error("Comment body is required");
   }
 
-  // A reply must point at a real comment on the same node — otherwise the
-  // thread would dangle (or cross-link two documents).
+  const id = uuid();
   if (params.parentId) {
+    // A reply must point at a real comment on the same node — otherwise the
+    // thread would dangle (or cross-link two documents).
     const parent = await db.get(
-      "SELECT id FROM comments WHERE id = ? AND nest_id = ? AND node_id = ?",
+      `SELECT c.thread_id
+         FROM annotation_comments c JOIN annotation_threads t ON t.id = c.thread_id
+        WHERE c.id = ? AND t.nest_id = ? AND t.node_id = ? AND c.deleted_at IS NULL`,
       [params.parentId, params.nestId, params.nodeId],
-    ) as
-      | { id: string }
-      | undefined;
+    ) as { thread_id: string } | undefined;
     if (!parent) {
       throw new Error("Parent comment not found on this node");
     }
+    await addComment(params.nestId, params.nodeId, parent.thread_id, params.author, body, undefined, id);
+    return (await getComment(id))!;
   }
 
-  const id = uuid();
-  await db.run(
-    `INSERT INTO comments
-       (id, nest_id, node_id, version, anchor_start, anchor_end, anchor_text,
-        parent_id, author, body)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      id,
-      params.nestId,
-      params.nodeId,
-      params.version ?? null,
-      params.anchor?.start ?? null,
-      params.anchor?.end ?? null,
-      params.anchor?.text ?? null,
-      params.parentId ?? null,
-      params.author,
-      body,
-    ],
-  );
+  const { start, end, text } = params.anchor ?? {};
+  const quoted = clampAnchor({ quote: text });
+  const offsets = typeof start === "number" && typeof end === "number" ? { start, end } : null;
+  const anchorJson =
+    quoted || offsets ? JSON.stringify({ quote: "", before: "", after: "", ...quoted, ...offsets }) : null;
+  // The thread takes the comment's id: clients keep that id for `parentId` and resolve.
+  await db.transaction(async (tx) => {
+    await tx.run(
+      `INSERT INTO annotation_threads
+         (id, nest_id, node_id, snapshot_version, anchor_json, status, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, 'open', ?, ${nowMsExpr(db)})`,
+      [id, params.nestId, params.nodeId, params.version ?? null, anchorJson, params.author],
+    );
+    await tx.run(
+      `INSERT INTO annotation_comments (id, thread_id, author, body, created_at)
+       VALUES (?, ?, ?, ?, ${nowMsExpr(db)})`,
+      [id, id, params.author, body],
+    );
+  });
 
   return (await getComment(id))!;
 }
 
 // ─── List ───────────────────────────────────────────────────────────────
 //
-// A node's comments live in two stores: these flat rows (REST POST
-// …/comments) and the annotation threads (the UI panel, MCP context_comment).
-// Both reads below return both kinds, so a comment posted on one surface is
-// read on the other. Only the flat (REST) shape leaves out channel and
-// conversation threads: they have their own routes there.
-
-async function listFlatComments(
-  nestId: string,
-  nodeId: string,
-  status?: CommentStatus,
-): Promise<Comment[]> {
-  const args: any[] = [nestId, nodeId];
-  if (status) args.push(status);
-  // Chronological so the UI can fold replies under their parent in order.
-  const rows = await getDb().all(
-    `SELECT * FROM comments
-        WHERE nest_id = ? AND node_id = ?${status ? " AND status = ?" : ""}
-        ORDER BY created_at ASC`,
-    args,
-  ) as any[];
-  return rows.map(rowToComment);
-}
+// Channel and conversation threads are left out: they have their own routes.
 
 async function documentThreads(nestId: string, nodeId: string): Promise<AnnotationThread[]> {
   if (isChannelId(nodeId) || nodeId.startsWith("nodes/conversations/")) return [];
   return listThreads(nestId, nodeId);
 }
 
-const byCreatedAt = (a: { createdAt: string }, b: { createdAt: string }) =>
-  ms(a.createdAt) - ms(b.createdAt);
+/** A thread's messages in the flat shape: the first is the parent of the rest. */
+function flatComments(t: AnnotationThread): Comment[] {
+  const anchor =
+    t.anchor || t.offsets ? { ...t.offsets, ...(t.anchor ? { text: t.anchor.quote } : {}) } : undefined;
+  return t.comments
+    .filter((c) => !c.deleted)
+    .map((c, i, all): Comment => ({
+      id: c.id,
+      nestId: t.nestId,
+      nodeId: t.nodeId,
+      ...(t.snapshotVersion != null ? { version: t.snapshotVersion } : {}),
+      ...(i === 0 ? (anchor ? { anchor } : {}) : { parentId: all[0].id }),
+      author: c.author,
+      body: c.body,
+      status: t.status,
+      createdAt: c.createdAt,
+      ...(t.resolvedBy ? { resolvedBy: t.resolvedBy } : {}),
+      ...(t.resolvedAt ? { resolvedAt: t.resolvedAt } : {}),
+    }));
+}
 
-/** Every comment on a node in the flat shape: the flat rows plus each
- *  annotation thread's messages (its first message the parent of the rest). */
+/** Every comment on a node, oldest first, in the flat shape. */
 export async function listComments(
   nestId: string,
   nodeId: string,
   opts: { status?: CommentStatus } = {},
 ): Promise<Comment[]> {
-  const fromThreads = (await documentThreads(nestId, nodeId))
+  return (await documentThreads(nestId, nodeId))
     .filter((t) => !opts.status || t.status === opts.status)
-    .flatMap((t) =>
-      t.comments.map((c, i): Comment => ({
-        id: c.id,
-        nestId,
-        nodeId,
-        ...(t.snapshotVersion != null ? { version: t.snapshotVersion } : {}),
-        ...(t.anchor?.quote ? { anchor: { text: t.anchor.quote } } : {}),
-        ...(i > 0 ? { parentId: t.comments[0].id } : {}),
-        author: c.author,
-        body: c.body,
-        status: t.status,
-        createdAt: c.createdAt,
-        ...(t.resolvedBy ? { resolvedBy: t.resolvedBy } : {}),
-        ...(t.resolvedAt ? { resolvedAt: t.resolvedAt } : {}),
-      })),
-    );
-  return [...(await listFlatComments(nestId, nodeId, opts.status)), ...fromThreads].sort(byCreatedAt);
-}
-
-/** Every comment on a node as threads: the annotation threads plus the flat
- *  rows, one whole-document thread per top-level comment with its replies. */
-export async function listCommentThreads(
-  nestId: string,
-  nodeId: string,
-  opts: { viaView?: boolean } = {},
-): Promise<AnnotationThread[]> {
-  const flat = await listFlatComments(nestId, nodeId);
-  const byId = new Map(flat.map((c) => [c.id, c]));
-  const rootOf = (c: Comment): Comment => {
-    const seen = new Set<string>();
-    while (c.parentId && byId.has(c.parentId) && !seen.has(c.id)) {
-      seen.add(c.id);
-      c = byId.get(c.parentId)!;
-    }
-    return c;
-  };
-  const fromFlat = flat
-    .filter((c) => !c.parentId || !byId.has(c.parentId))
-    .map((top): AnnotationThread => ({
-      id: top.id,
-      nestId,
-      nodeId,
-      snapshotVersion: top.version ?? null,
-      anchor: top.anchor?.text ? { quote: top.anchor.text, before: "", after: "" } : null,
-      status: top.status,
-      createdBy: top.author,
-      createdAt: top.createdAt,
-      resolvedBy: top.resolvedBy ?? null,
-      resolvedAt: top.resolvedAt ?? null,
-      comments: flat
-        .filter((c) => rootOf(c).id === top.id)
-        .map((c) => ({ id: c.id, author: c.author, body: c.body, createdAt: c.createdAt })),
-    }));
-  return [...(await listThreads(nestId, nodeId, opts)), ...fromFlat].sort(byCreatedAt);
+    .flatMap(flatComments)
+    .sort((a, b) => ms(a.createdAt) - ms(b.createdAt));
 }
 
 export async function getComment(id: string): Promise<Comment | null> {
-  const db = getDb();
-  const row = await db.get("SELECT * FROM comments WHERE id = ?", [id]) as any;
-  return row ? rowToComment(row) : null;
+  const row = await getDb().get("SELECT thread_id FROM annotation_comments WHERE id = ?", [id]) as
+    | { thread_id: string }
+    | undefined;
+  const thread = row ? await getThread(row.thread_id) : null;
+  return (thread && flatComments(thread).find((c) => c.id === id)) ?? null;
 }
 
 // ─── Resolve ────────────────────────────────────────────────────────────
@@ -195,10 +152,12 @@ export async function resolveComment(params: {
   // could resolve a comment on ANY node in the nest (incl. steward-restricted
   // ones) by guessing a commentId, with the route's nodeId silently ignored.
   const existing = await db.get(
-    "SELECT id, status FROM comments WHERE id = ? AND nest_id = ? AND node_id = ?",
+    `SELECT c.thread_id, t.status
+       FROM annotation_comments c JOIN annotation_threads t ON t.id = c.thread_id
+      WHERE c.id = ? AND t.nest_id = ? AND t.node_id = ? AND c.deleted_at IS NULL`,
     [params.commentId, params.nestId, params.nodeId],
   ) as
-    | { id: string; status: string }
+    | { thread_id: string; status: string }
     | undefined;
   if (!existing) {
     throw new Error("Comment not found");
@@ -209,10 +168,10 @@ export async function resolveComment(params: {
     throw new Error("Comment is already resolved");
   }
   await db.run(
-    `UPDATE comments
+    `UPDATE annotation_threads
         SET status = 'resolved', resolved_by = ?, resolved_at = ${nowExpr(db)}
       WHERE id = ?`,
-    [params.resolvedBy, params.commentId],
+    [params.resolvedBy, existing.thread_id],
   );
   return (await getComment(params.commentId))!;
 }
@@ -250,12 +209,14 @@ export async function getActivity(params: {
   // entries are a subset of each table's newest `limit` rows, so capping per
   // table is correct (we over-fetch slightly because a row can emit 2 events).
 
-  // Comments — both the leaving and the resolving are events.
+  // Comments — both the leaving and the resolving are events. A thread is
+  // resolved once, however many comments it holds, so the two are read apart.
+  const threadFilter = `${params.nodeId ? " AND t.node_id = ?" : ""} AND ${DOCUMENT_THREADS_SQL}`;
   const commentRows = await db.all(
-    `SELECT id, node_id, author, body, status, created_at, resolved_by, resolved_at
-         FROM comments
-        WHERE nest_id = ?${nodeFilter}
-        ORDER BY COALESCE(resolved_at, created_at) DESC
+    `SELECT c.id, t.node_id, c.author, c.body, c.created_at
+         FROM annotation_comments c JOIN annotation_threads t ON t.id = c.thread_id
+        WHERE t.nest_id = ?${threadFilter} AND c.deleted_at IS NULL
+        ORDER BY c.created_at DESC
         LIMIT ?`,
     [...baseArgs, limit],
   ) as any[];
@@ -268,16 +229,30 @@ export async function getActivity(params: {
       detail: excerpt(r.body),
       refId: r.id,
     });
-    if (r.status === "resolved" && r.resolved_by && r.resolved_at) {
-      entries.push({
-        type: "comment_resolved",
-        nodeId: r.node_id,
-        actor: r.resolved_by,
-        at: r.resolved_at,
-        detail: excerpt(r.body),
-        refId: r.id,
-      });
-    }
+  }
+  const resolvedRows = await db.all(
+    `SELECT * FROM (
+       SELECT t.id, t.node_id, t.resolved_by, t.resolved_at,
+              (SELECT c.body FROM annotation_comments c
+                WHERE c.thread_id = t.id AND c.deleted_at IS NULL
+                ORDER BY c.created_at ASC, CASE WHEN c.id = t.id THEN 0 ELSE 1 END, c.id ASC LIMIT 1) AS body
+         FROM annotation_threads t
+        WHERE t.nest_id = ?${threadFilter}
+          AND t.status = 'resolved' AND t.resolved_by IS NOT NULL AND t.resolved_at IS NOT NULL
+     ) r WHERE body IS NOT NULL
+        ORDER BY resolved_at DESC
+        LIMIT ?`,
+    [...baseArgs, limit],
+  ) as any[];
+  for (const r of resolvedRows) {
+    entries.push({
+      type: "comment_resolved",
+      nodeId: r.node_id,
+      actor: r.resolved_by,
+      at: r.resolved_at,
+      detail: excerpt(r.body),
+      refId: r.id,
+    });
   }
 
   // Edits — every node_versions row is an edit by its author.
@@ -419,36 +394,4 @@ function ms(at: string): number {
 function excerpt(body: string, max = 80): string {
   const s = (body || "").replace(/\s+/g, " ").trim();
   return s.length > max ? s.slice(0, max - 1) + "…" : s;
-}
-
-function rowToComment(row: any): Comment {
-  // Surface an anchor when EITHER the offsets OR the quoted text is present —
-  // a text-only anchor (offsets null) is valid: the client highlighted a span
-  // but couldn't map it to document offsets yet.
-  const hasOffsets =
-    row.anchor_start !== null && row.anchor_end !== null;
-  const hasText = row.anchor_text !== null && row.anchor_text !== undefined;
-  const anchor =
-    hasOffsets || hasText
-      ? {
-          ...(hasOffsets
-            ? { start: row.anchor_start, end: row.anchor_end }
-            : {}),
-          ...(hasText ? { text: row.anchor_text } : {}),
-        }
-      : undefined;
-  return {
-    id: row.id,
-    nestId: row.nest_id,
-    nodeId: row.node_id,
-    version: row.version ?? undefined,
-    anchor,
-    parentId: row.parent_id ?? undefined,
-    author: row.author,
-    body: row.body,
-    status: row.status,
-    createdAt: row.created_at,
-    resolvedBy: row.resolved_by ?? undefined,
-    resolvedAt: row.resolved_at ?? undefined,
-  };
 }
