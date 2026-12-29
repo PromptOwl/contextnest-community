@@ -11,8 +11,9 @@ export interface MergeResult {
   merged: string | null;
 }
 
+// The captured blank lines are kept as items, so joining gives back the exact text.
 const splitParagraphs = (text: string): string[] =>
-  text.replace(/\r\n/g, "\n").split(/\n{2,}/);
+  text.replace(/\r\n/g, "\n").split(/(\n{2,})/);
 
 export function mergeDisjointParagraphs(base: string, mine: string, theirs: string): MergeResult {
   if (mine === theirs) return { merged: mine };
@@ -35,5 +36,42 @@ export function mergeDisjointParagraphs(base: string, mine: string, theirs: stri
     else if (m[i] === t[i]) out.push(m[i]);
     else return { merged: null };
   }
-  return { merged: out.join("\n\n") };
+  return { merged: out.join("") };
+}
+
+/** The fields the editor saves together. */
+export interface MergeDoc {
+  title: string;
+  content: string;
+  tags: string[];
+  schedule: string;
+}
+
+/**
+ * Three-way merge of a whole document. `clashes` names what both people changed
+ * differently; `doc` holds mine for those and both people's changes for the rest.
+ */
+export function mergeDocument(
+  base: MergeDoc,
+  mine: MergeDoc,
+  theirs: MergeDoc,
+): { doc: MergeDoc; clashes: string[] } {
+  const clashes: string[] = [];
+  const pick = <T>(name: string, b: T, m: T, t: T): T => {
+    const same = (x: T, y: T) => JSON.stringify(x) === JSON.stringify(y);
+    if (same(m, b)) return t;
+    if (!same(t, b) && !same(m, t)) clashes.push(name);
+    return m;
+  };
+  const { merged } = mergeDisjointParagraphs(base.content, mine.content, theirs.content);
+  if (merged === null) clashes.push("text");
+  return {
+    doc: {
+      title: pick("title", base.title.trim(), mine.title.trim(), theirs.title.trim()),
+      content: merged ?? mine.content,
+      tags: pick("tags", base.tags, mine.tags, theirs.tags),
+      schedule: pick("schedule", base.schedule.trim(), mine.schedule.trim(), theirs.schedule.trim()),
+    },
+    clashes,
+  };
 }

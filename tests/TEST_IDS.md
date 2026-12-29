@@ -57,6 +57,7 @@ Add a row here whenever you add a `data-testid` to the UI.
 | `reason-dialog-input` | ReasonDialog reason textarea — `ui/src/components/governance/ReasonDialog.tsx` |
 | `reason-dialog-confirm` | ReasonDialog confirm button |
 | `reason-dialog-prior-decline` | ReasonDialog: the earlier "no" (who, when, note) above the input |
+| `version-conflict-dialog` | Document editor: both versions side by side when a save clashes with a colleague's change — `ui/src/components/DocumentEditor.tsx` |
 | `my-work-tasks-loading` | Tasks tab: shown while the first load runs |
 | `my-work-tasks-error` | Tasks tab: the load failed (has Retry) |
 | `my-work-access-approve` | Access-request row: Give access (grants the access) |
