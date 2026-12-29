@@ -425,6 +425,7 @@ export function DocumentEditor({
   const [assignee, setAssignee] = useState<string | undefined>(undefined);
   const [taskPriority, setTaskPriority] = useState<string | undefined>(undefined);
   const [taskDue, setTaskDue] = useState<string | undefined>(undefined);
+  const [taskCompletedAt, setTaskCompletedAt] = useState<string | undefined>(undefined);
   const [status, setStatus] = useState<string | null>(null);
   // How the last review ended, for the badge: Sent back or Rejected (W-3).
   const [resolutionKind, setResolutionKind] = useState<"changes" | "reject" | null>(null);
@@ -1297,6 +1298,7 @@ export function DocumentEditor({
       setAssignee((node as any)?.assignee ?? undefined);
       setTaskPriority((node as any)?.priority ?? undefined);
       setTaskDue((node as any)?.due ?? undefined);
+      setTaskCompletedAt((node as any)?.completed_at ?? undefined);
       setStatus(node?.status ?? null);
       setResolutionKind(((node as any)?.resolutionKind as "changes" | "reject" | undefined) ?? null);
       setArchivedDoc(((node as any)?.archived ?? null) as api.ArchivedDocument | null);
@@ -1704,6 +1706,7 @@ export function DocumentEditor({
           setBaseVersion(v);
         }
         setUpdatedAt(res?.node?.updated_at ?? new Date().toISOString());
+        if (res?.node) setTaskCompletedAt(res.node.completed_at ?? undefined);
         initialSnapshotRef.current = { ...initialSnapshotRef.current, tags: [...next] };
         setTags((cur) => [...cur]); // re-run isDirty against the new snapshot
         return "saved" as const;
@@ -1856,6 +1859,7 @@ export function DocumentEditor({
       if (outcome !== "pending" && typeof nextStatus === "string") setStatus(nextStatus);
       // The top bar's "Edited …" reads this; the save just moved it.
       setUpdatedAt((res as any)?.node?.updated_at ?? new Date().toISOString());
+      if ((res as any)?.node) setTaskCompletedAt((res as any).node.completed_at ?? undefined);
       savedId = nodeId;
     }
     initialSnapshotRef.current = {
@@ -3992,11 +3996,13 @@ export function DocumentEditor({
                     tags={tags}
                     priority={taskPriority}
                     due={taskDue}
+                    completedAt={taskCompletedAt}
                     canEdit={canEditContent && !isArchived}
                     onSaved={(n) => {
                       if (typeof n?.version === "number") setBaseVersion(n.version);
                       setTaskPriority(n?.priority ?? undefined);
                       setTaskDue(n?.due ?? undefined);
+                      setTaskCompletedAt(n?.completed_at ?? undefined);
                       if (Array.isArray(n?.tags)) {
                         setTags(newTags([], n.tags.map((t: unknown) => tagKey(String(t)))));
                       }
