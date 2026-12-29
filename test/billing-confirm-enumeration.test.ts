@@ -146,6 +146,48 @@ describe("PO-1637: the billing confirm reveals nothing about another organizatio
     }
   });
 
+  it("PO-1868 EX-Q1: org off a shared deployment confirms with one 'everyone else' line and no outsider's email, for a nest owner and a server admin alike", async () => {
+    expect(process.env.SHARED_DEPLOYMENT).toBeUndefined();
+    const { countBilled } = await import("../src/auth/seats.js");
+    await resetAuthRateLimit();
+    const outsider = await registerUser(app, "tst-q1-outsider@promptowl.ai");
+    const everyEmail = [host, alice, aliceOwner, carol, bob, outsider].map((u) => u.email);
+    for (const who of [carol, host]) {
+      const created = JSON.parse((await req("POST", "/nests", { name: `Q1 ${who.email}` }, who, true)).text);
+      const nest = created.id ?? created.nest?.id;
+      const visibility = async () => {
+        const got = JSON.parse((await req("GET", `/nests/${nest}`, undefined, who)).text);
+        return (got.nest ?? got).visibility;
+      };
+      const before = await countBilled();
+      const outsiders = everyEmail.filter((e) => e !== who.email);
+
+      const res = await req("PATCH", `/nests/${nest}/visibility`, { visibility: "org" }, who);
+      const tool = await mcp(who.apiKey, nest, "context_set_visibility", { visibility: "org" });
+
+      expect(res.status, res.text).toBe(409);
+      const body = JSON.parse(res.text);
+      expect(body.code).toBe("billing_confirm");
+      expect(body.changes, who.email).toEqual([{ email: null, everyone: true, from: "viewer", to: "user" }]);
+      expect(tool.isError).toBe(true);
+      expect(tool.structuredContent).toMatchObject({ code: "BILLING_CONFIRMATION_REQUIRED" });
+      expect(tool.content[0].text).toMatch(/everyone else on this server/);
+      for (const email of outsiders) {
+        expect(res.text).not.toContain(email);
+        expect(JSON.stringify(tool)).not.toContain(email);
+      }
+      expect(await visibility()).toBe("private");
+
+      const saved = await req("PATCH", `/nests/${nest}/visibility`, { visibility: "org" }, who, true);
+      expect(saved.status, saved.text).toBe(200);
+      expect(await visibility()).toBe("org");
+      expect((await countBilled()).users).toBeGreaterThan(before.users);
+      // Back to private, so the outsiders are free again for the next caller and the next test.
+      expect((await req("PATCH", `/nests/${nest}/visibility`, { visibility: "private" }, who, true)).status).toBe(200);
+      expect(await countBilled()).toEqual(before);
+    }
+  });
+
   it("EX-3: MCP context_share_nest answers the same for both", async () => {
     const existing = await mcp(carol.apiKey, globexNest, "context_share_nest", { email: alice.email, permission: "write" });
     const missing = await mcp(carol.apiKey, globexNest, "context_share_nest", { email: NOBODY, permission: "write" });

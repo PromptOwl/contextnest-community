@@ -205,10 +205,14 @@ export async function createGrant(params: {
           | undefined)?.nest_id
       : undefined;
   const change = { userId, next: permissionClass(role), email: params.email, from: existing ? permissionClass(existing.role) : undefined };
-  const check = () => assertCanGrant([{ ...change, nestId }, ...(ownNest ? [{ ...change, nestId: ownNest }] : [])]);
   // A channel membership is bookkeeping for someone already in the nest: no
-  // confirm to ask, but a private nest's plan still holds (PO-1868).
-  await (params.chatMembership ? billingConfirmed.run(true, check) : check());
+  // confirm to ask, but a private nest's plan still holds (PO-1868). The
+  // channel's own nest under a public parent takes a new seat, so that one asks.
+  const own = ownNest ? [{ ...change, nestId: ownNest }] : [];
+  if (params.chatMembership) {
+    if (own.length) await assertCanGrant(own);
+    await billingConfirmed.run(true, () => assertCanGrant([{ ...change, nestId }]));
+  } else await assertCanGrant([{ ...change, nestId }, ...own]);
   const now = new Date().toISOString();
   if (existing) {
     await db.run(

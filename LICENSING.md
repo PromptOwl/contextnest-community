@@ -57,7 +57,7 @@ A **trial** key behaves like Self-Hosted until it ends, but nobody is billed dur
 
 - **Trial ends:** the key carries on as a **Free** key. The server keeps working within the Free limits.
 - **Paid plan ends:** the server gets a **14-day grace period**, and Settings → License shows the date it ends. If the plan isn't renewed by then, the server becomes **read-only** (see [When the license stops being valid](#when-the-license-stops-being-valid)).
-- **Small servers fall back to Free.** If the license ends or is revoked, a server keeps writing as Free while it has **10 or fewer** nest owners, admins, reviewers and server admins. People who only read or edit a private nest are not counted for this fallback (PO-1868 EX-7). Past 10, the server is read-only. A suspension by PromptOwl, or 24 hours with no successful check, blocks writes at any size.
+- **Small servers fall back to Free.** If the license ends or is revoked, a server keeps writing as Free while it has **10 or fewer** nest owners, admins, reviewers, editors and server admins. People who only read a private nest are not counted for this fallback (PO-1868 EX-7). Past 10, the server is read-only. A suspension by PromptOwl, or 24 hours with no successful check, blocks writes at any size.
 - **A valid key over its plan keeps writing.** This includes a Free key installed after a paid plan ends. The server keeps every person and role it has, and only new raises are refused (see [Reaching a limit](#reaching-a-limit)). PromptOwl sees the counts on each license check.
 
 ---
@@ -73,7 +73,7 @@ Each person is counted **once**, at the highest role they hold on **any** nest o
 
 Editors take a seat like everyone else who writes or approves (po-1807). There is no separate editor count.
 
-**Private and organization nests.** Everyone with access to a nest at `private` or `org` visibility takes a user seat, whatever their role: a reader, a document grant, a steward, or a member of a team shared onto the nest. A nest at `org` is readable by every account on the server, so while one nest is at `org`, every account takes a seat. Hootie's own system nest and the private nest of a channel or a direct message do not count this way.
+**Private and organization nests.** Everyone with access to a nest at `private` or `org` visibility takes a user seat, whatever their role: a reader, a document grant, a steward, or a member of a team shared onto the nest. A nest at `org` is readable by every account on the server, so while one nest is at `org`, every account takes a seat. Hootie's own system nest does not count this way. The nest of a channel or a direct message adds no seat inside a private or organization nest, because its members hold one there already. Inside a **public** nest, its members do take a seat, and the server asks first.
 
 Some examples:
 
@@ -110,7 +110,7 @@ Apps and scripts receive `402` with `{ "code": "plan_limit", "limit": "users" | 
 
 **Never refused:**
 
-- signing up, and inviting people;
+- signing up, and inviting a new person as a viewer on a public nest. An invite makes an account, so while a nest is at `org` visibility the new person takes a seat, with no question and no plan check;
 - giving anyone **viewer** access to a **public** nest;
 - **lowering** someone's role. This frees their seat right away, unless they still have access to a private or organization nest.
 - anything a server already has. A server that is over its plan (for example, after moving to a smaller plan) keeps every person and role it has. Only *new* raises are refused until the count is back under the limit.

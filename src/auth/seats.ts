@@ -1,12 +1,13 @@
 import { getDb } from "../db/client.js";
-import { getCurrentLicense, getEntitlement } from "./license.js";
+import { getCurrentLicense, getEntitlement, getLicenseOwnerEmail } from "./license.js";
+import { isLicenseOwnerUser } from "./license-copy.js";
+import { isServerAdminUserId } from "../shared/access.js";
 import { getAccessConfig, isSuperAdmin } from "../governance/access-service.js";
 import { teamRoleToPermission } from "../governance/roles.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { z } from "zod";
 import { ANON_USER_ID } from "../shared/constants.js";
 import { BillingConfirmError, PlanLimitError } from "../shared/errors.js";
-import { config } from "../config.js";
 import { storedSystemNestId } from "../nests/system-nest-guard.js";
 import type { NestVisibility } from "../shared/types.js";
 
@@ -68,6 +69,8 @@ export const confirmBillingToolField = {
  */
 export const BILLING_CONFIRM_TOOLS: ReadonlySet<string> = new Set([
   "context_assign_steward",
+  // An invite to a channel with its own nest under a public parent (PO-1868).
+  "context_channel_members",
   "context_grant",
   "context_nest_teams",
   "context_resolve_access_request",
@@ -246,7 +249,7 @@ export interface GrantChange {
   from?: BillingClass;
   /** The nest the grant is on: on a private or org nest every role is a user (PO-1868). */
   nestId?: string;
-  /** One of "everyone else on this server" (org on a shared deployment): the confirm shows one line for all of them, never a count. */
+  /** One of "everyone else on this server" (a nest going to org): the confirm shows one line for all of them, never a count. */
   everyone?: true;
 }
 
@@ -349,8 +352,8 @@ export async function assertCanGrant(changes: GrantChange[]): Promise<void> {
  * before they write, so a refusal changes nothing.
  *
  * To private: this nest's people (collaborators, grants, stewards, shared
- * teams) become users. To org: every person on the server does; on a shared
- * deployment the confirm names nobody outside this nest.
+ * teams) become users. To org: every person on the server does; the confirm
+ * names nobody outside this nest, whom its owner may not know.
  */
 export async function assertCanChangeVisibility(nestId: string, from: NestVisibility, to: NestVisibility): Promise<void> {
   if (to === "public" || to === from || (from === "org" && to === "private")) return;
@@ -393,9 +396,7 @@ export async function assertCanChangeVisibility(nestId: string, from: NestVisibi
   const emails = new Map(people.map((u) => [u.id, u.email]));
   if (from === "public") for (const [userId, cls] of here) changes.push({ userId, email: emails.get(userId), from: cls, next: "user" });
   if (to === "org") {
-    for (const { id, email } of people) {
-      if (!here.has(id)) changes.push({ userId: id, next: "user", ...(config.SHARED_DEPLOYMENT ? { email: null, everyone: true as const } : { email }) });
-    }
+    for (const { id } of people) if (!here.has(id)) changes.push({ userId: id, next: "user", email: null, everyone: true });
   }
   await assertCanGrant(changes);
 }
@@ -419,6 +420,18 @@ export function planLimitMessage(
   if (audience === "owner") return `${full} Upgrade the plan from Settings → License to add more.`;
   if (audience === "admin") return `${full} Only the license owner${ownerEmail ? `, ${ownerEmail},` : ""} can buy seats.`;
   return `${full} Ask your server admin to add seats.`;
+}
+
+/** The plan-limit text for the person who asked (REST 402 and MCP PLAN_LIMIT). */
+export async function planLimitText(err: PlanLimitError, userId: string | null | undefined): Promise<string> {
+  const audience = !userId
+    ? "member"
+    : (await isLicenseOwnerUser(userId).catch(() => false))
+      ? "owner"
+      : (await isServerAdminUserId(userId).catch(() => false))
+        ? "admin"
+        : "member";
+  return planLimitMessage(err.limit, err.max, audience, getLicenseOwnerEmail());
 }
 
 /**

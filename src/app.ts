@@ -238,7 +238,7 @@ import {
 import { OutOfCreditsError, outOfCreditsBody } from "./shared/out-of-credits.js";
 import { markOAuthAppUser, runWithRequestCache } from "./shared/request-cache.js";
 import { runWithServerTiming, serverTimingHeader, startPhase } from "./shared/server-timing.js";
-import { countBilled, assertCanGrant, assertCanAddAccountOwner, planLimitMessage, billingConfirmed, withSeatLock } from "./auth/seats.js";
+import { countBilled, assertCanGrant, assertCanAddAccountOwner, planLimitText, billingConfirmed, withSeatLock } from "./auth/seats.js";
 import { hasEntitlement } from "./auth/entitlements.js";
 import {
   resolveModelCredential,
@@ -4895,17 +4895,9 @@ export function createApp(): Hono<AuthEnv> {
     }
     if (err instanceof PlanLimitError) {
       // Only the license owner can change the plan; everyone else is told who to ask.
-      const userId = (c as any).get?.("userId") as string | undefined;
-      const audience = !userId
-        ? "member"
-        : (await isLicenseOwnerUser(userId).catch(() => false))
-          ? "owner"
-          : (await isServerAdminUserId(userId).catch(() => false))
-            ? "admin"
-            : "member";
       return c.json(
         {
-          error: planLimitMessage(err.limit, err.max, audience, getLicenseOwnerEmail()),
+          error: await planLimitText(err, (c as any).get?.("userId")),
           code: "plan_limit",
           limit: err.limit,
           max: err.max,

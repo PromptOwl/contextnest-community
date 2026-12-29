@@ -134,7 +134,7 @@ import {
 } from "../nodes/custom-fields.js";
 import { readIndexedNodes } from "../nodes/node-index.js";
 import { AppError, BillingConfirmError, PlanLimitError, VersionConflictError } from "../shared/errors.js";
-import { billingConfirmed, confirmBillingToolField, BILLING_CONFIRM_TOOLS } from "../auth/seats.js";
+import { billingConfirmed, confirmBillingToolField, planLimitText, BILLING_CONFIRM_TOOLS } from "../auth/seats.js";
 import { listCommentThreads, resolveComment as resolveFlatComment } from "../governance/comment-service.js";
 import { flatThreadRoot, postFlatComment, threadNodeId } from "../annotations/node-comments.js";
 import { withNodeWriteLock, nodeWriteKey } from "../shared/node-write-lock.js";
@@ -2365,7 +2365,7 @@ export async function handleToolCall(
     // REST's 402 plan_limit: its own code, so an agent can tell a full plan from bad input (po-1885).
     if (err instanceof PlanLimitError) {
       status = 402;
-      return toolError(err.message, "PLAN_LIMIT", { limit: err.limit, max: err.max });
+      return toolError(await planLimitText(err, attributed.userId), "PLAN_LIMIT", { limit: err.limit, max: err.max });
     }
     if (err instanceof BillingConfirmError) {
       status = 409;
