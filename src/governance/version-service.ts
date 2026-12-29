@@ -562,26 +562,30 @@ export async function getDiscardedVersionMark(nestId: string, nodeId: string): P
 
 /** Every unsealed row above `sealedVersion` — what discarding a draft throws
  *  away. Sealed rows at or below the pin are left alone. The highest number
- *  thrown away is remembered in the same transaction (po-2157). */
+ *  thrown away is remembered in the same transaction (po-2157), unless the
+ *  caller is `replacing` the draft and writes it again under that number. */
 export async function deleteUnsealedVersions(
   nestId: string,
   nodeId: string,
   sealedVersion: number,
+  opts: { replacing?: boolean } = {},
 ): Promise<void> {
   const discarded = `FROM node_versions
       WHERE nest_id = ? AND node_id = ? AND version > ?
         AND status IN ('draft', 'rejected', 'pending_review')`;
   const args = [nestId, nodeId, sealedVersion];
   await getDb().transaction(async (tx) => {
-    // GROUP BY: no rows to discard writes no mark.
-    await tx.run(
-      `INSERT INTO node_version_marks (nest_id, node_id, max_version)
-       SELECT nest_id, node_id, MAX(version) ${discarded}
-        GROUP BY nest_id, node_id
-       ON CONFLICT (nest_id, node_id) DO UPDATE SET max_version = excluded.max_version
-        WHERE excluded.max_version > node_version_marks.max_version`,
-      args,
-    );
+    if (!opts.replacing) {
+      // GROUP BY: no rows to discard writes no mark.
+      await tx.run(
+        `INSERT INTO node_version_marks (nest_id, node_id, max_version)
+         SELECT nest_id, node_id, MAX(version) ${discarded}
+          GROUP BY nest_id, node_id
+         ON CONFLICT (nest_id, node_id) DO UPDATE SET max_version = excluded.max_version
+          WHERE excluded.max_version > node_version_marks.max_version`,
+        args,
+      );
+    }
     await tx.run(`DELETE ${discarded}`, args);
   });
 }

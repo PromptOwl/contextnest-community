@@ -72,16 +72,6 @@ export const RENUMBERED_MIGRATIONS: Record<string, string[]> = {
   "117_nest_slack_link_access": ["109_nest_slack_link_access", "114_nest_slack_link_access"],
 };
 
-/** Migration 135, shared with Postgres (po-2157). */
-export const NODE_VERSION_MARKS_DDL = `
-  CREATE TABLE IF NOT EXISTS node_version_marks (
-    nest_id TEXT NOT NULL REFERENCES nests(id) ON DELETE CASCADE,
-    node_id TEXT NOT NULL,
-    max_version INTEGER NOT NULL,
-    PRIMARY KEY (nest_id, node_id)
-  );
-`;
-
 export function runMigrations(db: Database.Database): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS users (
@@ -3408,7 +3398,14 @@ export function runMigrations(db: Database.Database): void {
   //   threw away, so it is never given out again. Its own table: node_index is
   //   a rebuildable mirror, and a rebuild would lose the number.
   if (!hasMigration("135_node_version_marks")) {
-    db.exec(NODE_VERSION_MARKS_DDL);
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS node_version_marks (
+        nest_id TEXT NOT NULL REFERENCES nests(id) ON DELETE CASCADE,
+        node_id TEXT NOT NULL,
+        max_version INTEGER NOT NULL,
+        PRIMARY KEY (nest_id, node_id)
+      );
+    `);
     recordMigration("135_node_version_marks");
   }
 }

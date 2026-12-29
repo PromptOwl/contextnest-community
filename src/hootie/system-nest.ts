@@ -186,7 +186,7 @@ export async function publishAs(nestId: string, nodeId: string, title: string, c
 export async function writeDraft(nestId: string, nodeId: string, title: string, content: string, email: string, note: string): Promise<number> {
   if (!(await pendingReview(nestId, nodeId)) && (await hasDraft(nestId, nodeId))) {
     const { discardDraft } = await import("../nodes/service.js");
-    await discardDraft(nestId, nodeId, email);
+    await discardDraft(nestId, nodeId, email, { replacing: true });
   }
   return writeVersion(nestId, nodeId, title, content, email, note);
 }
@@ -204,7 +204,7 @@ export async function publishDraft(nestId: string, nodeId: string, approvedBy: s
   const { discardDraft } = await import("../nodes/service.js");
   const draft = await (await engineCache.get(nestId)).storage.readDocument(nodeId);
   const author = (await getVersions(nestId, nodeId))[0]?.editedBy || approvedBy;
-  await discardDraft(nestId, nodeId, author);
+  await discardDraft(nestId, nodeId, author, { replacing: true });
   await publishAs(nestId, nodeId, String(draft.frontmatter.title || nodeId), draft.body ?? "", author, note, approvedBy);
 }
 

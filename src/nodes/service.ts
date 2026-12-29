@@ -4401,7 +4401,9 @@ export async function discardDraft(
   nestId: string,
   nodeId: string,
   userEmail: string,
-  opts: Pick<WriteOptions, "expectHead"> = {},
+  /** `replacing`: the caller writes the draft again at once, under the same
+   *  number (Hootie's instructions, W-1), so the number is not spent. */
+  opts: Pick<WriteOptions, "expectHead"> & { replacing?: boolean } = {},
 ): Promise<{ deleted: boolean; version: number | null; warning?: string }> {
   return withNodeWriteLock(nodeWriteKey(nestId, nodeId), async () => {
     await assertHead(nestId, nodeId, opts.expectHead);
@@ -4452,7 +4454,7 @@ export async function discardDraft(
       ((restored.frontmatter.tags as string[]) || []).map(storedTag),
     );
 
-    await versions.deleteUnsealedVersions(nestId, nodeId, sealed);
+    await versions.deleteUnsealedVersions(nestId, nodeId, sealed, { replacing: opts.replacing });
     await trackEvent("node.discard_draft", { nestId, nodeId, version: sealed });
     return { deleted: false, version: sealed, ...(warning ? { warning } : {}) };
   });
