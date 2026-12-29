@@ -251,6 +251,37 @@ describe("PO-1868 an invite to a channel with its own nest under a public parent
     expect(Object.keys(tool.inputSchema.properties)).toContain("confirm_billing");
   });
 
+  /** What a create must leave behind: the writer in the channel, one new nest, no new seat. */
+  async function expectMade(ch: string, before: { seats: number; nests: number }) {
+    expect(await members(pub, ch)).toEqual([writer.email]);
+    const read = await req("GET", `/nests/${pub}/channels/${ch}`, undefined, writer);
+    expect(read.status, JSON.stringify(read.data)).toBe(200);
+    expect({ seats: await seats(), nests: await nestCount() }).toEqual({ seats: before.seats, nests: before.nests + 1 });
+  }
+
+  it("EX-Q10 a writer makes a channel with its own nest with no billing question: 201, the writer is in it, one new nest, no new seat", async () => {
+    expect(await classOf(writer)).toBe("user");
+    const before = { seats: await seats(), nests: await nestCount() };
+
+    const r = await req("POST", `/nests/${pub}/channels`, { name: "newc", private: true, own_nest: true }, writer);
+
+    expect(r.status, JSON.stringify(r.data)).toBe(201);
+    expect(r.data.channel.nest?.id).toBeTruthy();
+    await expectMade("newc", before);
+  });
+
+  it("EX-Q11 over MCP the same create succeeds without confirm_billing", async () => {
+    const before = { seats: await seats(), nests: await nestCount() };
+
+    const r = await rpc(writer, pub, "tools/call", {
+      name: "context_channels",
+      arguments: { action: "create", name: "newc-mcp", private: true, own_nest: true },
+    });
+
+    expect(r.isError, JSON.stringify(r)).toBeFalsy();
+    await expectMade("newc-mcp", before);
+  });
+
   it("EX-Q8 (guard) under a private parent the invite asks for no billing confirm and takes no seat", async () => {
     const r = await reader(priv);
     const ch = await channel(priv, true);
