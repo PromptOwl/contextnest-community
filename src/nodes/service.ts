@@ -4387,9 +4387,11 @@ export async function discardDraft(
   opts: Pick<WriteOptions, "expectHead"> = {},
 ): Promise<{ deleted: boolean; version: number | null; warning?: string }> {
   return withNodeWriteLock(nodeWriteKey(nestId, nodeId), async () => {
+    // Archived first: a version conflict tells who changed the document, and an
+    // archived one is a miss for everyone but its stewards.
+    await assertNotArchived(nestId, nodeId);
     await assertHead(nestId, nodeId, opts.expectHead);
     await assertNotReviewLocked(nestId, nodeId, userEmail, "discarding");
-    await assertNotArchived(nestId, nodeId);
 
     const sealed = await versions.getSealedVersion(nestId, nodeId);
     if (sealed == null) {
@@ -4486,7 +4488,11 @@ export async function restoreVersion(
     },
     userEmail,
     { expectHead: opts.expectHead },
-  );
+  ).catch(async (err) => {
+    // As in discardDraft: archived is the answer before a version conflict.
+    if (err instanceof VersionConflictError) await assertNotArchived(nestId, nodeId);
+    throw err;
+  });
 }
 
 const ARCHIVE_REASON_MAX = 500;

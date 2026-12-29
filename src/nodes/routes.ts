@@ -6,6 +6,7 @@ import { Hono } from "hono";
 import { parseDocument } from "@promptowl/contextnest-engine";
 import { isAgentCaller, writeCredential, type AuthEnv } from "../auth/middleware.js";
 import { engineCache } from "./engine.js";
+import type { Context } from "hono";
 import { bulkUpdateNodes } from "./bulk-update.js";
 import { bulkMoveNodes, bulkDeleteNodes } from "./bulk-actions.js";
 import { ValidationError, NotFoundError, VersionConflictError } from "../shared/errors.js";
@@ -502,6 +503,42 @@ nodeRoutes.get("/:nodeId{.+}/reviews", async (c) => {
   return c.json({ reviews: history });
 });
 
+/** The version the caller read, from the optional `X-Base-Version` header. */
+function baseVersionHeader(c: Context<AuthEnv>): number | undefined {
+  const header = c.req.header("X-Base-Version");
+  if (!header) return undefined;
+  if (!/^\d+$/.test(header.trim())) throw new ValidationError("X-Base-Version must be a whole number");
+  return parseInt(header, 10);
+}
+
+/** The 409 for a write whose base version is no longer the head. The check
+ *  itself was made inside the write lock; this only reads who changed it. */
+async function versionConflict(
+  c: Context<AuthEnv>,
+  nestId: string,
+  nodeId: string,
+  base: number,
+  err: VersionConflictError,
+  extra: Record<string, unknown> = {},
+) {
+  const last = await versions.checkConflict(nestId, nodeId, base);
+  console.warn(
+    `[version-conflict] nest=${nestId} node=${nodeId} base=${base} current=${err.currentVersion} updated_by=${last.updatedBy ?? "?"}`,
+  );
+  return c.json(
+    {
+      error: "Version conflict",
+      message: versions.conflictMessage(await titleForNode(nestId, nodeId), base, err.currentVersion),
+      your_version: base,
+      current_version: err.currentVersion,
+      updated_by: last.updatedBy,
+      updated_at: last.updatedAt,
+      ...extra,
+    },
+    409,
+  );
+}
+
 // POST /nests/:nestId/nodes/:nodeId/discard — throw away the unreviewed work on
 // a node: the file goes back to its last sealed version and the draft rows above
 // it are dropped. A node that was never published is deleted outright (nothing
@@ -519,8 +556,14 @@ nodeRoutes.post("/:nodeId{.+}/discard", async (c) => {
     );
   }
 
-  const result = await discardDraft(nestId, nodeId, userEmail);
-  return c.json({ ok: true, ...result });
+  const base = baseVersionHeader(c);
+  try {
+    const result = await discardDraft(nestId, nodeId, userEmail, { expectHead: base });
+    return c.json({ ok: true, ...result });
+  } catch (err) {
+    if (err instanceof VersionConflictError) return versionConflict(c, nestId, nodeId, base!, err);
+    throw err;
+  }
 });
 
 // POST /nests/:nestId/nodes/:nodeId/archive and .../unarchive — out of lists and
@@ -577,9 +620,18 @@ nodeRoutes.post("/:nodeId{.+}/revert", async (c) => {
     throw new ValidationError("targetVersion (a positive integer) is required");
   }
 
-  const { node, version } = await restoreVersion(nestId, nodeId, targetVersion, userEmail, {
-    client: attributeRequest(c, body.client),
-  });
+  const base = baseVersionHeader(c);
+  let restored: Awaited<ReturnType<typeof restoreVersion>>;
+  try {
+    restored = await restoreVersion(nestId, nodeId, targetVersion, userEmail, {
+      client: attributeRequest(c, body.client),
+      expectHead: base,
+    });
+  } catch (err) {
+    if (err instanceof VersionConflictError) return versionConflict(c, nestId, nodeId, base!, err);
+    throw err;
+  }
+  const { node, version } = restored;
   await trackEvent("node.revert", { nestId, nodeId, targetVersion });
   return c.json({ ok: true, version, node: toNodeResponse(node) });
 });
@@ -1075,11 +1127,7 @@ nodeRoutes.patch("/:nodeId{.+}", async (c) => {
   // Conflict detection: the X-Base-Version header (REST) or the body's
   // base_version (MCP-shaped callers, the view bridge). One check, made by
   // updateNode inside the write lock; the two must agree when both are sent.
-  const baseVersionHeader = c.req.header("X-Base-Version");
-  if (baseVersionHeader && !/^\d+$/.test(baseVersionHeader.trim())) {
-    throw new ValidationError("X-Base-Version must be a whole number");
-  }
-  const headerBase = baseVersionHeader ? parseInt(baseVersionHeader, 10) : undefined;
+  const headerBase = baseVersionHeader(c);
   if (headerBase !== undefined && body.base_version !== undefined && headerBase !== body.base_version) {
     throw new ValidationError("base_version mismatch: the X-Base-Version header and the body's base_version differ");
   }
@@ -1139,23 +1187,9 @@ nodeRoutes.patch("/:nodeId{.+}", async (c) => {
     );
   } catch (err) {
     if (err instanceof VersionConflictError) {
-      // Who changed it, for the 409 (a read only: the check itself was the lock's).
-      const last = await versions.checkConflict(nestId, nodeId, baseVersion!);
-      console.warn(
-        `[version-conflict] nest=${nestId} node=${nodeId} base=${baseVersion} current=${err.currentVersion} updated_by=${last.updatedBy ?? "?"}`,
-      );
-      return c.json(
-        {
-          error: "Version conflict",
-          message: versions.conflictMessage(await titleForNode(nestId, nodeId), baseVersion, err.currentVersion),
-          your_version: baseVersion,
-          current_version: err.currentVersion,
-          updated_by: last.updatedBy,
-          updated_at: last.updatedAt,
-          rejected_content: body.content || body.append || null,
-        },
-        409,
-      );
+      return versionConflict(c, nestId, nodeId, baseVersion!, err, {
+        rejected_content: body.content || body.append || null,
+      });
     }
     throw err;
   }
