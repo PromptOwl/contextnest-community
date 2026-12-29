@@ -1512,6 +1512,7 @@ Optional query params, applied before the per-node enrichment:
 | `limit` | Max nodes to return. A non-numeric value is ignored, not an error. |
 | `folder` | Present (even as `""`) → that one folder level only, for a lazily-expanded document tree. Absent → the whole nest. |
 | `content` | `1`/`true` — include document bodies. **Off by default:** the listing is served from the nest's document index, which holds metadata only, so bodies cost a vault crawl and are opt-in. |
+| `summary` | `1`/`true` — the short list: each row has only `id`, `title`, `type`, `tags`, `status` and, on a completed task, `completed_at`. The same documents and statuses as the full list, for every caller, with every other filter; `content` is ignored. For a screen that names documents and shows no more. |
 | `assignee` | Board field filter: only nodes assigned to this email (case-insensitive). `none` = unassigned. |
 | `priority` | One of the nest's priority keys (default `urgent` \| `high` \| `medium` \| `low`) or `none`. Anything else → `400`. |
 | `due_before` | `YYYY-MM-DD`, inclusive. Nodes with no `due` are left out. A malformed date → `400`. |

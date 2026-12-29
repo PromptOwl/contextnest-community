@@ -77,6 +77,7 @@ import {
   deleteNode,
   discardDraft,
   restoreVersion,
+  listNodeSummaries,
   listNodesForCaller,
   archiveNode,
   unarchiveNode,
@@ -220,7 +221,9 @@ nodeRoutes.get("/", async (c) => {
   const userId = c.get("userId");
   const q = c.req.query();
   const limit = q.limit ? parseInt(q.limit, 10) : undefined;
-  const nodes = await listNodesForCaller(nestId, userId, {
+  // ?summary=1: the same documents, six fields each (po-1998).
+  const listNodes = q.summary === "1" || q.summary === "true" ? listNodeSummaries : listNodesForCaller;
+  const nodes = await listNodes(nestId, userId, {
     ...(q.type ? { type: q.type } : {}),
     ...(q.tag ? { tag: q.tag } : {}),
     ...(q.status ? { status: q.status } : {}),

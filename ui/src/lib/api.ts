@@ -2259,6 +2259,14 @@ export async function listFolderNodes(nestId: string, folder: string) {
   );
 }
 
+/** One folder level of the short list: id, title, type, tags, status and
+ *  completed_at only. For a tree that draws a title and an icon. */
+export async function listFolderTitles(nestId: string, folder: string) {
+  return request<{ count: number; nodes: any[] }>(
+    `/nests/${nestId}/nodes?folder=${encodeURIComponent(folder)}&summary=1`,
+  );
+}
+
 /**
  * The whole nest, metadata only — no body, no `folder` scope. Same
  * body-free/index-backed path as listFolderNodes (see its comment), just
