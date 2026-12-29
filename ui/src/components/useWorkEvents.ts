@@ -9,7 +9,7 @@ import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import * as api from "../lib/api";
 import { runEventStream } from "../lib/event-stream";
-import { COALESCE_MS, coalesce, filtersForAll, isLiveChatMessage, liveChat, startWorkSignals, type LiveChatMessage } from "../lib/work-events";
+import { COALESCE_MS, coalesce, isLiveChatMessage, liveChat, reread, startWorkSignals, type LiveChatMessage } from "../lib/work-events";
 
 /**
  * `active`: the app is showing counts (signed in, or AUTH_MODE=open).
@@ -21,10 +21,7 @@ export function useWorkEvents(active: boolean, me: string | null | undefined): v
     if (!active) return;
     // One re-read per burst, and the next waits for it to finish (PO-2078):
     // steady changes never cancel a slow read before it can answer.
-    const apply = coalesce(
-      (signals) => Promise.all(filtersForAll(signals).map((filter) => qc.invalidateQueries(filter))),
-      COALESCE_MS,
-    );
+    const apply = coalesce((signals) => reread(qc, signals), COALESCE_MS);
     const channel = me && typeof BroadcastChannel !== "undefined" ? new BroadcastChannel(`cn-work-events:${me.toLowerCase()}`) : null;
     const chatHearers = new Set<(m: LiveChatMessage) => void>();
     if (channel) {

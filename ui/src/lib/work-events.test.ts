@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
-import { COALESCE_MS, FALLBACK_MS, NO_STREAM_MS, coalesce, createLiveChat, filtersFor, filtersForAll, isNestReviewKey, startWorkSignals, type LiveChatMessage, type WorkFilter, type WorkSignalDeps } from "./work-events";
+import { QueryClient } from "@tanstack/react-query";
+import { COALESCE_MS, FALLBACK_MS, FRESH_MS, NO_STREAM_MS, reread as rereadQueries, coalesce, createLiveChat, filtersFor, filtersForAll, isNestReviewKey, startWorkSignals, type LiveChatMessage, type WorkFilter, type WorkSignalDeps } from "./work-events";
 import { keys, reads } from "./queries";
 
 /** Which of these keys a signal re-reads. */
@@ -208,6 +209,50 @@ describe("PO-2078 EX-2: a burst of changes is one re-read per tab", () => {
   });
 });
 
+describe("po-1998: the first stream open does not load again what just loaded", () => {
+  const NOW = 1_000_000_000;
+  const setup = () => {
+    const qc = new QueryClient();
+    qc.setQueryData(keys.myWorkCount(), {}, { updatedAt: NOW - 2_000 });
+    qc.setQueryData(keys.myDrafts(1), {}, { updatedAt: NOW - FRESH_MS - 1 });
+    qc.setQueryData(keys.reviewQueue("n-1", "pending"), {}, { updatedAt: NOW - 2_000 });
+    qc.setQueryData(keys.nestDecisionCount("n-1"), {}, { updatedAt: NOW - FRESH_MS - 1 });
+    qc.setQueryData(keys.settings("n-1"), {}, { updatedAt: 1 });
+    const stale = () =>
+      [keys.myWorkCount(), keys.myDrafts(1), keys.reviewQueue("n-1", "pending"), keys.nestDecisionCount("n-1"), keys.settings("n-1")].map(
+        (k) => qc.getQueryState(k)!.isInvalidated,
+      );
+    return { qc, stale };
+  };
+
+  it("opened re-reads only the counts older than FRESH_MS", async () => {
+    const { qc, stale } = setup();
+    await rereadQueries(qc, ["opened"], NOW);
+    expect(stale()).toEqual([false, true, false, true, false]);
+  });
+  it("resync re-reads every count, fresh or not", async () => {
+    const { qc, stale } = setup();
+    await rereadQueries(qc, ["resync"], NOW);
+    expect(stale()).toEqual([true, true, true, true, false]);
+  });
+  it("a real change in the same burst still re-reads what it names, however fresh", async () => {
+    const { qc, stale } = setup();
+    await rereadQueries(qc, ["opened", "work.changed"], NOW);
+    expect(stale()).toEqual([true, true, true, true, false]);
+  });
+  it("opened leaves a first load that is still running alone", async () => {
+    const qc = new QueryClient();
+    let calls = 0;
+    let finish = (_v: unknown) => {};
+    const load = qc.fetchQuery({ queryKey: keys.chatUnread(), queryFn: () => (calls++, new Promise((r) => (finish = r))) });
+    await rereadQueries(qc, ["opened"], NOW);
+    expect(qc.getQueryState(keys.chatUnread())!.isInvalidated).toBe(false);
+    finish({});
+    await load;
+    expect(calls).toBe(1);
+  });
+});
+
 /** A fake browser: one lock, one broadcast channel, one clock, per-tab streams. */
 function browser() {
   const tabs: Array<{ applied: string[]; chat: LiveChatMessage[]; opened: number; stopped: number; open: () => void; close: () => void; frame: (e: string, data?: string) => void; tick: () => void; show: (v: boolean) => void; stop: () => void }> = [];
@@ -283,17 +328,17 @@ function browser() {
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
 describe("PO-1681 red-team: when a tab re-reads its counts", () => {
-  it("FIX-3 every stream open is a full re-read, the first one included, in every tab", async () => {
+  it("FIX-3 every stream open is a re-read in every tab; a tab's own first one (po-1998) is `opened`, which skips what just loaded", async () => {
     const b = browser();
     const lead = b.tab();
     const follower = b.tab();
     expect([lead.opened, follower.opened]).toEqual([1, 0]);
     lead.open();
-    expect(lead.applied).toEqual(["resync"]);
+    expect(lead.applied).toEqual(["opened"]);
     expect(follower.applied).toEqual(["resync"]);
     lead.frame("chat.changed");
     lead.open(); // the stream dropped and came back
-    expect(lead.applied).toEqual(["resync", "chat.changed", "resync"]);
+    expect(lead.applied).toEqual(["opened", "chat.changed", "resync"]);
     expect(follower.applied).toEqual(["resync", "chat.changed", "resync"]);
   });
 
@@ -308,7 +353,7 @@ describe("PO-1681 red-team: when a tab re-reads its counts", () => {
     expect(lead.stopped).toBe(1);
     expect(follower.opened).toBe(1);
     follower.open();
-    expect(follower.applied).toEqual(["resync"]);
+    expect(follower.applied).toEqual(["opened"]);
   });
 
   it("FIX-4 without Web Locks a tab opens no stream and re-reads on the shared timer", () => {
@@ -337,7 +382,7 @@ describe("PO-1681 red-team: when a tab re-reads its counts", () => {
     lead.frame("work.changed");
     lead.tick();
     follower.tick();
-    expect(lead.applied).toEqual(["resync", "work.changed", "resync"]);
+    expect(lead.applied).toEqual(["opened", "work.changed", "resync"]);
     expect(follower.applied).toEqual(["resync", "work.changed", "resync"]);
   });
 
@@ -379,7 +424,7 @@ describe("#767 W-4 one live stream per browser: chat rides /me/events", () => {
     expect(tabs.reduce((n, t) => n + t.opened, 0)).toBe(1);
     for (const t of tabs) expect(t.chat).toContainEqual({ kind: "event", frame });
     // A chat event is not a count signal: nothing is re-read for it.
-    for (const t of tabs) expect(t.applied).toEqual(["resync"]);
+    expect(tabs.map((t) => t.applied)).toEqual([["opened"], ["resync"], ["resync"], ["resync"], ["resync"]]);
   });
 
   it("the stream's tab says when it is up and since when; a tab that opens later asks", async () => {

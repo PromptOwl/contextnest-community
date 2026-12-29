@@ -650,6 +650,8 @@ export function invalidateForPath(qc: QueryClient, path: string): void {
   }
   // The "I'm here" beacon changes no cached read (PO-2078).
   if (path === "/me/seen") return;
+  // Nor do the email settings: no cached read holds them (po-1998).
+  if (path === "/me/email-settings") return;
   if (path.startsWith("/me")) {
     drop(keys.me);
   }

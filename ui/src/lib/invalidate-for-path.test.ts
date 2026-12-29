@@ -207,6 +207,16 @@ describe("invalidateForPath — the presence beacon (PO-2078)", () => {
   });
 });
 
+describe("invalidateForPath — email settings (po-1998)", () => {
+  it("saving them drops no count: nothing cached depends on them", () => {
+    const r = recorder();
+    invalidateForPath(r.qc, "/me/email-settings");
+    expect(r.drops(keys.myWorkCount())).toBe(false);
+    expect(r.drops(keys.myDrafts(1))).toBe(false);
+    expect(r.drops(keys.chatUnread())).toBe(false);
+  });
+});
+
 describe("invalidateForPath — channels (PO-1189)", () => {
   const post = `/nests/${NEST}/nodes/nodes/channels/ops/annotations`;
 
