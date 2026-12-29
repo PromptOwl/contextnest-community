@@ -2,16 +2,16 @@
 import { Bot, FileCode2, FileText, FileType, LayoutDashboard, ListTodo, Table2, Wrench, Zap } from "lucide-react";
 
 const SPECS: Record<string, { Icon: typeof FileText; text: string; bg: string; label: string }> = {
-  agent: { Icon: Bot, text: "text-violet-600 dark:text-violet-400", bg: "bg-violet-500/10", label: "Agent" },
-  skill: { Icon: Zap, text: "text-blue-600 dark:text-blue-400", bg: "bg-blue-500/10", label: "Skill" },
-  artifact: { Icon: FileCode2, text: "text-amber-600 dark:text-amber-400", bg: "bg-amber-500/10", label: "Artifact" },
-  tool: { Icon: Wrench, text: "text-teal-600 dark:text-teal-400", bg: "bg-teal-500/10", label: "Tool" },
-  table: { Icon: Table2, text: "text-cyan-600 dark:text-cyan-400", bg: "bg-cyan-500/10", label: "Table" },
-  pdf: { Icon: FileType, text: "text-rose-600 dark:text-rose-400", bg: "bg-rose-500/10", label: "PDF" },
-  task: { Icon: ListTodo, text: "text-indigo-600 dark:text-indigo-400", bg: "bg-indigo-500/10", label: "Task" },
-  view: { Icon: LayoutDashboard, text: "text-fuchsia-600 dark:text-fuchsia-400", bg: "bg-fuchsia-500/10", label: "View" },
+  agent: { Icon: Bot, text: "text-violet-600", bg: "bg-violet-500/10", label: "Agent" },
+  skill: { Icon: Zap, text: "text-blue-600", bg: "bg-blue-500/10", label: "Skill" },
+  artifact: { Icon: FileCode2, text: "text-amber-600", bg: "bg-amber-500/10", label: "Artifact" },
+  tool: { Icon: Wrench, text: "text-teal-600", bg: "bg-teal-500/10", label: "Tool" },
+  table: { Icon: Table2, text: "text-cyan-600", bg: "bg-cyan-500/10", label: "Table" },
+  pdf: { Icon: FileType, text: "text-rose-600", bg: "bg-rose-500/10", label: "PDF" },
+  task: { Icon: ListTodo, text: "text-indigo-600", bg: "bg-indigo-500/10", label: "Task" },
+  view: { Icon: LayoutDashboard, text: "text-fuchsia-600", bg: "bg-fuchsia-500/10", label: "View" },
 };
-const DOCUMENT = { Icon: FileText, text: "text-slate-500 dark:text-slate-400", bg: "bg-slate-500/10", label: "Document" };
+const DOCUMENT = { Icon: FileText, text: "text-slate-500", bg: "bg-slate-500/10", label: "Document" };
 
 export function nodeTypeSpec(type?: string) {
   return (type && SPECS[type]) || DOCUMENT;

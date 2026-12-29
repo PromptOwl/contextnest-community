@@ -462,7 +462,7 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
             style={accent ?? undefined}
             className={cn(
               "flex items-center gap-3 px-4 py-3",
-              !accent && "bg-primary text-primary-foreground",
+              !accent && "bg-primary text-primary-foreground dark:bg-secondary dark:text-foreground",
             )}
           >
             <span className="relative flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full bg-background">
@@ -578,7 +578,7 @@ export function HootiePanel({ page, onOpenNode, onOpenSettings, inline = false, 
               </div>
 
               <div className="border-t bg-background px-3 pb-2.5 pt-3">
-                <div className="relative rounded-xl border bg-background shadow-sm transition focus-within:border-primary/50 focus-within:ring-2 focus-within:ring-primary/15">
+                <div className="relative rounded-xl border border-input bg-background shadow-sm transition focus-within:border-primary/50 dark:focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/15">
                   {slash !== null && slashMatches.length > 0 && (
                     <ul
                       role="listbox"

@@ -83,7 +83,7 @@ export function ReactionBar({ reactions, onToggle, canReact }: { reactions: Mess
           <span className="font-medium tabular-nums">{r.count}</span>
         </button>
       ))}
-      {canReact && <ReactionPicker onPick={onToggle} className="flex h-6 w-6 items-center justify-center rounded-full border text-muted-foreground hover:bg-muted hover:text-foreground" />}
+      {canReact && <ReactionPicker onPick={onToggle} className="flex h-6 w-6 items-center justify-center rounded-full border border-input text-muted-foreground hover:bg-muted hover:text-foreground" />}
     </div>
   );
 }

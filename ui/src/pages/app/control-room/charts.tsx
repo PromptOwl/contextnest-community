@@ -86,7 +86,7 @@ export function StackedBars({
                   const bh = (plotH * v) / top;
                   y0 -= bh;
                   return (
-                    <rect key={s.label} x={x} y={y0} width={bw} height={bh} rx={1.5} className={s.tone === "accent" ? "fill-primary" : "fill-zinc-300"}>
+                    <rect key={s.label} x={x} y={y0} width={bw} height={bh} rx={1.5} className={s.tone === "accent" ? "fill-primary" : "fill-zinc-300 dark:fill-zinc-500"}>
                       <title>{`${fmtDay(d)} · ${s.label}: ${v}`}</title>
                     </rect>
                   );

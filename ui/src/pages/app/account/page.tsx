@@ -17,10 +17,13 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { PageTitle } from "@/components/ui/page-title";
+import { Segmented } from "@/components/ui/segmented";
+import { THEME_CHOICES, chooseTheme, useThemeChoice } from "@/lib/theme";
 
 export default function AccountPage() {
   const { adminStatus, isAdmin, refresh, hootieEnabled, emailConfigured, authMode } = useAuth();
   const me = adminStatus?.me ?? null;
+  const theme = useThemeChoice();
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState("");
   const [saving, setSaving] = useState(false);
@@ -121,6 +124,14 @@ export default function AccountPage() {
       </Row>
 
       {emailConfigured && authMode !== "open" && <EmailSetting />}
+
+      <div className="flex flex-wrap items-start justify-between gap-4 border-b border-border py-5" data-testid="theme-setting">
+        <div className="min-w-0 space-y-2">
+          <div className="text-sm font-medium">Appearance</div>
+          <p className="text-sm text-muted-foreground">How ContextNest looks on this device.</p>
+        </div>
+        <Segmented label="Appearance" value={theme} options={THEME_CHOICES} onChange={chooseTheme} />
+      </div>
 
       <BrowserAlertsSetting />
 

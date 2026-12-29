@@ -300,3 +300,13 @@ To be added with the feature. The suites `link-embeds` and `make-tasks` use them
 | `wiki-embed-status` | The line under the body ("Saved to the task", …) |
 
 The selection menu's "Make N tasks" / "Make document" buttons, the toasts and the embed's messages ("Opening…", "Couldn't open this item", "1 item you can't open", "Read only · you can view this task", "Your draft · In review", "Published · version N", "This item was deleted") are found by their words, as the tickets give them.
+
+## Appearance (`ui/src/pages/app/account/page.tsx`)
+
+To be added with the dark theme. The suite `dark-theme` uses it.
+
+| Test ID | Element |
+|---|---|
+| `theme-setting` | The row "Appearance" on Your Account, before "Browser alerts": "How ContextNest looks on this device." and one group named "Appearance" (the segmented control) with "Light", "Dark" and "As my computer" |
+
+Dark is the class `dark` on `<html>`; this browser keeps the choice as `cn.theme` (`light`, `dark`, `system`).

@@ -111,7 +111,7 @@ export function RecipePicker({ value, onChange, disabled, compact }: Props) {
       >
         {groups.map((g) => (
           <div key={g.key} role="group" aria-label={g.label} className="contents" data-testid={`recipe-group-${g.key}`}>
-            <p className={cn("pt-1 text-xs font-medium text-muted-foreground sm:col-span-2", g.disabled && "opacity-60")}>{g.label}</p>
+            <p className={cn("pt-1 text-xs font-medium text-muted-foreground sm:col-span-2", g.disabled && "opacity-60 dark:opacity-100")}>{g.label}</p>
             {g.recipes.map((r) => card(r))}
             {g.note && <p className="-mt-1 text-xs text-muted-foreground/80 sm:col-span-2">{g.note}</p>}
           </div>

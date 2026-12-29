@@ -27,6 +27,41 @@
     --input: 240 6% 90%;
     --radius: 0.5rem;
   }
+
+  /* Dark (lib/theme.ts puts the class on <html>). Tailwind's own hues follow
+     in tailwind.config.js; PAGE_BG in lib/branding.ts repeats --background. */
+  .dark {
+    color-scheme: dark;
+    accent-color: hsl(var(--primary));
+    --background: 243.8 47.1% 20%;
+    --foreground: 214.3 31.8% 91.4%;
+    --card: 243.8 47.1% 20%;
+    --card-foreground: 214.3 31.8% 91.4%;
+    --popover: 244 44.1% 26.7%;
+    --popover-foreground: 214.3 31.8% 91.4%;
+    --primary: 234 90% 78%;
+    --primary-foreground: 244 49% 12%;
+    --ring: 234 90% 78%;
+    --secondary: 244 44.1% 26.7%;
+    --secondary-foreground: 0 0% 100%;
+    --muted: 244.4 48.2% 16.7%;
+    --muted-foreground: 228 32.6% 82%;
+    --accent: 244 42% 31%;
+    --accent-foreground: 0 0% 100%;
+    --destructive: 0 100% 76.1%;
+    --destructive-foreground: 244 49% 12%;
+    --border: 244 28% 30%;
+    /* The edge of a field: stronger than a hairline, 3:1 on every surface. */
+    --input: 242 28% 61%;
+  }
+  /* An artifact keeps its own look. */
+  .dark iframe {
+    color-scheme: normal;
+  }
+  /* Dialogs sit on the page like menus do. */
+  .dark [role$="dialog"][data-state] {
+    --background: var(--popover);
+  }
 }
 
 @layer base {
@@ -41,6 +76,47 @@
   }
   h1, h2, h3, h4, h5, h6 {
     @apply font-semibold tracking-tight;
+  }
+  :where(.dark) :is(h1, h2, h3, h4, h5, h6) {
+    color: hsl(0 0% 100%);
+  }
+  :where(.dark [data-reader-brand-header], .dark [data-reader-branded] section) :is(h1, h2) {
+    color: inherit;
+  }
+  :where(.dark) :is(input, select, textarea) {
+    border-color: hsl(var(--input));
+  }
+  /* The browser draws an unticked box olive grey on this page. */
+  :where(.dark input:is([type="checkbox"], [type="radio"]):not(:checked, :indeterminate)) {
+    appearance: none;
+    width: 13px;
+    height: 13px;
+    border-width: 1px;
+    border-radius: 3px;
+  }
+  :where(.dark input[type="radio"]) {
+    border-radius: 50%;
+  }
+  .dark ::placeholder {
+    color: hsl(var(--muted-foreground));
+  }
+  :where(.dark) mark {
+    color: inherit;
+  }
+}
+
+/* In Dark a soft fill does not tell which one is chosen: a line under it does,
+   unless it already has one. */
+.dark [role="tab"][aria-selected="true"]:not(.border-b-2),
+.dark [role="group"] > [aria-pressed="true"],
+.dark [role="radiogroup"].inline-flex > [aria-checked="true"] {
+  box-shadow: inset 0 -2px 0 hsl(var(--primary));
+}
+
+/* Taking Dark off for paper must not be caught half way. */
+@media print {
+  * {
+    transition: none !important;
   }
 }
 
@@ -147,6 +223,11 @@
 }
 /* A colored header bar: its own text follows --reader-header-fg, but controls
    that paint their own light surface (search, Login) keep the normal dark text. */
-[data-reader-brand-header] .bg-background {
+[data-reader-brand-header] .bg-background,
+.dark [data-reader-brand-header] .bg-muted {
   color: hsl(var(--foreground));
+}
+/* Not `.bg-background` here: `@apply` on body would copy the rule with `body` in its place. */
+.dark [data-reader-brand-header] .text-muted-foreground:not([class~="bg-background"], [data-reader-brand-header] [class~="bg-background"] *) {
+  color: inherit;
 }

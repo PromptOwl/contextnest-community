@@ -2,10 +2,34 @@ import { resolve, dirname } from "path";
 import { fileURLToPath } from "url";
 import tailwindcssAnimate from "tailwindcss-animate";
 import tailwindcssTypography from "@tailwindcss/typography";
+import palette from "tailwindcss/colors";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 const TOP_BAR_STEPS = { sm: "48rem", md: "64rem", lg: "74rem", xl: "86rem", "2xl": "98rem" };
+
+// Tailwind's own hues in Dark. `bg-amber-50 text-amber-800` is written for a white
+// page: under .dark the pale fills become a tint of the page, the strong inks a
+// light one. In Light each class is Tailwind's own value.
+const HUES = ["slate", "gray", "zinc", "red", "orange", "amber", "yellow", "green", "emerald", "teal", "cyan", "sky", "blue", "indigo", "violet", "purple", "fuchsia", "pink", "rose"];
+const PAGE = "#1e1b4b";
+const channels = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+const tint = (hue, part) => channels(hue).map((c, i) => Math.round(c * part + channels(PAGE)[i] * (1 - part)));
+const INK = { red: "#ff8585", green: "#4ade9a", emerald: "#4ade9a", blue: "#a5b0ff" };
+const ink = (hue) => channels(INK[hue] ?? palette[hue][300]);
+const fill = (part) => (hue) => tint(palette[hue][500], part);
+const DARK = {
+  bg: { 50: fill(0.14), 100: fill(0.22), 200: fill(0.32), 600: (hue) => channels(palette[hue][700]) },
+  text: Object.fromEntries([500, 600, 700, 800, 900].map((shade) => [shade, ink])),
+  border: { 200: fill(0.45), 300: fill(0.55), 400: fill(0.7) },
+};
+/** The dark values, as variables on .dark. */
+const darkHues = Object.fromEntries(
+  Object.entries(DARK).flatMap(([use, shades]) => Object.entries(shades).flatMap(([shade, value]) => HUES.map((hue) => [`--${use}-${hue}-${shade}`, value(hue).join(" ")]))),
+);
+/** The same shades as Tailwind colors: the variable in Dark, Tailwind's value without it. */
+const hues = (use) =>
+  Object.fromEntries(HUES.map((hue) => [hue, Object.fromEntries(Object.keys(DARK[use]).map((shade) => [shade, `rgb(var(--${use}-${hue}-${shade}, ${channels(palette[hue][shade]).join(" ")}) / <alpha-value>)`]))]));
 
 /** @type {import('tailwindcss').Config} */
 export default {
@@ -51,6 +75,10 @@ export default {
         input: "hsl(var(--input))",
         ring: "hsl(var(--ring))",
       },
+      backgroundColor: hues("bg"),
+      gradientColorStops: hues("bg"),
+      textColor: hues("text"),
+      borderColor: hues("border"),
       borderRadius: {
         lg: "var(--radius)",
         md: "calc(var(--radius) - 2px)",
@@ -86,15 +114,27 @@ export default {
         invert: {
           css: {
             a: {
-              color: "rgb(96, 165, 250)",
-              "&:hover": { color: "rgb(147, 197, 253)" },
+              color: "#a5b0ff",
+              "&:hover": { color: "#c7ceff" },
             },
+            "--tw-prose-invert-body": "hsl(var(--foreground))",
+            "--tw-prose-invert-bullets": "hsl(var(--muted-foreground))",
+            "--tw-prose-invert-counters": "hsl(var(--muted-foreground))",
+            "--tw-prose-invert-hr": "hsl(var(--border))",
+            "--tw-prose-invert-quote-borders": "hsl(var(--input))",
+            "--tw-prose-invert-th-borders": "hsl(var(--input))",
+            "--tw-prose-invert-td-borders": "hsl(var(--border))",
           },
         },
       },
     },
   },
   plugins: [
+    ({ addBase }) => addBase({
+      ".dark": darkHues,
+      // A pale rail stays pale in Dark, so what is drawn on it keeps the hues of Light.
+      ".dark [data-nav-pale]": Object.fromEntries(Object.keys(darkHues).map((name) => [name, "initial"])),
+    }),
     tailwindcssAnimate,
     tailwindcssTypography,
     // The app's top bar (po-1454): what fits depends on the bar's own width,

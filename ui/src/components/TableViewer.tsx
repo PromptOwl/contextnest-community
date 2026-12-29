@@ -348,7 +348,7 @@ export function TableGrid({
         data-testid={`table-sort-${col}`}
       >
         {!onEdit && <span className="font-semibold">{name}</span>}
-        <Icon className={cn("h-3 w-3", !dir && "opacity-40")} />
+        <Icon className={cn("h-3 w-3", !dir && "opacity-40 dark:opacity-60")} />
       </button>
     );
   };

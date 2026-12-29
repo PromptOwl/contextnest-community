@@ -3,7 +3,7 @@
  * No or invalid color → NAVY_RAIL_TOKENS unchanged; text always clears WCAG AA 4.5:1.
  */
 import type { CSSProperties } from "react";
-import { contrastRatio, ensureContrast, hexToHslTriplet, mixHex, normalizeHex, readableForeground } from "./branding";
+import { contrastRatio, ensureContrast, hexToHslTriplet, mixHex, normalizeHex, readableForeground, type BrandingTheme } from "./branding";
 
 /** hsl(228 73% 24%) — what the rail has always drawn. Mirrors src/shared/appearance.ts. */
 export const DEFAULT_NAV_COLOR = "#11226a";
@@ -27,6 +27,19 @@ export const NAVY_RAIL_TOKENS: Record<string, string> = {
   "--primary": "228 80% 48%",
   "--primary-foreground": "0 0% 100%",
   "--ring": "228 90% 75%",
+};
+
+/** The same rail in Dark: a step under the page, not a bright navy beside it. */
+const DARK_RAIL_TOKENS: Record<string, string> = {
+  ...NAVY_RAIL_TOKENS,
+  "--background": "244 49% 9%",
+  "--muted": "244 40% 25%",
+  "--accent": "244 40% 25%",
+  "--secondary": "244 38% 28%",
+  "--border": "244 30% 25%",
+  "--input": "242 28% 58%",
+  "--primary": "234 90% 78%",
+  "--primary-foreground": "244 49% 12%",
 };
 
 /** The curated choices in Server settings, default first. Two light ones, so
@@ -59,6 +72,8 @@ export function navColorError(v: string): string | null {
 export interface NavRail {
   /** A custom color is in effect (false = the default navy). */
   custom: boolean;
+  /** A light color, with dark text on it. */
+  pale: boolean;
   /** CSS background for the rail. */
   background: string;
   /** Token overrides for the rail's root (HSL triplets, as index.css uses). */
@@ -93,6 +108,7 @@ export function navRail(color: string | null | undefined): NavRail {
   if (!hex) {
     return {
       custom: false,
+      pale: false,
       background: "hsl(228 73% 24%)",
       vars: NAVY_RAIL_TOKENS,
       colors: {
@@ -126,6 +142,7 @@ export function navRail(color: string | null | undefined): NavRail {
   const t = hexToHslTriplet;
   return {
     custom: true,
+    pale: !dark,
     background: hex,
     vars: {
       "--foreground": t(foreground),
@@ -148,7 +165,13 @@ export function navRail(color: string | null | undefined): NavRail {
   };
 }
 
-/** The rail root's style: its background plus the token overrides. */
-export function navRailStyle(r: NavRail): CSSProperties {
+/** The rail root's style: its background plus the token overrides. In Dark the
+ *  default is a darker navy, and a chosen color stays, with a field one can see. */
+export function navRailStyle(r: NavRail, look: BrandingTheme = "light"): CSSProperties {
+  if (look === "dark") {
+    if (!r.custom) return { ...DARK_RAIL_TOKENS, backgroundColor: "#12102f" } as CSSProperties;
+    const edge = hexToHslTriplet(ensureContrast(mixHex(r.colors.foreground, r.background, 0.4), r.background, 3.2));
+    return { ...r.vars, "--input": edge, backgroundColor: r.background } as CSSProperties;
+  }
   return { ...r.vars, backgroundColor: r.background } as CSSProperties;
 }

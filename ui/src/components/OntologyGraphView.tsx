@@ -770,18 +770,18 @@ export function OntologyGraphView({
                             />
                           )}
                           <circle
+                            className="text-gray-900"
+                            strokeOpacity={!lit && selected?.id !== n.id && inHood && neighborhood ? 2 / 3 : undefined}
                             r={lit ? radius(n) + 1.5 : radius(n)}
                             fill={lit ? PULLED : n.color}
                             stroke={
                               lit
                                 ? frame?.current === n.id
                                   ? PULLED_SOFT
-                                  : "#ffffff"
-                                : selected?.id === n.id
-                                  ? "#111827"
-                                  : inHood && neighborhood
-                                    ? "#111827aa"
-                                    : "#ffffff"
+                                  : "hsl(var(--background))"
+                                : selected?.id === n.id || (inHood && neighborhood)
+                                  ? "currentColor"
+                                  : "hsl(var(--background))"
                             }
                             strokeWidth={lit && frame?.current === n.id ? 3 : selected?.id === n.id ? 2 : 1}
                           />
@@ -802,7 +802,8 @@ export function OntologyGraphView({
                             y={3}
                             fontSize={9}
                             fontWeight={lit ? 600 : 400}
-                            fill={lit ? "#0f172a" : "#475569"}
+                            className={lit ? "text-slate-900" : "text-slate-600"}
+                            fill="currentColor"
                           >
                             {n.name.length > 24 ? n.name.slice(0, 24) + "…" : n.name}
                           </text>
@@ -1015,7 +1016,7 @@ function ZoomCtl({
       aria-label={label}
       title={label}
       onClick={onClick}
-      className="flex h-7 w-7 items-center justify-center rounded border border-border bg-card text-foreground shadow-sm hover:bg-accent"
+      className="flex h-7 w-7 items-center justify-center rounded border border-input bg-card text-foreground shadow-sm hover:bg-accent"
     >
       {children}
     </button>

@@ -15,8 +15,9 @@
 import logger from '../../helper/logger/logger.js';
 
 /** The page's rows, in order. */
+// 'Appearance' is Light, Dark or As my computer, on this device (theme_page.js).
 // 'Browser alerts' is the browser notification switch (PO-1542).
-export const ACCOUNT_ROWS = ['Profile photo', 'Name', 'Email address', 'Password', 'Browser alerts'];
+export const ACCOUNT_ROWS = ['Profile photo', 'Name', 'Email address', 'Password', 'Appearance', 'Browser alerts'];
 
 /**
  * The rows for a server, in order. 'Email' (how often ContextNest emails you,

@@ -540,7 +540,7 @@ export function BoardListView({
                 >
                   <span className="flex justify-center">
                     {canEdit && (
-                      <span className={isSel ? "" : "opacity-40 group-hover:opacity-100"}>
+                      <span className={isSel ? "" : "opacity-40 group-hover:opacity-100 dark:opacity-100"}>
                         <Check state={isSel ? "all" : "none"} label={`Select ${n.title}`} onChange={() => toggleOne(n.id)} />
                       </span>
                     )}

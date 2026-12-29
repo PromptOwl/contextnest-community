@@ -133,7 +133,7 @@ export function DistillSchedules({
                 filter === f.value ? "border-primary bg-primary text-primary-foreground" : "bg-background hover:bg-muted",
               )}
             >
-              {f.label} <span className="opacity-70">{counts[f.value]}</span>
+              {f.label} <span className="opacity-70 dark:opacity-100">{counts[f.value]}</span>
             </button>
           ))}
         </div>

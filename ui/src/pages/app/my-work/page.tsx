@@ -899,7 +899,7 @@ export default function MyWorkPage() {
                 <span
                   className={cn(
                     "rounded-full px-1.5 text-xs font-semibold",
-                    t.key === "reviews" ? "bg-amber-500 text-white" : "bg-muted-foreground/15",
+                    t.key === "reviews" ? "bg-amber-500 text-white dark:bg-amber-700" : "bg-muted-foreground/15",
                   )}
                 >
                   {t.count}

@@ -1883,7 +1883,7 @@ export const MarkdownEditor = forwardRef<
         <div
           className={cn(
             "flex items-center gap-3 py-1 text-xs text-muted-foreground",
-            isPage ? "mt-4 opacity-60 hover:opacity-100" : "border-t px-3",
+            isPage ? "mt-4 opacity-60 hover:opacity-100 dark:opacity-80" : "border-t px-3",
           )}
         >
           {!hideOutline && (
