@@ -195,8 +195,9 @@ export function startWorkSignals(d: WorkSignalDeps): () => void {
   return () => stops.forEach((stop) => stop());
 }
 
-/** A tab gathers signals this long, then re-reads once (PO-2078). */
-export const COALESCE_MS = 2_000;
+/** A tab gathers signals this long, then re-reads once (PO-2078): 2 s of
+ *  changes, up to 1 s of server bursts (src/shared/burst.ts, twice), and slack. */
+export const COALESCE_MS = 3_500;
 
 /**
  * Gather every signal for `ms` after the first, then run `fn` once with all

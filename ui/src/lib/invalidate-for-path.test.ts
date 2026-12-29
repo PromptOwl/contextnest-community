@@ -198,6 +198,15 @@ describe("invalidateForPath — review verdicts arrive in runs", () => {
   });
 });
 
+describe("invalidateForPath — the presence beacon (PO-2078)", () => {
+  it("EX-2 POST /me/seen drops nothing, so it never re-reads the badge or cancels its read", () => {
+    const r = recorder();
+    invalidateForPath(r.qc, "/me/seen");
+    expect(r.drops(keys.myWorkCount())).toBe(false);
+    expect(r.drops(keys.chatUnread())).toBe(false);
+  });
+});
+
 describe("invalidateForPath — channels (PO-1189)", () => {
   const post = `/nests/${NEST}/nodes/nodes/channels/ops/annotations`;
 

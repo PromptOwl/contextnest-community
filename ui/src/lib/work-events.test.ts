@@ -91,6 +91,19 @@ describe("PO-2078 EX-2: a burst of changes is one re-read per tab", () => {
     expect(myWork).toHaveLength(1);
   });
 
+  it("EX-2 the last signal of a 2 s burst, up to 1 s late from the server, rides the same re-read", () => {
+    const t = clock();
+    const flushes: string[][] = [];
+    const run = coalesce((signals) => flushes.push(signals), COALESCE_MS, t);
+    // The server groups signals twice, 500 ms each (src/shared/burst.ts).
+    for (let at = 0; at <= 3_000; at += 500) {
+      run("work.changed");
+      if (at < 3_000) t.advance(500);
+    }
+    t.advance(COALESCE_MS * 2);
+    expect(flushes).toEqual([["work.changed"]]);
+  });
+
   it("EX-2 a resync in the same burst rides the same re-read", () => {
     const t = clock();
     const flushes: string[][] = [];
