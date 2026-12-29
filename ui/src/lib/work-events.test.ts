@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { COALESCE_MS, FALLBACK_MS, FRESH_MS, NO_STREAM_MS, reread as rereadQueries, coalesce, createLiveChat, filtersFor, filtersForAll, isNestReviewKey, startWorkSignals, type LiveChatMessage, type WorkFilter, type WorkSignalDeps } from "./work-events";
 import { keys, reads } from "./queries";
 
@@ -206,6 +206,36 @@ describe("PO-2078 EX-2: a burst of changes is one re-read per tab", () => {
   it("EX-1 the badge, the ribbon and the preview share the count read, under My Work's key family", () => {
     const k = reads.myWorkCount().queryKey;
     expect(keys.myWorkAll().every((part, i) => k[i] === part)).toBe(true);
+  });
+});
+
+describe("PO-2078 EX-2: a slow badge read when the tab is shown again", () => {
+  /** A shown badge whose re-read (the tab-focus one) is still running. */
+  const slowRead = () => {
+    const qc = new QueryClient();
+    qc.setQueryData(keys.myWorkCount(), {}, { updatedAt: 1 });
+    const reads: AbortSignal[] = [];
+    const finish: Array<() => void> = [];
+    const stop = new QueryObserver(qc, {
+      queryKey: keys.myWorkCount(),
+      queryFn: ({ signal }) => (reads.push(signal), new Promise<object>((r) => finish.push(() => r({})))),
+    }).subscribe(() => {});
+    return { qc, reads, end: () => (finish.forEach((f) => f()), stop()) };
+  };
+
+  it("EX-2 a resync joins the running read: one read, not cancelled", async () => {
+    const { qc, reads, end } = slowRead();
+    const done = rereadQueries(qc, ["resync"]);
+    expect(reads.map((s) => s.aborted)).toEqual([false]);
+    end();
+    await done;
+  });
+  it("EX-2 a real change replaces the running read, which may predate it", async () => {
+    const { qc, reads, end } = slowRead();
+    const done = rereadQueries(qc, ["resync", "work.changed"]);
+    expect(reads.map((s) => s.aborted)).toEqual([true, false]);
+    end();
+    await done;
   });
 });
 

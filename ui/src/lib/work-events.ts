@@ -263,9 +263,11 @@ export function filtersForAll(signals: string[]): WorkFilter[] {
 }
 
 /** Re-read what these signals name. For `opened`, only the counts that are not
- *  loading now and were not read in the last FRESH_MS. */
+ *  loading now and were not read in the last FRESH_MS. Only a real change cancels
+ *  a running read (it may predate the change); a resync joins it (PO-2078). */
 export function reread(qc: Pick<QueryClient, "invalidateQueries">, signals: string[], now = Date.now()): Promise<unknown> {
-  const all = filtersForAll(signals).map((filter) => qc.invalidateQueries(filter));
+  const cancelRefetch = signals.some((s) => s.endsWith(".changed"));
+  const all = filtersForAll(signals).map((filter) => qc.invalidateQueries(filter, { cancelRefetch }));
   if (signals.includes("opened")) {
     for (const f of filtersForAll(["resync"])) {
       all.push(
