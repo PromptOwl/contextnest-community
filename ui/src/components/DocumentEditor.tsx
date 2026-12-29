@@ -13,6 +13,7 @@ import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as Reac
 import { createPortal } from "react-dom";
 import * as api from "../lib/api";
 import { DOCUMENT_SHARED_EVENT, type DocumentShared } from "../lib/mention-invite";
+import { mergeDisjointParagraphs } from "../lib/merge-conflict";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { SuggestDialog } from "./OrgContribution";
 import { invalidateForPath, keys, reads, useNestMeta, useNestSettings, useNodeStewards } from "../lib/queries";
@@ -1927,6 +1928,16 @@ export function DocumentEditor({
     run: () => void;
   } | null>(null);
 
+  // Concurrent save conflict (po-2148): shown only when edits overlap or cannot
+  // be safely merged, so neither person's words are overwritten without a choice.
+  const [saveConflict, setSaveConflict] = useState<{
+    version: number;
+    by?: string;
+    theirs: string;
+    mine: string;
+    afterSave: (savedId: string) => void;
+  } | null>(null);
+
   // Single save path; afterSave continuation feeds onSaved or stashed intent.
   const runSave = async (afterSave: (savedId: string) => void, retried = false) => {
     // A plain save of someone else's pending submission is refused (locked);
@@ -1981,18 +1992,53 @@ export function DocumentEditor({
       if (err.status === 409 && err.body?.error === "Version conflict") {
         console.warn("[version-conflict]", err.body);
         const { current_version: current, updated_by: by } = err.body;
-        if (!retried && typeof current === "number") {
-          // Re-base on the server's head and save again. The server decides the
-          // landing: a draft is updated in place, a published or pending
-          // document gets a new draft on top of the current version.
-          baseVersionRef.current = current;
-          setBaseVersion(current);
-          toast.info(`Changed${by ? ` by ${by}` : ""} meanwhile (now v${current}) — saving your edits on top.`);
-          setSaving(false);
-          return runSave(afterSave, true);
+        if (!retried && typeof current === "number" && !isNew) {
+          // Fetch the server's current document so we never blindly overwrite a
+          // colleague's changes (po-2148).
+          const latest = await api.getNode(nestId, nodeId).catch(() => null);
+          const theirs = latest?.node?.body ?? "";
+          if (latest?.node) {
+            const { merged } = mergeDisjointParagraphs(
+              initialSnapshotRef.current.content,
+              content,
+              theirs,
+            );
+            if (merged !== null) {
+              // Disjoint paragraphs: keep both people's changes cleanly (EX-1).
+              const saved = await api.updateNode(
+                nestId,
+                nodeId,
+                { content: merged },
+                current,
+              );
+              const nextV = Number(
+                (saved as any)?.node?.frontmatter?.version ?? current + 1,
+              );
+              applyServerBody(merged, nextV);
+              setJustSaved(true);
+              toast.success(
+                `Merged with${by ? ` ${by}'s` : " newer"} changes (now v${nextV}).`,
+              );
+              bypassNavGuard(() => afterSave(nodeId));
+              return;
+            }
+            // Overlapping/structural change: do NOT save yet; show both versions
+            // and keep the user's text in the editor until they choose (EX-2/EX-3).
+            setSaveConflict({
+              version: current,
+              by,
+              theirs,
+              mine: content,
+              afterSave,
+            });
+            setError(
+              `Version conflict: changed${by ? ` by ${by}` : ""} (now v${current}). Nothing was saved — review both versions to choose.`,
+            );
+            return;
+          }
         }
         setError(
-          `Version conflict: changed${by ? ` by ${by}` : ""} (now v${current ?? "?"}). Reload to take theirs.`,
+          `Version conflict: changed${by ? ` by ${by}` : ""} (now v${current ?? "?"}). Nothing was saved — reload to compare with theirs.`,
         );
       } else {
         setError(err.message);
@@ -5180,6 +5226,60 @@ export function DocumentEditor({
                   <Save className="h-4 w-4 mr-2" />
                 )}
                 Save & leave
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+
+      {saveConflict && (
+        <Dialog open onOpenChange={(o) => !o && setSaveConflict(null)}>
+          <DialogContent className="sm:max-w-[720px]" data-testid="version-conflict-dialog">
+            <DialogHeader>
+              <DialogTitle>Resolve editing conflict</DialogTitle>
+            </DialogHeader>
+            <p className="text-sm text-muted-foreground">
+              Changed{saveConflict.by ? ` by ${saveConflict.by}` : ""} meanwhile (now v{saveConflict.version}).
+              Nothing has been saved yet — choose which version to keep.
+            </p>
+            <div className="grid gap-3 py-2 sm:grid-cols-2">
+              <div className="min-w-0 space-y-1">
+                <div className="text-xs font-semibold">Their version (v{saveConflict.version})</div>
+                <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-md border bg-muted/40 p-2.5 font-mono text-xs">
+                  {saveConflict.theirs}
+                </pre>
+              </div>
+              <div className="min-w-0 space-y-1">
+                <div className="text-xs font-semibold">Your edits</div>
+                <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-md border bg-background p-2.5 font-mono text-xs">
+                  {saveConflict.mine}
+                </pre>
+              </div>
+            </div>
+            <DialogFooter className="flex-wrap gap-2">
+              <Button variant="outline" onClick={() => setSaveConflict(null)}>
+                Keep editing mine
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  applyServerBody(saveConflict.theirs, saveConflict.version);
+                  setError(null);
+                  setSaveConflict(null);
+                }}
+              >
+                Use theirs
+              </Button>
+              <Button
+                onClick={() => {
+                  const chosen = saveConflict;
+                  baseVersionRef.current = chosen.version;
+                  setBaseVersion(chosen.version);
+                  setSaveConflict(null);
+                  void runSave(chosen.afterSave, true);
+                }}
+              >
+                Save mine instead
               </Button>
             </DialogFooter>
           </DialogContent>
