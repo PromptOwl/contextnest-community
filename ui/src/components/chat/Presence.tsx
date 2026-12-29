@@ -96,6 +96,7 @@ export function PeoplePicker({
   autoFocus,
   testId,
   outsiders,
+  detail,
 }: {
   people: MentionMember[];
   agents: AgentHandle[];
@@ -108,6 +109,8 @@ export function PeoplePicker({
   /** Offer a typed address that is not in the nest (PO-1853 EX-9): picking
    *  it leads to the one add-to-the-nest step. Off where only nest people may be picked. */
   outsiders?: boolean;
+  /** What to say after a person's address: the nests we share (PO-2182). The list is then not one nest's. */
+  detail?: (email: string) => string;
 }) {
   const [q, setQ] = useState("");
   const options = useMemo(() => {
@@ -160,7 +163,7 @@ export function PeoplePicker({
         )}
         {options.length === 0 && !outsider ? (
           <p className="px-2 py-3 text-sm text-muted-foreground">
-            {q ? (outsiders ? "Nobody on this nest matches. Type their full email to add them." : "Nobody on this nest matches.") : "Everyone here is already in it."}
+            {q ? (outsiders ? "Nobody on this nest matches. Type their full email to add them." : detail ? "Nobody you share a nest with matches." : "Nobody on this nest matches.") : detail ? "Nobody shares a nest with you yet." : "Everyone here is already in it."}
           </p>
         ) : (
           options.map((o) => {
@@ -179,6 +182,7 @@ export function PeoplePicker({
                 <span className="min-w-0 flex-1 truncate">
                   {pickLabel(o)}
                   {o.kind === "person" && o.name !== o.email && <span className="ml-2 text-xs text-muted-foreground">{o.email}</span>}
+                  {o.kind === "person" && detail && <span className="ml-2 text-xs text-muted-foreground">{detail(o.email)}</span>}
                   {o.kind === "agent" && <span className="ml-2 text-xs text-muted-foreground">Agent</span>}
                 </span>
                 {on && <Check className="h-4 w-4 shrink-0 text-primary" aria-hidden />}
