@@ -410,8 +410,13 @@ function FactCard({
   const act = async (v: FactVerdict) => {
     setBusy(v);
     try {
-      if (v === "approved") await api.approveNode(nest.id, node.id, "Checked on the welcome screen", q.data?.node?.version);
-      else await api.archiveNode(nest.id, node.id, "Removed on the welcome screen");
+      if (v === "approved") {
+        // A fact waiting for review is approved. A distilled fact in the
+        // ungoverned nest Create my nest made is a draft nobody submitted, so
+        // the review route refuses it (PO-2066): there, Looks right publishes it.
+        if (q.data?.node?.status === "pending_review") await api.approveNode(nest.id, node.id, "Checked on the welcome screen", q.data?.node?.version);
+        else await api.updateNode(nest.id, node.id, { status: "published", changeNote: "Checked on the welcome screen" }, q.data?.node?.version);
+      } else await api.archiveNode(nest.id, node.id, "Removed on the welcome screen");
       onVerdict(v);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : v === "approved" ? "That fact was not approved." : "That fact was not removed.");
