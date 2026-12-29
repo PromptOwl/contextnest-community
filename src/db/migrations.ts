@@ -3394,16 +3394,31 @@ export function runMigrations(db: Database.Database): void {
     })();
   }
 
-  // 135: license_cache.credits_json — the key owner's PromptOwl credit state
+  // 135: node_version_marks (po-2157). The highest version number a discard
+  //   threw away, so it is never given out again. Its own table: node_index is
+  //   a rebuildable mirror, and a rebuild would lose the number.
+  if (!hasMigration("135_node_version_marks")) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS node_version_marks (
+        nest_id TEXT NOT NULL REFERENCES nests(id) ON DELETE CASCADE,
+        node_id TEXT NOT NULL,
+        max_version INTEGER NOT NULL,
+        PRIMARY KEY (nest_id, node_id)
+      );
+    `);
+    recordMigration("135_node_version_marks");
+  }
+
+  // 136: license_cache.credits_json — the key owner's PromptOwl credit state
   //   (PO-1865), so an outage keeps the last known balance and links.
-  if (!hasMigration("135_license_cache_credits")) {
+  if (!hasMigration("136_license_cache_credits")) {
     const cols = (
       db.prepare("PRAGMA table_info(license_cache)").all() as Array<{ name: string }>
     ).map((c) => c.name);
     if (!cols.includes("credits_json")) {
       db.exec("ALTER TABLE license_cache ADD COLUMN credits_json TEXT");
     }
-    recordMigration("135_license_cache_credits");
+    recordMigration("136_license_cache_credits");
   }
 }
 

@@ -318,7 +318,7 @@ export function ArtifactViewer({
   // node update, so stewardship/review still applies.
   const performRestore = useCallback(
     async (v: number) => {
-      await api.revertToVersion(nestId, nodeId, v);
+      await api.revertToVersion(nestId, nodeId, v, versionData?.currentVersion);
       toast.success(`Restored from version ${v}`);
       setViewingVersion(null);
       setShowVersions(false);
@@ -336,7 +336,7 @@ export function ArtifactViewer({
       setIframeKey((k) => k + 1);
       await loadVersions();
     },
-    [nestId, nodeId, loadVersions],
+    [nestId, nodeId, loadVersions, versionData],
   );
 
   // Banner restore ("Restore this version" while previewing) — confirmed via

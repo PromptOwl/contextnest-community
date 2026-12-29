@@ -2505,13 +2505,9 @@ export async function updateNode(
   },
   baseVersion?: number,
 ) {
-  const headers: Record<string, string> = {};
-  if (baseVersion !== undefined) {
-    headers["X-Base-Version"] = String(baseVersion);
-  }
   return request(`/nests/${nestId}/nodes/${nodeId}`, {
     method: "PATCH",
-    headers,
+    headers: baseVersionHeaders(baseVersion),
     body: JSON.stringify(data),
   });
 }
@@ -3207,16 +3203,22 @@ export async function bulkReview(
   });
 }
 
+/** The version on screen, so the server refuses (409) a write over a newer one. */
+function baseVersionHeaders(baseVersion: number | undefined): Record<string, string> {
+  return baseVersion === undefined ? {} : { "X-Base-Version": String(baseVersion) };
+}
+
 // Steward/editor reverts a node to an earlier version (writes its content as
 // a new version; history is preserved).
 export async function revertToVersion(
   nestId: string,
   nodeId: string,
   targetVersion: number,
+  baseVersion?: number,
 ) {
   return request<{ ok: boolean; version: number }>(
     `/nests/${nestId}/nodes/${nodeId}/revert`,
-    { method: "POST", body: JSON.stringify({ targetVersion }) },
+    { method: "POST", headers: baseVersionHeaders(baseVersion), body: JSON.stringify({ targetVersion }) },
   );
 }
 
@@ -5494,10 +5496,10 @@ export async function removeStreamReaction(itemId: string, emoji: string) {
  * here means every entry point (My Drafts, the version panel, the editor's own
  * button) is covered by construction.
  */
-export async function discardDraft(nestId: string, nodeId: string) {
+export async function discardDraft(nestId: string, nodeId: string, baseVersion?: number) {
   const res = await request<{ ok: true; deleted: boolean; version: number | null }>(
     `/nests/${nestId}/nodes/${nodeId}/discard`,
-    { method: "POST" },
+    { method: "POST", headers: baseVersionHeaders(baseVersion) },
   );
   clearDraft(nestId, nodeId);
   return res;
