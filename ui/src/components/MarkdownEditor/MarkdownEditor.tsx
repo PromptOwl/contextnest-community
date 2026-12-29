@@ -30,7 +30,7 @@ import Link from "@tiptap/extension-link";
 import TaskList from "@tiptap/extension-task-list";
 import Highlight from "@tiptap/extension-highlight";
 import { TextStyle, Color } from "@tiptap/extension-text-style";
-import Typography from "@tiptap/extension-typography";
+import { SmartTypography } from "./extensions/Typography";
 import CharacterCount from "@tiptap/extension-character-count";
 import { DragHandle } from "@tiptap/extension-drag-handle-react";
 import { NodeRange } from "@tiptap/extension-node-range";
@@ -676,8 +676,7 @@ export const MarkdownEditor = forwardRef<
       // syntax needed.
       TextStyle,
       Color,
-      // Smart typography: -- → em-dash, (c) → ©, -> → →, smart quotes, etc.
-      Typography,
+      SmartTypography,
       // Word / character counter (read from editor.storage.characterCount).
       CharacterCount,
       // Multi-block selection via Mod+drag, to move/delete a range as a group.

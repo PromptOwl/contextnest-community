@@ -34,4 +34,20 @@ describe("editCsvTable", () => {
   it("starts a table from an empty body", () => {
     expect(editCsvTable("", { op: "add-column" })).toBe("column_1");
   });
+
+  it("po-2051: keeps a quoted field with leading whitespace intact when editing another row", () => {
+    const rooms = 'room:key, note, floor\nBlue, "Big, quiet", 2\nRed, small, 3';
+    const edited = editCsvTable(rooms, { op: "set-cell", row: 1, col: 1, value: "tiny" });
+    const parsed = parseDelimited(edited, ",");
+    expect(parsed).toHaveLength(3);
+    expect(parsed[1]).toEqual(["Blue", "Big, quiet", " 2"]);
+    expect(parsed[2]).toEqual(["Red", "tiny", " 3"]);
+    expect(edited).toContain('Blue,"Big, quiet", 2');
+    expect(edited).not.toContain('"""Big"');
+  });
+
+  it("po-2051: treats a quote in the middle of an unquoted field literally", () => {
+    const rows = parseDelimited('item,size\npipe,5" wide', ",");
+    expect(rows[1]).toEqual(["pipe", '5" wide']);
+  });
 });

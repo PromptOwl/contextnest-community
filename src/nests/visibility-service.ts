@@ -4,6 +4,7 @@ import { isServerAdminUserId } from "../shared/access.js";
 import { isNestHeadless } from "../auth/headless.js";
 import { invalidateSiteNests } from "../site/invalidate.js";
 import { claimSiteKeyIfLive } from "../site/settings.js";
+import { dropOrphanChatMembershipsInNest } from "../chat/orphan-memberships.js";
 import type { NestVisibility } from "../shared/types.js";
 
 /**
@@ -135,14 +136,22 @@ export async function setNestVisibility(
   // headless — and on the tier the cap was checked against, so a concurrent
   // narrowing can't turn an allowed "narrow to org" into an uncapped widening.
   // A zero-row result is then told apart from "no such nest" below.
-  const result = await db.run(
-    visibility === "private"
-      ? "UPDATE nests SET visibility = ? WHERE id = ?"
-      : "UPDATE nests SET visibility = ? WHERE id = ? AND COALESCE(headless, 0) = 0 AND visibility = ?",
-    visibility === "private" ? [visibility, nestId] : [visibility, nestId, nest.visibility],
-  );
+  const result = await db.transaction(async (tx) => {
+    const updated = await tx.run(
+      visibility === "private"
+        ? "UPDATE nests SET visibility = ? WHERE id = ?"
+        : "UPDATE nests SET visibility = ? WHERE id = ? AND COALESCE(headless, 0) = 0 AND visibility = ?",
+      visibility === "private" ? [visibility, nestId] : [visibility, nestId, nest.visibility],
+    );
+    // po-2060: the chat rows of people removed while the nest was org or public
+    // go with the change, so a private nest never keeps them.
+    if (visibility === "private" && updated.changes > 0) await dropOrphanChatMembershipsInNest(tx, nestId);
+    return updated;
+  });
   invalidateSiteNests();
-  if (result.changes > 0) await claimSiteKeyIfLive(nestId);
+  if (result.changes > 0) {
+    await claimSiteKeyIfLive(nestId);
+  }
   if (result.changes === 0 && visibility !== "private" && (await isNestHeadless(nestId))) {
     return { ok: false, status: 409, error: headlessRefusal };
   }

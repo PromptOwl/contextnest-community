@@ -1,5 +1,5 @@
 /**
- * Open Any [[link]] in Place — CN-EMBED-001 … CN-EMBED-020 (PO-1855)
+ * Open Any [[link]] in Place — CN-EMBED-001 … CN-EMBED-022 (PO-1855, PO-2094)
  *
  * Page under test: the document page (ui/src/components/DocumentEditor.tsx):
  * the + beside every [[link]] in the read view and the editor
@@ -602,5 +602,60 @@ test.describe('Open any link in place', { tag: ['@regression', '@area-content-do
       )
       .not.toBe('still an editor');
     await expect(f.page.main.getByText('Three paragraphs.')).toHaveCount(0);
+  });
+
+  test('CN-EMBED-021 PO-2094: a folder grantee sees "1 item you can\'t open" for a hidden task in a sentence and on its own line, never its title, also while the page loads', { tag: ['@po-2094'] }, async ({
+    primary_user,
+    secondary_user,
+    commonFunction,
+  }) => {
+    test.skip(!secondaryRole, 'secondary_user is not configured. See tests/env.template.');
+    const f = await fernhill(primary_user, commonFunction, 'embed-sentence');
+    const hidden = await f.api.createTaskIn(f.nest.id, { title: HIDDEN_TITLE, content: HIDDEN_BODY, folder: 'finance' });
+    await f.api.updateDocument(f.nest.id, f.plan.id, {
+      content: [
+        `# ${PLAN}`,
+        `Prices are in [[${hidden.id}|${HIDDEN_TITLE}]] for now.`,
+        `[[${hidden.id}|${HIDDEN_TITLE}]]`,
+        `The room is in [[${f.venue.id}#Rooms|${VENUE}]] too.`,
+      ].join('\n\n'),
+    });
+    await f.api.shareFolder(f.nest.id, { email: secondaryRole.email, folder: 'nodes/plans' });
+    await secondary_user.initialize();
+    const vic = secondary_user.planInDocPage;
+    cleanups.push(() => secondary_user.planInDocApi.settleNotificationsFor(f.nest.id));
+    // Hold the nest's list, to see the page before it arrives.
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    await vic.page.route(/\/nests\/[^/]+\/nodes(\?.*)?$/, async (route) => { await held; await route.fallback(); });
+    try {
+      await vic.gotoDocument(f.nest.id, f.plan.id);
+      await expect(vic.main.getByText('Prices are in … for now.')).toBeVisible(WRITE);
+      await expect(vic.main.getByText(HIDDEN_TITLE)).toHaveCount(0);
+    } finally {
+      release();
+    }
+
+    await expect(vic.main.getByText("Prices are in 1 item you can't open for now.")).toBeVisible(WRITE);
+    await expect(vic.cantOpen).toHaveCount(2);
+    await expect(vic.main.getByText(HIDDEN_TITLE)).toHaveCount(0);
+    await expect(vic.toggle(hidden.id)).toHaveCount(0);
+    await expect(vic.toggle(f.venue.id), 'a link to a section of a task he can open').toBeVisible();
+  });
+
+  test('CN-EMBED-022 PO-2094: in Preview, the owner sees a link to a document that does not exist as broken, with its name', { tag: ['@po-2094'] }, async ({
+    primary_user,
+    commonFunction,
+  }) => {
+    const f = await fernhill(primary_user, commonFunction, 'embed-preview');
+    await f.api.updateDocument(f.nest.id, f.plan.id, { content: `# ${PLAN}\n\nNext is [[Budget 2027]].\n` });
+    await f.page.gotoDocument(f.nest.id, f.plan.id);
+    await expect(f.page.editor).toBeVisible(WRITE);
+    await f.page.page.getByTitle(/^Preview/).first().click();
+
+    const link = f.page.main.locator('button.wiki-link[data-wiki-target="Budget 2027"]');
+    await expect(link).toHaveText('«Budget 2027»');
+    await expect(link).toHaveClass(/wiki-link-broken/);
+    await expect(f.page.cantOpen).toHaveCount(0);
   });
 });

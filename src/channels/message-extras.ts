@@ -105,6 +105,63 @@ export async function reactionsFor(callerUserId: string, commentIds: string[]): 
   return out;
 }
 
+export interface StreamReactionTarget {
+  nestId: string;
+  nodeId: string;
+  version: number;
+}
+
+/**
+ * The reactions on each document stream post (`${nestId}:${nodeId}@${version}`),
+ * as the reader sees them (po-1223). Reads from `message_reactions` where
+ * `comment_id IS NULL AND version IS NOT NULL` — no parallel table. No LIMIT, so
+ * no count stops short: the page size and MAX_REACTIONS_PER_MESSAGE bound it.
+ */
+export async function streamReactionsFor(
+  callerUserId: string,
+  targets: StreamReactionTarget[],
+): Promise<Map<string, ReactionView[]>> {
+  const out = new Map<string, ReactionView[]>();
+  if (targets.length === 0) return out;
+  const clauses = targets.map(() => "(nest_id = ? AND node_id = ? AND version = ?)").join(" OR ");
+  const params: Array<string | number> = [];
+  for (const t of targets) params.push(t.nestId, t.nodeId, t.version);
+  const rows = (await getDb().all(
+    `SELECT nest_id, node_id, version, emoji, user_id, author, client_json FROM message_reactions
+      WHERE comment_id IS NULL AND version IS NOT NULL AND (${clauses})
+      ORDER BY created_at ASC, user_id ASC`,
+    params,
+  )) as Array<{
+    nest_id: string;
+    node_id: string;
+    version: number;
+    emoji: string;
+    user_id: string;
+    author: string;
+    client_json: string | null;
+  }>;
+  if (rows.length === 0) return out;
+  const names = await displayNames(rows.map((r) => r.author));
+  const grouped = new Map<string, Map<string, { count: number; me: boolean; by: string[] }>>();
+  for (const r of rows) {
+    const key = `${r.nest_id}:${r.node_id}@${r.version}`;
+    const perItem = grouped.get(key) ?? new Map();
+    grouped.set(key, perItem);
+    const g = perItem.get(r.emoji) ?? { count: 0, me: false, by: [] as string[] };
+    perItem.set(r.emoji, g);
+    g.count += 1;
+    if (r.user_id === callerUserId) g.me = true;
+    if (g.by.length < REACTION_BY_MAX) {
+      const { actor } = await namedActor(r.author, deserializeClient(r.client_json), names);
+      g.by.push(actor.label);
+    }
+  }
+  for (const [id, perItem] of grouped) {
+    out.set(id, [...perItem.entries()].map(([emoji, g]) => ({ emoji, count: g.count, me: g.me, by: g.by })));
+  }
+  return out;
+}
+
 async function idSet(sql: string, params: unknown[]): Promise<Set<string>> {
   const rows = (await getDb().all(sql, params as any)) as Array<{ comment_id: string }>;
   return new Set(rows.map((r) => r.comment_id));

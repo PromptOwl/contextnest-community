@@ -17,6 +17,7 @@ import {
   resolveHostedNodeId,
 } from "./service.js";
 import { deleteComment, editComment } from "./comment-edits.js";
+import { addDocumentCommentReaction, removeDocumentCommentReaction } from "../channels/reactions.js";
 import { ARTIFACT_NODE_TYPE, type AnnotationAnchor } from "./types.js";
 import { isArchivedForCaller } from "../nodes/service.js";
 import { requestBaseUrl } from "../shared/base-url.js";
@@ -64,7 +65,7 @@ annotationRoutes.get("/:nodeId{.+}/annotations", async (c) => {
   }
   if (await isArchivedForCaller(nestId, nodeId, userEmail)) throw new NotFoundError("Node not found");
   // Which view an app comment came through: for people added to the nest.
-  return c.json({ threads: await listThreads(nestId, nodeId, { viaView: !!userId && (await isNestMember(nestId, userId)) }) });
+  return c.json({ threads: await listThreads(nestId, nodeId, { viaView: !!userId && (await isNestMember(nestId, userId)), viewerUserId: userId }) });
 });
 
 // POST /nests/:nestId/nodes/:nodeId/annotations — create a thread (anchored or whole-artifact)
@@ -197,8 +198,33 @@ for (const action of ["edit", "delete"] as const) {
     const at = { nodeId, threadId: c.req.param("threadId")!, commentId: c.req.param("commentId")! };
     if (action === "edit") await editComment(caller, at, input.body, requestBaseUrl(c.req.url));
     else await deleteComment(caller, at);
-    const thread = (await listThreads(nestId, nodeId)).find((t) => t.id === at.threadId) ?? null;
+    const thread = (await listThreads(nestId, nodeId, { viewerUserId: userId })).find((t) => t.id === at.threadId) ?? null;
     return c.json({ thread });
+  });
+}
+
+// POST /nests/:nestId/nodes/:nodeId/annotations/:threadId/comments/:commentId/reactions
+// POST /nests/:nestId/nodes/:nodeId/annotations/:threadId/comments/:commentId/reactions/remove
+// React or unreact on a document annotation comment (po-1223, AC-RX-01).
+// POST (not DELETE) so commenting/reacting stays at read tier like edit/delete.
+// Someone who can't open the document gets 404, so a stranger can't tell it exists; an
+// org or public reader gets 403. A chat message is 404: channels have their own route.
+for (const [path, act] of [
+  ["reactions", addDocumentCommentReaction],
+  ["reactions/remove", removeDocumentCommentReaction],
+] as const) {
+  annotationRoutes.post(`/:nodeId{.+}/annotations/:threadId/comments/:commentId/${path}`, async (c) => {
+    const userId = c.get("userId");
+    const input = await c.req
+      .json<{ emoji?: unknown; client?: unknown }>()
+      .catch((): { emoji?: unknown; client?: unknown } => ({}));
+    const caller = {
+      nestId: c.req.param("nestId")!,
+      userId,
+      userEmail: await resolveCallerEmail(userId),
+      client: messageClient(attributeRequest(c, input.client), input.client, c.get("apiKeyLabel")),
+    };
+    return c.json(await act(caller, getNodeId(c), c.req.param("threadId")!, c.req.param("commentId")!, input.emoji));
   });
 }
 

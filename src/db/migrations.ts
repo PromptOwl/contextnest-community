@@ -3304,6 +3304,57 @@ export function runMigrations(db: Database.Database): void {
     db.exec(serviceDeskDdl());
     recordMigration("131_service_desk");
   }
+
+  // 132: po-1223 — extend message_reactions to document stream posts
+  //   (nest_id, node_id, version) without adding a parallel table.
+  //   thread_id and comment_id become nullable; version is set for stream
+  //   posts and NULL for comment/channel-message reactions. Partial unique
+  //   indexes enforce one reaction per (target, emoji, user_id) for each kind.
+  if (!hasMigration("132_message_reactions_doc_targets")) {
+    // One transaction: a crash between the DROP and the RENAME must not leave no table.
+    db.transaction(() => {
+      const cols = (db.prepare("PRAGMA table_info(message_reactions)").all() as Array<{ name: string }>).map((c) => c.name);
+      if (cols.length && !cols.includes("version")) {
+        db.exec(`
+          CREATE TABLE message_reactions_new (
+            nest_id TEXT NOT NULL REFERENCES nests(id) ON DELETE CASCADE,
+            node_id TEXT NOT NULL,
+            thread_id TEXT REFERENCES annotation_threads(id) ON DELETE CASCADE,
+            comment_id TEXT REFERENCES annotation_comments(id) ON DELETE CASCADE,
+            version INTEGER,
+            emoji TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            author TEXT NOT NULL,
+            client_json TEXT,
+            created_at TEXT NOT NULL
+          );
+          INSERT INTO message_reactions_new (nest_id, node_id, thread_id, comment_id, version, emoji, user_id, author, client_json, created_at)
+            SELECT nest_id, node_id, thread_id, comment_id, NULL, emoji, user_id, author, client_json, created_at
+              FROM message_reactions;
+          DROP TABLE message_reactions;
+          ALTER TABLE message_reactions_new RENAME TO message_reactions;
+        `);
+      }
+      db.exec(`
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_message_reactions_comment_unique
+          ON message_reactions(comment_id, emoji, user_id) WHERE comment_id IS NOT NULL;
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_message_reactions_version_unique
+          ON message_reactions(nest_id, node_id, version, emoji, user_id) WHERE comment_id IS NULL AND version IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_message_reactions_node_version
+          ON message_reactions(nest_id, node_id, version) WHERE comment_id IS NULL AND version IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_message_reactions_user
+          ON message_reactions(user_id, created_at);
+      `);
+      recordMigration("132_message_reactions_doc_targets");
+    })();
+  }
+
+  // 133: po-2060 — 120 again. People removed while a nest was org or public
+  //   kept their chat rows, and see the nest again once it is private.
+  if (!hasMigration("133_orphan_chat_memberships_again")) {
+    db.exec(ORPHAN_CHAT_MEMBERSHIPS_BACKFILL);
+    recordMigration("133_orphan_chat_memberships_again");
+  }
 }
 
 /**

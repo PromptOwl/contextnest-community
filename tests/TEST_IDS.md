@@ -57,6 +57,8 @@ Add a row here whenever you add a `data-testid` to the UI.
 | `reason-dialog-input` | ReasonDialog reason textarea — `ui/src/components/governance/ReasonDialog.tsx` |
 | `reason-dialog-confirm` | ReasonDialog confirm button |
 | `reason-dialog-prior-decline` | ReasonDialog: the earlier "no" (who, when, note) above the input |
+| `my-work-tasks-loading` | Tasks tab: shown while the first load runs |
+| `my-work-tasks-error` | Tasks tab: the load failed (has Retry) |
 | `my-work-access-approve` | Access-request row: Give access (grants the access) |
 | `my-work-access-deny` | Access-request row: Decline (opens the note dialog) |
 
@@ -133,6 +135,22 @@ Many more test IDs already exist across `ui/src/` (governance dialogs, document 
 | `annotations-panel` | The comments panel — `AnnotationsPanel.tsx` |
 | `annotations-new` | The comment box; absent for someone the panel is read-only for — `AnnotationsPanel.tsx` |
 
+## Reactions (`ui/src/components/chat/Reactions.tsx`)
+
+| Test ID | Element |
+|---|---|
+| `reaction-add` | Add a reaction button on a chat message, a document comment or a stream post |
+| `reaction-picker` | The emoji picker it opens |
+
+## Definitions (`ui/src/components/DefinitionsPage.tsx`)
+
+| Test ID | Element |
+|---|---|
+| `definitions-row` | One term's row |
+| `definitions-delete` | The row's trash icon |
+| `definitions-delete-dialog` | The confirmation before a term is deleted |
+| `definitions-delete-confirm` | The dialog's Delete button |
+
 ## Graph — context pull replay (`ui/src/components/OntologyGraphView.tsx`, `PullLog.tsx`)
 
 | Test ID | Element |
@@ -179,6 +197,7 @@ Many more test IDs already exist across `ui/src/` (governance dialogs, document 
 | `distill-schedule-edit-dialog` / `distill-schedule-edit-save` | The Edit dialog (name and timing) and its Save |
 | `distill-schedules` | The schedules that the filter shows |
 | `distill-schedule-{status}` | One schedule row: `active` and `inactive` (Run now, Pause or Resume, Delete), `deleted` (Restore, Delete for good) |
+| `distill-schedule-delete-dialog` / `distill-schedule-delete-confirm` | The dialog that Delete for good opens, and its confirm button |
 | `distill-schedules-empty` | Text when the filter shows no schedule |
 | `distill-schedule-nest` | The nest of a schedule card, as a link that opens the nest |
 | `nest-distill-schedules` | Nest header badge: "Scheduled (n)" or "Schedules paused"; shown to editors when schedules write into the nest |

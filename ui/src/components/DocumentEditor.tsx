@@ -1912,8 +1912,9 @@ export function DocumentEditor({
             ancestors: [nodeId],
             openLink: (target) => void handleWikiLinkClickRef.current(target, null, undefined),
             canEditTasks: !isViewOnly && !isReviewerOnly,
+            readsAll: canAuthorNew,
           },
-    [isNew, nestId, nodeId, isViewOnly, isReviewerOnly],
+    [isNew, nestId, nodeId, isViewOnly, isReviewerOnly, canAuthorNew],
   );
 
   // Pending nav stashed behind unsaved-changes confirm; runs after Save/Discard.

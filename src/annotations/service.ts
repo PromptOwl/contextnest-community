@@ -11,8 +11,10 @@ import { nowMsExpr } from "../db/sql.js";
 import { nowExpr } from "../db/sql.js";
 import * as versions from "../governance/version-service.js";
 import { isChannelNode } from "../channels/channel-node.js";
+import { reactionsFor } from "../channels/message-extras.js";
 import { engineCache } from "../nodes/engine.js";
 import { createNode, updateNode, bodyOnly } from "../nodes/service.js";
+import { isPublicReader } from "../shared/access.js";
 import { NotFoundError } from "../shared/errors.js";
 import { deserializeClient, serializeClient, type ClientMetadata } from "../shared/client-metadata.js";
 import { clampAnchor, projectThreadsToMarkdown } from "./projection.js";
@@ -150,11 +152,12 @@ export async function countThreadsByNode(
 }
 
 /** `viaView`: show each comment's `client.via_view` — for nest members only
- *  (callers decide; off by default). */
+ *  (callers decide; off by default). `viewerUserId`: attach each comment's
+ *  reactions as that person sees them (po-1223). */
 export async function listThreads(
   nestId: string,
   nodeId: string,
-  opts: { viaView?: boolean } = {},
+  opts: { viaView?: boolean; viewerUserId?: string } = {},
 ): Promise<AnnotationThread[]> {
   const rows = await getDb()
     .all(
@@ -162,6 +165,19 @@ export async function listThreads(
       [nestId, nodeId],
     ) as ThreadRow[];
   const threads = await Promise.all(rows.map((r) => rowToThread(r, !!opts.viaView)));
+  // Attach reactions in one batched query when a viewer is known (po-1223).
+  // Not for a public reader: the Stream hides reactions from them too.
+  if (opts.viewerUserId && threads.length > 0 && !(await isPublicReader(nestId, opts.viewerUserId))) {
+    const commentIds = threads.flatMap((t) => t.comments.map((c) => c.id));
+    if (commentIds.length > 0) {
+      const byComment = await reactionsFor(opts.viewerUserId, commentIds);
+      for (const t of threads) {
+        for (const c of t.comments) {
+          c.reactions = c.deleted ? [] : byComment.get(c.id) ?? [];
+        }
+      }
+    }
+  }
   // A channel keeps a deleted message's place; on a document it is gone, and a
   // thread with nothing left goes with it.
   if (nodeId.startsWith("nodes/conversations/") || (await isChannelNode(nestId, nodeId))) return threads;
