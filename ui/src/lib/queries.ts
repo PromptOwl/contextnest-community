@@ -651,6 +651,8 @@ export function invalidateForPath(qc: QueryClient, path: string): void {
     drop(keys.license);
     return;
   }
+  // The "I'm here" beacon changes no cached read (PO-2078).
+  if (path === "/me/seen") return;
   if (path.startsWith("/me")) {
     drop(keys.me);
   }
