@@ -16,6 +16,7 @@ import { syncIndexedNode, markIndexStale, indexedManifest } from "./node-index.j
 import { instrumentStorage, timed } from "./io-stats.js";
 import { isMetaFile } from "./meta-files.js";
 import { enqueueSeal, sealedFor } from "./seal-queue.js";
+import { getDiscardedVersionMark } from "../governance/version-service.js";
 
 /**
  * How long a nest's discovered-document set stays cached:
@@ -374,6 +375,18 @@ function withHistoryCache<S extends NestStorage>(
   return { storage, invalidate };
 }
 
+/**
+ * Count the version numbers a discard threw away as taken (po-2157). The engine
+ * numbers every new version past `maxRecordedVersion`, so this one place covers
+ * drafts, publishes, approvals and imports.
+ */
+function withDiscardedVersions<S extends NestStorage>(nestId: string, storage: S): S {
+  const onDisk = storage.maxRecordedVersion.bind(storage);
+  storage.maxRecordedVersion = async (docId) =>
+    Math.max(await onDisk(docId), await getDiscardedVersionMark(nestId, docId));
+  return storage;
+}
+
 interface NestEngine {
   storage: NestStorage;
   query: GraphQueryEngine;
@@ -432,6 +445,7 @@ class NestEngineCache {
         ),
       );
       nestOfStorage.set(storage, nestId);
+      withDiscardedVersions(nestId, storage);
       const histories = withHistoryCache(storage);
       const query = new GraphQueryEngine(storage as any);
       const versions = new VersionManager(storage);

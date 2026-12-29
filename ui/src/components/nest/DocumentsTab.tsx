@@ -2359,7 +2359,7 @@ export function DocumentsTab({
           onRestore={async (v) => {
             if (!versionNode) return;
             try {
-              await api.revertToVersion(nestId, versionNode.id, v);
+              await api.revertToVersion(nestId, versionNode.id, v, versionData.currentVersion);
               toast.success(`Reverted to version ${v}`);
               await openVersions(versionNode);
               fetchData();
@@ -2370,7 +2370,7 @@ export function DocumentsTab({
           onDiscard={async () => {
             if (!versionNode) return;
             try {
-              const { version } = await api.discardDraft(nestId, versionNode.id);
+              const { version } = await api.discardDraft(nestId, versionNode.id, versionData.currentVersion);
               toast.success(`Draft discarded — back to version ${version}`);
               await openVersions(versionNode);
               fetchData();

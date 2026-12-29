@@ -172,6 +172,7 @@ export const HISTORICAL_MIGRATIONS = [
   "132_message_reactions_doc_targets",
   "133_orphan_chat_memberships_again",
   "134_unify_comments",
+  "135_node_version_marks",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -1924,6 +1925,16 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
       ON message_reactions(nest_id, node_id, version, emoji, user_id) WHERE comment_id IS NULL AND version IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_message_reactions_node_version
       ON message_reactions(nest_id, node_id, version) WHERE comment_id IS NULL AND version IS NOT NULL;
+  `);
+
+  // Migration 135 parity: version numbers thrown away by a discard (po-2157).
+  await db.exec(`
+    CREATE TABLE IF NOT EXISTS node_version_marks (
+      nest_id TEXT NOT NULL REFERENCES nests(id) ON DELETE CASCADE,
+      node_id TEXT NOT NULL,
+      max_version INTEGER NOT NULL,
+      PRIMARY KEY (nest_id, node_id)
+    );
   `);
 
   // Migration 123 parity: Approvals in Slack (PO-1762). The DM rows and the

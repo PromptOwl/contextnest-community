@@ -1602,6 +1602,8 @@ Access is identical to the JSON GET — same middleware, grants, and public-read
 
 ### POST `/nests/:nestId/nodes/:nodeId/revert`
 Restore an earlier version by writing its content as a **new** version (history is preserved).
+
+Headers (optional): `X-Base-Version: 4` — the current version you read. `409` if the document changed since; `400` if it is not a whole number. Without it, there is no check.
 ```json
 { "targetVersion": 3 }
 ```
@@ -1636,13 +1638,15 @@ Response: `{ made: [{ id, title, version, source, link }], version, content, sta
 
 Throw away the unreviewed work on a document. No body.
 
+Headers (optional): `X-Base-Version: 3` — the version you read. `409` if the document changed since; `400` if it is not a whole number. Without it, there is no check.
+
 Response: `{ "ok": true, "deleted": <bool>, "version": <sealed|null> }`.
 
 Two outcomes, and which one you get depends on the document:
 - It was published before → the file goes back to that version and the draft rows above it are dropped. `deleted: false`, `version` names the version restored.
 - It was **never** published → there is nothing to fall back to, so the document is deleted, exactly as `DELETE /nodes/:nodeId` would. `deleted: true`.
 
-Costs no version either way. A draft save is never appended to the engine's history chain — that chain is append-only and hash-linked, so anything recorded in it can never be taken back. Unreviewed work lives in the file plus one governance row; a version is sealed when the draft is **submitted for review**, and again when it is published. That is what makes discarding cheap, and why `ctx verify` is unaffected by it.
+Seals no version either way. The number of the discarded draft is not used again: after v3 is discarded, the next version is v4. A draft save is never appended to the engine's history chain — that chain is append-only and hash-linked, so anything recorded in it can never be taken back. Unreviewed work lives in the file plus one governance row; a version is sealed when the draft is **submitted for review**, and again when it is published. That is what makes discarding cheap, and why `ctx verify` is unaffected by it.
 
 `423` while a review is pending — discarding would pull the document out from under the reviewer. Reject the review first. `400` if the sealed version can no longer be reconstructed from the chain (delete the document instead).
 
