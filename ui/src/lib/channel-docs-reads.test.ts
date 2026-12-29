@@ -33,6 +33,8 @@ const census = () => ({
     recent: [
       { id: "nodes/channels/ops", title: "#ops", type: "document", updated_at: channels[0].updated_at },
       { id: "nodes/channels/retired", title: "#retired", type: "document", updated_at: channels[1].updated_at },
+      { id: notes.id, title: notes.title, type: "document", updated_at: notes.updated_at },
+      { id: plan.id, title: plan.title, type: "document", updated_at: plan.updated_at },
     ],
   },
 });
@@ -99,7 +101,7 @@ describe("document reads and channel nodes", () => {
     expect(qc.getQueryState(reads.globalSearch("x", 20).queryKey)?.isInvalidated).toBe(true);
   });
 
-  it("the census loses the channels and its recent list is refilled with documents", async () => {
+  it("the census loses the channels and keeps the server's recent documents", async () => {
     setChannelsOn(true);
     const c = (await qc.fetchQuery(reads.census(NEST))).census!;
     expect(c.total).toBe(2);
@@ -107,6 +109,18 @@ describe("document reads and channel nodes", () => {
     expect(c.tags).toEqual({ "#gtm": 1 });
     expect(c.editedLast7d).toBe(0);
     expect(c.recent.map((r) => r.id)).toEqual(["nodes/channels/meeting-notes", "nodes/launch-plan"]);
+  });
+
+  it("po-1998: the census never downloads the full node list, and recent shows at most 5", async () => {
+    const many = census();
+    many.census.recent.push(...[1, 2, 3, 4, 5].map((i) => ({ id: `nodes/d${i}`, title: `D${i}`, type: "document", updated_at: "2026-10-01T10:00:00.000Z" })));
+    const inner = (globalThis as any).fetch;
+    (globalThis as any).fetch = vi.fn(async (url: string) =>
+      String(url).endsWith("/census") ? { ok: true, status: 200, text: async () => JSON.stringify(many) } : inner(url));
+    expect((await qc.fetchQuery(reads.census(NEST))).census!.recent).toHaveLength(5);
+    setChannelsOn(true);
+    expect((await qc.fetchQuery(reads.census(NEST))).census!.recent.map((r) => r.id)).toEqual([notes.id, plan.id, "nodes/d1", "nodes/d2", "nodes/d3"]);
+    expect(calls.some((c) => c.endsWith("/nodes"))).toBe(false);
   });
 
   it("po-1998 EX-1: tag names come with the census, channel-only tags included, without /overview", async () => {

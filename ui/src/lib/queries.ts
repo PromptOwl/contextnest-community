@@ -752,30 +752,16 @@ const tagNamesOf = (tags: Record<string, number> = {}): string[] =>
     .filter(Boolean)
     .sort((a, b) => a.localeCompare(b));
 
+/** How many documents "Recently edited" shows. */
+const RECENT_SHOWN = 5;
+
 /**
- * The census without the nest's channel nodes. "Recently edited" is a short
- * list cut on the server, so when a channel is taken out of it the next most
- * recent documents are read from the nest's metadata to fill the gap.
+ * The census without the nest's channel nodes. The server sends the newest
+ * documents next to any newer channels, so the list is full once they are out.
  */
 async function asDocumentCensus(nestId: string, res: { census: api.NestCensus }): Promise<{ census: api.NestCensus }> {
-  const channels = await hiddenChannelDocs(nestId);
-  if (channels.length === 0) return res;
-  const census = withoutChannelsInCensus(res.census, channels);
-  const missing = res.census.recent.length - census.recent.length;
-  if (missing <= 0 || !activeClient) return { ...res, census };
-  try {
-    const have = new Set(census.recent.map((r) => r.id));
-    const { nodes } = await activeClient.fetchQuery(reads.nodesMeta(nestId));
-    const more = (nodes as any[])
-      .filter((n) => !have.has(n.id) && n.updated_at)
-      .sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)))
-      .slice(0, missing)
-      .map((n) => ({ id: n.id, title: n.title, type: n.type, updated_at: n.updated_at }));
-    const recent = [...census.recent, ...more].sort((a, b) => String(b.updated_at ?? "").localeCompare(String(a.updated_at ?? "")));
-    return { ...res, census: { ...census, recent } };
-  } catch {
-    return { ...res, census };
-  }
+  const census = withoutChannelsInCensus(res.census, await hiddenChannelDocs(nestId));
+  return { ...res, census: { ...census, recent: census.recent.slice(0, RECENT_SHOWN) } };
 }
 
 /** Cross-nest search hits without the channel nodes of nests the caller is on. */

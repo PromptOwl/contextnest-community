@@ -1978,6 +1978,7 @@ export async function nestCensus(
     ),
   ].sort((a, b) => a.localeCompare(b));
 
+  let documentsKept = 0;
   const recentDocs = visible
     .filter((d) => d.frontmatter.updated_at)
     .sort((a, b) =>
@@ -1985,7 +1986,9 @@ export async function nestCensus(
         String(a.frontmatter.updated_at),
       ),
     )
-    .slice(0, RECENT_LIMIT);
+    // The newest of everything, and the newest that are not chat: a client that
+    // leaves chat nodes out still has a full list, without a second read.
+    .filter((d, i) => (!(isChannelDoc(d) || isConversationDoc(d)) && documentsKept++ < RECENT_LIMIT) || i < RECENT_LIMIT);
   // Same gate as the list's last_edit: no editor identity for a public
   // reader or a headless key. No served-version bound (the list's `upTo`):
   // the census has one caller, REST GET /census, with no approved-content

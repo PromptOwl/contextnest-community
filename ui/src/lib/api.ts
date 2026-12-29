@@ -2188,7 +2188,8 @@ export interface NestCensus {
   aiReady?: number;
   authors: string[];
   editedLast7d: number;
-  /** Newest first, capped at 5: the "Recently edited" feed on Documents.
+  /** Newest first: the 5 newest nodes, and the 5 newest that are not chat.
+   *  The "Recently edited" feed on Documents.
    *  `last_edit` names the human and agent; absent for a public reader. */
   recent: Array<{ id: string; title: string; type: string; updated_at?: string; last_edit?: LastEdit }>;
 }
