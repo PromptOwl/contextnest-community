@@ -44,6 +44,19 @@ Everything else is **403** `{ "code": "headless_reader" }` — the folder tree a
 
 All bodies are JSON unless noted. All errors return `{ "error": "msg" }` with appropriate HTTP status.
 
+## Response timing (`Server-Timing`)
+
+A successful response carries a `Server-Timing` header with where the server spent its time, in milliseconds. Browsers show it in the Timing tab of a network request.
+
+| Name | Time |
+|---|---|
+| `auth` | Reading the session or API key. Absent for OAuth tokens and PromptOwl tickets. |
+| `access` | Working out what the caller may do in the nest. |
+| `db` | Waiting for the database, including for a free connection. Queries that run together count once. |
+| `total` | The whole request on the server, until the response starts. |
+
+The parts overlap: `auth` and `access` include their own database time, so they do not add up to `total`. A part that did not run is left out. Responses of 400 and above, and static files, have no header.
+
 ## OpenAI domain verification
 
 | Method | Path | Notes |

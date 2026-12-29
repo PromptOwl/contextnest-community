@@ -9,6 +9,7 @@ import {
 import { teamRoleToPermission } from "../governance/roles.js";
 import { ANON_USER_ID } from "./constants.js";
 import { isOAuthAppUser, requestAccessCache } from "./request-cache.js";
+import { startPhase } from "./server-timing.js";
 import { config } from "../config.js";
 import { parseAgentPrincipalEmail } from "../agents/principals.js";
 
@@ -283,7 +284,8 @@ async function cachedNestAccessRaw(
     if (auditedRefusals.has(a)) void auditSealedRefusal(nestId, userId);
     return a;
   }
-  const fresh = resolveNestAccessRaw(nestId, userId, opts);
+  const resolved = startPhase("access");
+  const fresh = resolveNestAccessRaw(nestId, userId, opts).finally(resolved);
   memo.set(key, fresh);
   fresh.catch(() => { if (memo.get(key) === fresh) memo.delete(key); });
   return fresh;
