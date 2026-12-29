@@ -15,6 +15,7 @@ describe("po-1223 document comment and stream post reactions", () => {
   const env = setupTestEnv();
   const prevDocStream = process.env.EXPERIMENTAL_DOC_STREAM;
   const prevAgentStream = process.env.EXPERIMENTAL_AGENT_STREAM;
+  const license: Record<string, unknown> = {};
   let app: any;
   let alice: any;
   let bob: any;
@@ -33,7 +34,7 @@ describe("po-1223 document comment and stream post reactions", () => {
   beforeAll(async () => {
     process.env.EXPERIMENTAL_DOC_STREAM = "true";
     process.env.EXPERIMENTAL_AGENT_STREAM = "true";
-    app = await createTestApp("key");
+    app = await createTestApp("key", { licenseOverrides: license });
     alice = await registerUser(app, "alice@acme.com", "Alice");
     bob = await registerUser(app, "bob@acme.com", "Bob");
     eve = await registerUser(app, "eve@other.com", "Eve");
@@ -306,6 +307,23 @@ describe("po-1223 document comment and stream post reactions", () => {
     } finally {
       delete process.env.TEAM_CHAT_ENABLED;
     }
+  });
+
+  it("a suspended server refuses stream reactions, add and remove, and keeps the ones it has", async () => {
+    const reaction = { item_id: streamItemV2, emoji: "🔒" };
+    expect((await post("/me/stream/reactions", reaction, bob)).status).toBe(200);
+    license.suspended = true;
+    try {
+      expect((await post("/me/stream/reactions", { ...reaction, emoji: "🎉" }, bob)).status).toBe(503);
+      const removed = await post("/me/stream/reactions/remove", reaction, bob);
+      expect(removed.status).toBe(503);
+      expect(removed.data.read_only).toBe(true);
+    } finally {
+      delete license.suspended;
+    }
+    const left = await post("/me/stream/reactions/remove", reaction, bob);
+    expect(left.status).toBe(200);
+    expect(left.data.reactions).toEqual([]);
   });
 
   it("MCP refuses a reaction on a stream post while the stream is off, and still takes one on a comment", async () => {

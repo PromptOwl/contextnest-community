@@ -3043,6 +3043,9 @@ export function createApp(): Hono<AuthEnv> {
         return c.json({ error: "The document stream is not enabled on this server." }, 404);
       }
       const userId = c.get("userId");
+      // Outside /nests, so the nest gate's read-only server check is repeated here.
+      const denial = await readOnlyDenial(userId);
+      if (denial) return c.json({ error: denial.error, ...denial.extra }, 503);
       const userEmail = await resolveCallerEmail(userId);
       const body = await c.req
         .json<{ item_id?: unknown; emoji?: unknown; client?: unknown }>()
