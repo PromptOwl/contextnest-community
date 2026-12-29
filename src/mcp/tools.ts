@@ -87,6 +87,7 @@ import {
   addComment,
   createThread,
   getThread,
+  listThreads,
   setThreadStatus,
   syncAnnotationsNode,
 } from "../annotations/service.js";
@@ -135,8 +136,6 @@ import {
 import { readIndexedNodes } from "../nodes/node-index.js";
 import { AppError, BillingConfirmError, PlanLimitError, VersionConflictError } from "../shared/errors.js";
 import { billingConfirmed, confirmBillingToolField, BILLING_CONFIRM_TOOLS } from "../auth/seats.js";
-import { listCommentThreads, resolveComment as resolveFlatComment } from "../governance/comment-service.js";
-import { flatThreadRoot, postFlatComment, threadNodeId } from "../annotations/node-comments.js";
 import { withNodeWriteLock, nodeWriteKey } from "../shared/node-write-lock.js";
 import {
   parseTaskFieldsFilter,
@@ -3887,8 +3886,8 @@ async function runTool(
       // same either way, so a thread id is no way around it.
       const oneThread = args.thread ? String(args.thread) : "";
       if (!node && oneThread && !args.title && !args.id) {
-        const at = await threadNodeId(nestId, oneThread);
-        if (at) node = docs.find((n) => n.id === at);
+        const t = await getThread(oneThread);
+        if (t && t.nestId === nestId) node = docs.find((n) => n.id === t.nodeId);
       }
       if (!node) return oneThread ? toolError("Thread not found", "DOCUMENT_NOT_FOUND") : `Node not found: ${args.title || args.id}`;
       // Gate by per-node read access. Collaborators/stewards who can read the
@@ -3910,7 +3909,7 @@ async function runTool(
       // Which view an app comment came through: for people added to the nest.
       const viaView = await isNestMember(nestId, ctx.userId);
       if (oneThread) {
-        const t = (await listCommentThreads(nestId, node.id, { viaView })).find((x) => x.id === oneThread);
+        const t = (await listThreads(nestId, node.id, { viaView })).find((x) => x.id === oneThread);
         if (!t) return toolError("Thread not found", "DOCUMENT_NOT_FOUND");
         const lines = t.comments.map((c) => `- **${c.author}** (${c.createdAt}): ${c.body}`).join("\n");
         const quote = t.anchor?.quote ? `> ${t.anchor.quote.replace(/\n/g, " ")}\n\n` : "";
@@ -3919,8 +3918,7 @@ async function runTool(
           data: { node_id: node.id, title: node.frontmatter.title, thread: t },
         };
       }
-      // Both stores: annotation threads and the flat REST comments.
-      const threads = await listCommentThreads(nestId, node.id, { viaView });
+      const threads = await listThreads(nestId, node.id, { viaView });
       if (!threads.length)
         return `No comments on "${node.frontmatter.title}".`;
       const openCount = threads.filter((t) => t.status === "open").length;
@@ -4027,8 +4025,8 @@ async function runTool(
       } else if (args.id) {
         node = docs.find((n) => n.id === String(args.id)) ?? (streamOn ? channelDoc(args.id) : undefined);
       } else if (threadId) {
-        const at = await threadNodeId(nestId, threadId);
-        if (at) node = docs.find((n) => n.id === at);
+        const t = await getThread(threadId);
+        if (t && t.nestId === nestId) node = docs.find((n) => n.id === t.nodeId);
       }
       // A direct or group conversation (team chat C2) has no document: a
       // virtual node, so the same read, posting and thread checks run on it.
@@ -4076,37 +4074,14 @@ async function runTool(
       // A thread id has to belong to THIS node: the services scope their own
       // lookups, but saying so here turns an opaque failure into an
       // instruction the agent can act on.
-      let flatRoot: Awaited<ReturnType<typeof flatThreadRoot>> = null;
       if (threadId) {
         const existing = await getThread(threadId);
         if (!existing || existing.nodeId !== node.id || existing.nestId !== nestId) {
-          flatRoot = await flatThreadRoot(nestId, node.id, threadId);
-          if (!flatRoot) {
-            return toolError(
-              `Thread ${threadId} is not a thread on "${label}". Call context_comments to list its threads.`,
-              "DOCUMENT_NOT_FOUND",
-            );
-          }
+          return toolError(
+            `Thread ${threadId} is not a thread on "${label}". Call context_comments to list its threads.`,
+            "DOCUMENT_NOT_FOUND",
+          );
         }
-      }
-
-      // A flat comment's thread (REST POST …/comments): replied to and
-      // resolved in that store, as REST does (PO-2076).
-      if (flatRoot) {
-        if (isResolve) {
-          if (args.reopen === true) return toolError("A comment left over REST can't be reopened; leave a new comment instead.", "VALIDATION_FAILED");
-          if (flatRoot.status === "resolved") return `That thread on "${label}" is already resolved.`;
-          const done = await resolveFlatComment({ nestId, nodeId: node.id, commentId: flatRoot.id, resolvedBy: userEmail });
-          return `Resolved the thread on "${label}", recorded against ${done.resolvedBy}.`;
-        }
-        if (args.quote !== undefined && args.quote !== null && args.quote !== "") {
-          return toolError("quote pins a new thread — leave out `thread`, or leave out `quote` to reply.", "VALIDATION_FAILED");
-        }
-        const reply = await postFlatComment({ nestId, nodeId: node.id, author: userEmail, body, parentId: flatRoot.id, baseUrl: ctx.baseUrl });
-        return {
-          text: `Replied on "${label}", in thread ${flatRoot.id}.`,
-          data: { node_id: node.id, thread_id: flatRoot.id, comment_id: reply.id, mentions: [] },
-        };
       }
 
       if (isResolve) {

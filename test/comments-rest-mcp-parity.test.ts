@@ -141,13 +141,16 @@ describe("a REST comment's thread works over MCP", () => {
     expect(rows.find((c) => c.id === rootId)).toMatchObject({ status: "resolved", resolvedBy: owner.email });
   });
 
-  it("flat thread: a read-only collaborator resolves it over MCP, as REST allows; it can't be reopened", async () => {
+  it("flat thread: a read-only collaborator resolves it over MCP, as REST allows, and can reopen it (po-2169)", async () => {
     const posted = await jsonRequest(app, "POST", `/nests/${nestId}/nodes/${FLAT}/comments`, { body: "viewer closes this" }, owner.apiKey);
     const rootId = posted.data.comment.id as string;
     expect(await callTool(app, mcp, "context_resolve_comment", { thread: rootId }, viewer.apiKey)).toContain("Resolved");
-    expect(await callTool(app, mcp, "context_resolve_comment", { thread: rootId, reopen: true }, viewer.apiKey)).toContain("can't be reopened");
-    const rows = (await restComments(FLAT, owner)).data.comments as Array<any>;
-    expect(rows.find((c) => c.id === rootId)).toMatchObject({ status: "resolved", resolvedBy: viewer.email });
+    const closed = ((await restComments(FLAT, owner)).data.comments as Array<any>).find((c) => c.id === rootId);
+    expect(closed).toMatchObject({ status: "resolved", resolvedBy: viewer.email });
+    expect(await callTool(app, mcp, "context_resolve_comment", { thread: rootId, reopen: true }, viewer.apiKey)).toContain("Reopened");
+    const reopened = ((await restComments(FLAT, owner)).data.comments as Array<any>).find((c) => c.id === rootId);
+    expect(reopened.status).toBe("open");
+    expect(reopened.resolvedBy).toBeUndefined();
   });
 
   it("flat thread: a caller who cannot read the node can neither reply nor resolve", async () => {

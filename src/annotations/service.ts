@@ -62,11 +62,13 @@ function visibleClient(raw: string | null | undefined): { via_view: string } | u
   return typeof via === "string" ? { via_view: via } : undefined;
 }
 
+/** A REST comment opens a thread under its own id, so on a tied timestamp
+ *  that row comes first. */
 async function loadComments(threadId: string, viaView = false): Promise<AnnotationComment[]> {
   const db = getDb();
   const rows = await db
     .all(
-      "SELECT id, author, body, created_at, run_id, edited_at, deleted_at, client_json FROM annotation_comments WHERE thread_id = ? ORDER BY created_at ASC, id ASC",
+      "SELECT id, author, body, created_at, run_id, edited_at, deleted_at, client_json FROM annotation_comments WHERE thread_id = ? ORDER BY created_at ASC, CASE WHEN id = thread_id THEN 0 ELSE 1 END, id ASC",
       [threadId],
     ) as Array<Omit<CommentRow, "thread_id">>;
   return rows.map((r) => {
@@ -86,9 +88,13 @@ async function loadComments(threadId: string, viaView = false): Promise<Annotati
 
 async function rowToThread(row: ThreadRow, viaView = false): Promise<AnnotationThread> {
   let anchor: AnnotationAnchor | null = null;
+  let offsets: AnnotationThread["offsets"];
   if (row.anchor_json) {
     try {
-      anchor = JSON.parse(row.anchor_json) as AnnotationAnchor;
+      const { start, end, ...stored } = JSON.parse(row.anchor_json) as AnnotationAnchor & { start?: unknown; end?: unknown };
+      // Offsets with no quote can't be placed: a whole-document comment.
+      anchor = stored.quote ? stored : null;
+      if (typeof start === "number" && typeof end === "number") offsets = { start, end };
     } catch {
       anchor = null;
     }
@@ -99,6 +105,7 @@ async function rowToThread(row: ThreadRow, viaView = false): Promise<AnnotationT
     nodeId: row.node_id,
     snapshotVersion: row.snapshot_version,
     anchor,
+    ...(offsets ? { offsets } : {}),
     status: row.status,
     createdBy: row.created_by,
     createdAt: row.created_at,
@@ -259,6 +266,7 @@ export async function addComment(
   body: string,
   /** See createThread. */
   client?: ClientMetadata,
+  commentId: string = uuid(),
 ): Promise<AnnotationThread> {
   const trimmed = (body ?? "").trim();
   if (!trimmed) {
@@ -271,7 +279,7 @@ export async function addComment(
     await tx.run(
       `INSERT INTO annotation_comments (id, thread_id, author, body, created_at, client_json)
        VALUES (?, ?, ?, ?, ${nowMsExpr(db)}, ?)`,
-      [uuid(), threadId, authorEmail, trimmed, serializeClient(client)],
+      [commentId, threadId, authorEmail, trimmed, serializeClient(client)],
     );
     // A reply on a resolved thread reopens it (the Google Docs / GitHub rule):
     // someone still has something to say, so it belongs back in the open list
