@@ -739,7 +739,7 @@ export default function MyWorkPage() {
     }
   };
   const discard = async (d: api.MyDraft) => {
-    const res = await api.discardDraft(d.nest_id, d.node_id);
+    const res = await api.discardDraft(d.nest_id, d.node_id, d.version);
     toast.success(res.deleted ? "Draft deleted" : "Restored to the published version");
     setOpenRev(null);
     void refreshDrafts();

@@ -2,7 +2,7 @@ import { viewAppInfo } from "../views/app-mode.js";
 import { personaNames } from "../metacognition/managed.js";
 import { recordNodeAccess } from "../governance/access-log.js";
 import { parseTaskFieldsFilter, taskFieldsFromInput } from "./task-fields.js";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { parseDocument } from "@promptowl/contextnest-engine";
 import { isAgentCaller, writeCredential, type AuthEnv } from "../auth/middleware.js";
 import { engineCache } from "./engine.js";
@@ -505,6 +505,15 @@ nodeRoutes.get("/:nodeId{.+}/reviews", async (c) => {
   return c.json({ reviews: history });
 });
 
+/** The version the caller read (`X-Base-Version`), for save, discard and revert.
+ *  Undefined when not sent; a malformed one is refused, never ignored. */
+function baseVersionHeader(c: Context): number | undefined {
+  const raw = c.req.header("X-Base-Version")?.trim();
+  if (!raw) return undefined;
+  if (!/^\d+$/.test(raw)) throw new ValidationError("X-Base-Version must be a whole number");
+  return Number(raw);
+}
+
 // POST /nests/:nestId/nodes/:nodeId/discard — throw away the unreviewed work on
 // a node: the file goes back to its last sealed version and the draft rows above
 // it are dropped. A node that was never published is deleted outright (nothing
@@ -522,7 +531,7 @@ nodeRoutes.post("/:nodeId{.+}/discard", async (c) => {
     );
   }
 
-  const result = await discardDraft(nestId, nodeId, userEmail);
+  const result = await discardDraft(nestId, nodeId, userEmail, { expectHead: baseVersionHeader(c) });
   return c.json({ ok: true, ...result });
 });
 
@@ -582,6 +591,7 @@ nodeRoutes.post("/:nodeId{.+}/revert", async (c) => {
 
   const { node, version } = await restoreVersion(nestId, nodeId, targetVersion, userEmail, {
     client: attributeRequest(c, body.client),
+    expectHead: baseVersionHeader(c),
   });
   await trackEvent("node.revert", { nestId, nodeId, targetVersion });
   return c.json({ ok: true, version, node: toNodeResponse(node) });
@@ -1078,11 +1088,7 @@ nodeRoutes.patch("/:nodeId{.+}", async (c) => {
   // Conflict detection: the X-Base-Version header (REST) or the body's
   // base_version (MCP-shaped callers, the view bridge). One check, made by
   // updateNode inside the write lock; the two must agree when both are sent.
-  const baseVersionHeader = c.req.header("X-Base-Version");
-  if (baseVersionHeader && !/^\d+$/.test(baseVersionHeader.trim())) {
-    throw new ValidationError("X-Base-Version must be a whole number");
-  }
-  const headerBase = baseVersionHeader ? parseInt(baseVersionHeader, 10) : undefined;
+  const headerBase = baseVersionHeader(c);
   if (headerBase !== undefined && body.base_version !== undefined && headerBase !== body.base_version) {
     throw new ValidationError("base_version mismatch: the X-Base-Version header and the body's base_version differ");
   }

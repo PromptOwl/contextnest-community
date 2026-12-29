@@ -173,7 +173,7 @@ export default function MyDraftsPage() {
     // leaves the ones before it discarded and is reported, not rolled back.
     for (const d of targets) {
       try {
-        const res = await api.discardDraft(d.nest_id, d.node_id);
+        const res = await api.discardDraft(d.nest_id, d.node_id, d.version);
         if (res.deleted) deleted++;
         else reverted++;
       } catch (e) {

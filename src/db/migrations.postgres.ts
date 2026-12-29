@@ -13,7 +13,7 @@ import { DISTILL_JOB_COLUMNS, DISTILL_JOB_SCHEDULE_COLUMNS, DISTILL_JOB_SCHEDULE
 import { CONNECTIONS_DDL } from "../connections/schema-ddl.js";
 import { controlRoomLedgerIndexesAndBackfill } from "./control-room-ddl.js";
 import { runTotals } from "../workflow/run-totals.js";
-import { HIRED_AGENT_OWNER_BACKFILL, RENUMBERED_MIGRATIONS, SLACK_LINK_ACCESS_BACKFILL, unifyCommentsBackfill } from "./migrations.js";
+import { HIRED_AGENT_OWNER_BACKFILL, NODE_VERSION_MARKS_DDL, RENUMBERED_MIGRATIONS, SLACK_LINK_ACCESS_BACKFILL, unifyCommentsBackfill } from "./migrations.js";
 import { ORPHAN_CHAT_MEMBERSHIPS_BACKFILL } from "../chat/orphan-memberships.js";
 import { MEMORY_COLUMNS, MEMORY_DDL } from "../memory/schema-ddl.js";
 
@@ -1925,6 +1925,9 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
     CREATE INDEX IF NOT EXISTS idx_message_reactions_node_version
       ON message_reactions(nest_id, node_id, version) WHERE comment_id IS NULL AND version IS NOT NULL;
   `);
+
+  // Migration 135 parity: version numbers thrown away by a discard (po-2157).
+  await db.exec(NODE_VERSION_MARKS_DDL);
 
   // Migration 123 parity: Approvals in Slack (PO-1762). The DM rows and the
   // admin switch "Send approvals to people in Slack". Idempotent.

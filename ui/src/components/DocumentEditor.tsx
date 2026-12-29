@@ -1420,7 +1420,7 @@ export function DocumentEditor({
     try {
       // api.discardDraft clears the parked localStorage draft itself, so every
       // entry point gets that, not just this one.
-      const res = await api.discardDraft(nestId, nodeId);
+      const res = await api.discardDraft(nestId, nodeId, baseVersionRef.current);
       if (res.deleted) {
         toast.success("Never published — document deleted");
         onBack();
@@ -5043,7 +5043,7 @@ export function DocumentEditor({
               ? undefined
               : async (v) => {
                 try {
-                  await api.revertToVersion(nestId, nodeId, v);
+                  await api.revertToVersion(nestId, nodeId, v, versionData?.currentVersion);
                   toast.success(`Reverted to version ${v}`);
                   await Promise.all([loadNode(), loadVersions()]);
                 } catch (e: any) {
@@ -5058,7 +5058,7 @@ export function DocumentEditor({
               ? undefined
               : async () => {
                 try {
-                  const { version } = await api.discardDraft(nestId, nodeId);
+                  const { version } = await api.discardDraft(nestId, nodeId, versionData?.currentVersion);
                   toast.success(`Draft discarded — back to version ${version}`);
                   await Promise.all([loadNode(), loadVersions()]);
                 } catch (e: any) {

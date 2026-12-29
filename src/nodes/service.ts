@@ -4042,6 +4042,8 @@ export const NODE_KEYED_TABLES = [
   ["comments", "node_id"],
   ["node_tag_index", "node_id"],
   ["node_index", "node_id"],
+  // Version numbers a discard threw away (po-2157): a move keeps them spent.
+  ["node_version_marks", "node_id"],
   ["node_suggestions", "node_id"],
   ["watchers", "node_id"],
   ["schedules", "agent_node"],
