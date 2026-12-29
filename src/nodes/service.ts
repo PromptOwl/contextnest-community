@@ -1184,6 +1184,19 @@ export interface ListNodesFilters {
   approvedFields?: boolean;
   /** List the archived documents instead of the live ones. */
   archived?: boolean;
+  /** For listNodeSummaries: skip the per-row work its fields don't need (people,
+   *  bodies, field values, blockers). Never what a caller may see. */
+  summary?: boolean;
+}
+
+/** A row of the short document list (po-1998). */
+export type NodeSummary = Pick<NodeResponse, "id" | "title" | "type" | "tags" | "status" | "completed_at">;
+
+/** The short document list: the same documents and statuses as
+ *  listNodesForCaller, because it is that list with fewer fields. */
+export async function listNodeSummaries(nestId: string, userId: string, filters: ListNodesFilters = {}): Promise<NodeSummary[]> {
+  const rows = await listNodesForCaller(nestId, userId, { ...filters, withContent: false, summary: true });
+  return rows.map(({ id, title, type, tags, status, completed_at }) => ({ id, title, type, tags, status, completed_at }));
 }
 
 /**
@@ -1524,7 +1537,7 @@ export async function listNodesForCaller(
   // Withheld from public readers: the roster is the nest's people, not its
   // published content, so it stays behind the same gate as the body. They
   // keep the frontmatter-only `author` toNodeResponse already set.
-  const authorship = publicReader
+  const authorship = publicReader || filters.summary
     ? null
     : await resolveAuthorship(
       nestId,
@@ -1542,7 +1555,7 @@ export async function listNodesForCaller(
   // A caller served approved content (an agent under stewardship, or
   // ?approved_only) gets the approved version's writers, as context_get
   // names them: a hidden draft's author and agent stay behind the gate.
-  const lastEdits = (await canSeeEditors(nestId, userId, { publicReader }))
+  const lastEdits = !filters.summary && (await canSeeEditors(nestId, userId, { publicReader }))
     ? await latestEditsServed(
         nestId,
         accessible.map((d) => d.id),
@@ -1572,7 +1585,7 @@ export async function listNodesForCaller(
 
       // Field values from the approved version, never the live draft.
       const isOwn = own.has(doc.id);
-      const servedApproved = (approvedFields && !isOwn) || withheld.has(doc.id);
+      const servedApproved = !filters.summary && ((approvedFields && !isOwn) || withheld.has(doc.id));
       const approved = servedApproved ? await loadApproved(doc.id) : null;
       if (servedApproved) {
         setStoredFields(r, approved ? fieldsOfRaw(doc.id, approved.raw) : {});
@@ -1609,6 +1622,8 @@ export async function listNodesForCaller(
       return r;
     })
   );
+
+  if (filters.summary) return enriched;
 
   // Task relations: stamp how many open blockers each listed node has, so the
   // board can badge blocked cards. One edges query for the nest (none when the

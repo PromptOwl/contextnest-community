@@ -63,6 +63,8 @@ export const keys = {
   // loaded folder levels with it — see the invalidation table below.
   folderNodes: (nestId: string, folder: string) =>
     [...keys.nodes(nestId), "folder", folder] as const,
+  folderTitles: (nestId: string, folder: string) =>
+    [...keys.nodes(nestId), "folder-titles", folder] as const,
   // Nest-wide, metadata only (no body) — the Board's read. Under keys.nodes so
   // every write that drops the listing drops this with it, same as folderNodes.
   nodesMeta: (nestId: string, approvedOnly = false) =>
@@ -872,6 +874,19 @@ export const reads = {
       queryFn: async () => asDocumentListing(nestId, await api.listFolderNodes(nestId, folder)),
       staleTime: STALE.listing,
     }),
+  // One folder level as the sidebar tree draws it on a document page: the short
+  // list (po-1998). Starts from the nest page's full rows when they are loaded;
+  // rows that are old, or that a write made out of date, are read again.
+  folderTitles: (nestId: string, folder: string) => {
+    const loaded = () => activeClient?.getQueryState<{ count: number; nodes: any[] }>(keys.folderNodes(nestId, folder));
+    return queryOptions({
+      queryKey: keys.folderTitles(nestId, folder),
+      queryFn: async () => asDocumentListing(nestId, await api.listFolderTitles(nestId, folder)),
+      staleTime: STALE.listing,
+      initialData: () => loaded()?.data,
+      initialDataUpdatedAt: () => (loaded()?.isInvalidated ? 0 : loaded()?.dataUpdatedAt),
+    });
+  },
   // Nest-wide, body-free listing (DB index, no vault crawl) — for a dimension
   // board that buckets every node by tag/folder/status and never reads a body.
   nodesMeta: (nestId: string, approvedOnly = false) =>
