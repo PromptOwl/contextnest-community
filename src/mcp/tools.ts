@@ -135,7 +135,7 @@ import {
 } from "../nodes/custom-fields.js";
 import { readIndexedNodes } from "../nodes/node-index.js";
 import { AppError, BillingConfirmError, PlanLimitError, VersionConflictError } from "../shared/errors.js";
-import { billingConfirmed, confirmBillingToolField, BILLING_CONFIRM_TOOLS } from "../auth/seats.js";
+import { billingConfirmed, confirmBillingToolField, planLimitText, BILLING_CONFIRM_TOOLS } from "../auth/seats.js";
 import { withNodeWriteLock, nodeWriteKey } from "../shared/node-write-lock.js";
 import {
   parseTaskFieldsFilter,
@@ -287,6 +287,8 @@ export function toolError(
     | "VAULT_BUSY"
     | "PENDING_CONFIRMATION"
     | "BILLING_CONFIRMATION_REQUIRED"
+    // PromptOwl's gateway is out of the owner's credits (PO-1865); community-only, like the billing code.
+    | "OUT_OF_CREDITS"
     | "PLAN_LIMIT"
     | "INTERNAL",
   /** Extra machine-readable fields beside {code, message} — e.g. the access
@@ -2362,14 +2364,14 @@ export async function handleToolCall(
     // REST's 402 plan_limit: its own code, so an agent can tell a full plan from bad input (po-1885).
     if (err instanceof PlanLimitError) {
       status = 402;
-      return toolError(err.message, "PLAN_LIMIT", { limit: err.limit, max: err.max });
+      return toolError(await planLimitText(err, attributed.userId), "PLAN_LIMIT", { limit: err.limit, max: err.max });
     }
     if (err instanceof BillingConfirmError) {
       status = 409;
       // Same words as Settings → License and the UI dialog.
       const label: Record<string, string> = { viewer: "viewer", user: "seat" };
       const who = err.changes
-        .map((c) => `${c.email ?? "a new person"} (${label[c.from]} → ${label[c.to]})`)
+        .map((c) => `${c.everyone ? "everyone else on this server" : (c.email ?? "a new person")} (${label[c.from]} → ${label[c.to]})`)
         .join(", ");
       return toolError(
         `This gives ${who} a billed role (each person is billed once, at their highest role, so someone who already holds it is not billed again). Ask the user to confirm, then call this tool again with confirm_billing: true.`,
@@ -5724,7 +5726,7 @@ async function runTool(
         const known = (await getDb().get("SELECT id FROM users WHERE LOWER(email) = ?", [e])) as
           | { id: string }
           | undefined;
-        if (!known) await assertCanGrant([{ userId: null, next: permissionClass(role), email: e }]);
+        if (!known) await assertCanGrant([{ userId: null, next: permissionClass(role), email: e, nestId: ctx.nestId }]);
         const { findOrCreateInvitedUser } = await import("../auth/invited-user.js");
         const row = await findOrCreateInvitedUser(e, { invitedBy: ctx.userEmail });
         await createGrant({

@@ -28,6 +28,7 @@
  * (chat-nests.ts), createNest, the inbox. Added: one consent row per dm.
  */
 import { getDb } from "../db/client.js";
+import { assertCanGrant, billingConfirmed } from "../auth/seats.js";
 import { ConflictError, ForbiddenError, NotFoundError } from "../shared/errors.js";
 import { insertNotification } from "../notify/inbox.js";
 import { isChatMember, resolveNestAccess } from "../shared/access.js";
@@ -103,6 +104,16 @@ async function consentOf(nestId: string, containerId: string): Promise<ConsentRo
     | undefined) ?? null;
 }
 
+/** Under a public parent the shared nest takes seats itself; under a private or org one both people hold them already (PO-1868). */
+async function nestTakesSeats(parentNestId: string): Promise<boolean> {
+  return !!(await getDb().get("SELECT 1 AS x FROM nests WHERE id = ? AND visibility = 'public'", [parentNestId]));
+}
+
+async function userIdOf(email: string): Promise<string | null> {
+  const u = (await getDb().get("SELECT id FROM users WHERE LOWER(email) = ?", [email.toLowerCase()])) as { id: string } | undefined;
+  return u?.id ?? null;
+}
+
 async function nestRef(link: ChatNestLink | null): Promise<{ id: string; name: string } | null> {
   if (!link) return null;
   const n = (await getDb().get("SELECT id, name FROM nests WHERE id = ?", [link.nest_id])) as { id: string; name: string } | undefined;
@@ -164,6 +175,10 @@ export async function askDmNest(caller: Caller, raw: unknown): Promise<DmNestSta
       throw new ForbiddenError(`A shared nest is a new nest of yours, and you cannot make one: ${why} Nothing was asked.`);
     }
   }
+  // The asker confirms the other person's new seat; the yes only checks the plan again.
+  if (await nestTakesSeats(caller.nestId)) {
+    await assertCanGrant([{ userId: await userIdOf(p.other.email), email: p.other.email, next: "user" }]);
+  }
   const at = now.toISOString();
   // Two asks that race: only the first opens it; the second is told (review R7).
   const res = await getDb().run(
@@ -213,6 +228,11 @@ export async function answerDmNest(caller: Caller, raw: unknown, yes: unknown): 
       message: `${p.me.name} said no to a shared nest. You can ask again after ${until.slice(0, 10)}.`,
     }).catch(() => {});
     return dmNestState(caller, raw);
+  }
+  // The plan may have filled since the ask: refuse before anything is made or answered.
+  if (await nestTakesSeats(caller.nestId)) {
+    const both = [caller.userId, await userIdOf(p.other.email)];
+    await billingConfirmed.run(true, () => assertCanGrant(both.map((userId) => ({ userId, next: "user" }))));
   }
   let link = await chatNestForContainer(caller.nestId, p.id);
   let madeHere: string | null = null;

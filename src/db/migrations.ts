@@ -3408,6 +3408,18 @@ export function runMigrations(db: Database.Database): void {
     `);
     recordMigration("135_node_version_marks");
   }
+
+  // 136: license_cache.credits_json — the key owner's PromptOwl credit state
+  //   (PO-1865), so an outage keeps the last known balance and links.
+  if (!hasMigration("136_license_cache_credits")) {
+    const cols = (
+      db.prepare("PRAGMA table_info(license_cache)").all() as Array<{ name: string }>
+    ).map((c) => c.name);
+    if (!cols.includes("credits_json")) {
+      db.exec("ALTER TABLE license_cache ADD COLUMN credits_json TEXT");
+    }
+    recordMigration("136_license_cache_credits");
+  }
 }
 
 /**

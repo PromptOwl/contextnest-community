@@ -1,8 +1,8 @@
 /**
  * po-1887: when a private channel's nest changes owner (its owner left the
- * channel), the new owner takes a seat. A reader who holds no seat becomes
- * the owner only while the plan has room; on a full plan the move skips them.
- * firstWhoMayOwn already checks this through assertCanCreateNest (assertCanGrant).
+ * channel), the move respects the seat limit. PO-1868: a reader of the private
+ * parent nest already holds a seat, so the reader becomes the owner and the
+ * move takes no seat, on a full plan too.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { setupTestEnv, createTestApp, registerUser, jsonRequest, resetAuthRateLimit } from "./helpers";
@@ -52,21 +52,21 @@ afterAll(() => {
 });
 
 describe("po-1887: a chat nest's owner move respects the seat limit", () => {
-  it("full plan: the owner leaves, the reader does not become owner, and no seat is taken", async () => {
+  it("full plan: the owner leaves, the reader (who holds a seat) becomes owner, and no seat is taken", async () => {
     const nest = await channelWithVic("full");
     entitlement.maxUsers = await seats();
     try {
       const before = await seats();
       const left = await post(alex, `/nests/${fern}/channels/full/leave`);
       expect(left.status, JSON.stringify(left.data)).toBe(200);
-      expect(await ownerOf(nest)).not.toBe(vic.userId);
+      expect(await ownerOf(nest)).toBe(vic.userId);
       expect(await seats()).toBe(before);
     } finally {
       entitlement.maxUsers = 100;
     }
   });
 
-  it("plan with room: the reader becomes owner and takes one seat", async () => {
+  it("plan with room: the reader becomes owner and takes no new seat", async () => {
     const nest = await channelWithVic("room");
     const before = await seats();
     entitlement.maxUsers = before + 1;
@@ -74,7 +74,7 @@ describe("po-1887: a chat nest's owner move respects the seat limit", () => {
       const left = await post(alex, `/nests/${fern}/channels/room/leave`);
       expect(left.status, JSON.stringify(left.data)).toBe(200);
       expect(await ownerOf(nest)).toBe(vic.userId);
-      expect(await seats()).toBe(before + 1);
+      expect(await seats()).toBe(before);
     } finally {
       entitlement.maxUsers = 100;
     }

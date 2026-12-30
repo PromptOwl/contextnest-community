@@ -211,7 +211,7 @@ describe("OAuth on but PUBLIC_BASE_URL unset", () => {
     const reqBase = "https://share.example.test";
     const n = await makeNest(app, priya, "No base nest", ["A"]);
     const dana = fresh("dana");
-    const r = await callTool(app, `${reqBase}/nests/${n.id}/mcp`, "context_share_nest", { email: dana }, priya.apiKey);
+    const r = await callTool(app, `${reqBase}/nests/${n.id}/mcp`, "context_share_nest", { email: dana, confirm_billing: true }, priya.apiKey);
     expect(r.status).toBe(200);
     expect(r.isError, r.all).toBe(false);
     expect(r.data?.email, r.all).toBe("off");

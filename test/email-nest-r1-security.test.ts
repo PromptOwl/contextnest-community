@@ -128,7 +128,7 @@ describe("SF-1 the welcome email never builds links from the request Host", () =
     const dana = fresh("dana");
     const res = await app.request(`https://login-contextnest.evil.test/nests/${nestId}/collaborators`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${priya.apiKey}` },
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${priya.apiKey}`, "X-Confirm-Billing": "true" },
       body: JSON.stringify({ email: dana, permission: "read" }),
     });
     const data = await res.json();

@@ -29,6 +29,7 @@ import { config } from "../config.js";
 import { AppError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
 import { askNest, askText } from "../agents/ask-nest.js";
 import { NoModelKeyError } from "../hootie/runner.js";
+import { OutOfCreditsError, outOfCreditsBody } from "../shared/out-of-credits.js";
 import { agentsText, agentText, getAgent, listAgents, setAgentDescription } from "../agents/profiles.js";
 import { createHandoff, handoffText, updateHandoff } from "../agents/handoffs.js";
 import { mentionsLine } from "../channels/post-message.js";
@@ -140,6 +141,13 @@ function refusal(err: unknown): ToolResult {
   throw err;
 }
 
+/** refusal(), and OUT_OF_CREDITS with the caller's own text (PO-1865). */
+async function refusalOrCredits(err: unknown, ctx: McpToolContext): Promise<ToolResult> {
+  if (!(err instanceof OutOfCreditsError)) return refusal(err);
+  const { error, code: _code, ...links } = await outOfCreditsBody(ctx.userId);
+  return toolError(error, "OUT_OF_CREDITS", links);
+}
+
 export async function runNestAgentTool(toolName: string, args: Record<string, any>, ctx: McpToolContext): Promise<ToolResult> {
   const caller = { nestId: ctx.nestId, userId: ctx.userId, userEmail: ctx.userEmail, baseUrl: ctx.baseUrl ?? "", contributor: ctx.contributorCredential === true };
   if (toolName === ASK_NEST_TOOL) {
@@ -149,7 +157,7 @@ export async function runNestAgentTool(toolName: string, args: Record<string, an
       const data = await askNest({ ...caller, surface: "mcp" }, { channel: args.channel, thread: args.thread, question: args.question, post: args.post === true });
       return { text: askText(data, { nestId: ctx.nestId, baseUrl: ctx.baseUrl }), data };
     } catch (err) {
-      return refusal(err);
+      return refusalOrCredits(err, ctx);
     }
   }
   if (!config.EXPERIMENTAL_AGENT_STREAM) {
@@ -194,6 +202,6 @@ export async function runNestAgentTool(toolName: string, args: Record<string, an
     }
     return toolError(`Unknown tool: ${toolName}`, "VALIDATION_FAILED");
   } catch (err) {
-    return refusal(err);
+    return refusalOrCredits(err, ctx);
   }
 }

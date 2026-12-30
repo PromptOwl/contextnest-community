@@ -173,6 +173,7 @@ export const HISTORICAL_MIGRATIONS = [
   "133_orphan_chat_memberships_again",
   "134_unify_comments",
   "135_node_version_marks",
+  "136_license_cache_credits",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -431,6 +432,7 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
     ALTER TABLE license_cache ADD COLUMN IF NOT EXISTS features_json TEXT;
     ALTER TABLE license_cache ADD COLUMN IF NOT EXISTS gateway_json TEXT;
     ALTER TABLE license_cache ADD COLUMN IF NOT EXISTS own_gateway_json TEXT; -- own-provider key (migration 053)
+    ALTER TABLE license_cache ADD COLUMN IF NOT EXISTS credits_json TEXT; -- owner's credit state (migration 136)
 
     CREATE TABLE IF NOT EXISTS telemetry_events (
       id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

@@ -34,11 +34,13 @@ test.describe('Removed collaborator stays revoked after visibility changes (po-2
     try {
       const widen = await ownerReq.patch(`/nests/${nestId}/visibility`, {
         data: { visibility: 'org' },
+        headers: { 'X-Confirm-Billing': 'true' }, // an org nest makes every account a seat (PO-1868)
       });
       expect(widen.ok()).toBe(true);
 
       const add = await ownerReq.post(`/nests/${nestId}/collaborators`, {
         data: { email: secondaryRole.email, permission: 'read' },
+        headers: { 'X-Confirm-Billing': 'true' },
       });
       expect(add.status()).toBe(201);
       const added = await add.json();
@@ -50,6 +52,7 @@ test.describe('Removed collaborator stays revoked after visibility changes (po-2
 
       const narrow = await ownerReq.patch(`/nests/${nestId}/visibility`, {
         data: { visibility: 'private' },
+        headers: { 'X-Confirm-Billing': 'true' },
       });
       expect(narrow.ok()).toBe(true);
 

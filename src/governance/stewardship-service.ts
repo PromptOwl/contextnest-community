@@ -173,7 +173,7 @@ export async function updateSteward(id: string, update: StewardUpdate): Promise<
       current.user_email,
     ])) as { id: string } | undefined;
     await assertCanGrant([
-      { userId: u?.id, next: stewardClass(role), email: current.user_email, from: stewardClass(current.role) },
+      { userId: u?.id, next: stewardClass(role), email: current.user_email, from: stewardClass(current.role), nestId: current.nest_id },
     ]);
   }
 
@@ -380,7 +380,7 @@ export async function createStewardRecord(params: {
       "SELECT id FROM users WHERE LOWER(email) = LOWER(?)",
       [email],
     ) as { id: string } | undefined;
-    await assertCanGrant([{ userId: userRow?.id, next: stewardClass(user.role ?? "reviewer"), email }]);
+    await assertCanGrant([{ userId: userRow?.id, next: stewardClass(user.role ?? "reviewer"), email, nestId: params.nestId }]);
 
     // Mint an invited placeholder for an unregistered email — mirrors the
     // collaborator/grant/MCP provisioning paths. This gives the steward a real
@@ -1256,14 +1256,16 @@ export async function syncFromConfig(
   const db = getDb();
   let count = 0;
 
-  // Seat check before anything changes (po-1807): a refused sync leaves the roster as it was.
-  // `from` is the person's current steward level here, so re-syncing the same file raises nothing.
+  // PO-1864, po-1807: a steward from the file is a grant like any other. Ask to
+  // confirm a seat and refuse past the plan before anything changes, so a refused
+  // sync leaves the roster as it was. `from` is the person's current steward level
+  // here (unset when they are not on the roster), so re-syncing a file raises nothing.
   const current = (await db.all(
     "SELECT LOWER(user_email) AS email, role FROM stewards WHERE nest_id = ? AND is_active = 1",
     [nestId],
   )) as Array<{ email: string; role: string }>;
   const held = new Map<string, BillingClass>();
-  for (const r of current) if (stewardClass(r.role) === "user") held.set(r.email, "user");
+  for (const r of current) if (held.get(r.email) !== "user") held.set(r.email, stewardClass(r.role));
   const all = [
     ...(config.nest ?? []),
     ...Object.values(config.tags ?? {}).flat(),
@@ -1274,7 +1276,7 @@ export async function syncFromConfig(
     const email = entry.email.toLowerCase();
     const u = (await db.get("SELECT id FROM users WHERE LOWER(email) = ?", [email])) as { id: string } | undefined;
     const raw = (entry.role || "reviewer") as string;
-    changes.push({ userId: u?.id, email, next: stewardClass(raw === "admin" ? "reviewer" : raw), from: held.get(email) ?? "viewer" });
+    changes.push({ userId: u?.id, email, next: stewardClass(raw === "admin" ? "reviewer" : raw), from: held.get(email), nestId });
   }
   await assertCanGrant(changes);
 

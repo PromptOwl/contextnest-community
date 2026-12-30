@@ -154,6 +154,23 @@ describe("the PromptOwl prefix goes on at call time", () => {
     expect(await resolveGatewayModel(own, "claude-sonnet-5")).toBe("claude-sonnet-5");
   });
 
+  it("a key that cannot list now (past its allowance) uses the last list, not a bare name", async () => {
+    const { resolveGatewayModel } = await import("../src/shared/model-credential.js");
+    const key = { ...gw, apiKey: "sk-gw-stale", defaultModel: null };
+    const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ data: [{ id: "default-claude/claude-sonnet-5" }] })),
+    );
+    expect(await resolveGatewayModel(key, "claude-sonnet-5")).toBe("default-claude/claude-sonnet-5");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + 6 * 60_000); // the 5-minute cache is old
+      spy.mockResolvedValue(new Response('{"error":{"type":"budget_exceeded"}}', { status: 429 }));
+      expect(await resolveGatewayModel(key, "claude-sonnet-5")).toBe("default-claude/claude-sonnet-5");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("a gateway that can't list still sends the name", async () => {
     const { resolveGatewayModel } = await import("../src/shared/model-credential.js");
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("down", { status: 503 }));

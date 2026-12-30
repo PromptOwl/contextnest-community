@@ -240,7 +240,7 @@ describe("S1 the welcome email to a new user", () => {
   it("EX-171 context_share_nest with no welcome_email sends the welcome email; email: welcome", async () => {
     const n = await makeNest(priya, "Share over MCP", ["One"]);
     const dana = fresh("dana");
-    const r = await callTool(app, `/nests/${n.id}/mcp`, "context_share_nest", { email: dana }, priya.apiKey);
+    const r = await callTool(app, `/nests/${n.id}/mcp`, "context_share_nest", { email: dana, confirm_billing: true }, priya.apiKey);
     expect(r.isError, r.all).toBe(false);
     expect(r.data?.email).toBe("welcome");
     await welcomeFor(dana, n.name);
@@ -249,7 +249,7 @@ describe("S1 the welcome email to a new user", () => {
   it("EX-172 context_share_nest with welcome_email: false sends no share email; email: not_requested", async () => {
     const n = await makeNest(priya, "Share over MCP unchecked", ["One"]);
     const dana = fresh("dana");
-    const r = await callTool(app, `/nests/${n.id}/mcp`, "context_share_nest", { email: dana, welcome_email: false }, priya.apiKey);
+    const r = await callTool(app, `/nests/${n.id}/mcp`, "context_share_nest", { email: dana, welcome_email: false, confirm_billing: true }, priya.apiKey);
     expect(r.isError, r.all).toBe(false);
     expect(r.data?.email).toBe("not_requested");
     await sleep(QUIET_MS);
@@ -533,7 +533,7 @@ describe("S1 the welcome email to a new user", () => {
     const hire = await jsonRequest(app, "POST", `/nests/${n.id}/hire`, { kind: "key", handle: "scout" }, priya.apiKey);
     expect(hire.status, JSON.stringify(hire.data)).toBe(201);
     const dana = fresh("dana");
-    const r = await callTool(app, `/nests/${n.id}/mcp`, "context_share_nest", { email: dana }, hire.data.api_key);
+    const r = await callTool(app, `/nests/${n.id}/mcp`, "context_share_nest", { email: dana, confirm_billing: true }, hire.data.api_key);
     expect(r.isError).toBe(true);
     expect(r.all).toContain("An agent can't add people to a nest");
     await sleep(QUIET_MS);
