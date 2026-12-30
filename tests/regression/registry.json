@@ -254,7 +254,9 @@
         "ui/src/pages/nest/channels/**",
         "ui/src/components/MentionTextarea.tsx",
         "ui/src/components/MentionInviteHost.tsx",
-        "ui/src/components/nest/NestChatPanel.tsx"
+        "ui/src/components/nest/NestChatPanel.tsx",
+        "ui/src/lib/page-frame.ts",
+        "ui/src/pages/signed-out/**"
       ],
       "unit": [
         "test/chat*.test.ts",
@@ -269,6 +271,7 @@
         "ui/src/lib/chat-*.test.ts",
         "ui/src/lib/channel*.test.ts",
         "ui/src/lib/new-channel.test.ts",
+        "ui/src/lib/page-frame.test.ts",
         "ui/src/lib/one-chat.test.ts",
         "ui/src/lib/mention-*.test.ts",
         "ui/src/lib/comment-mentions.test.ts",

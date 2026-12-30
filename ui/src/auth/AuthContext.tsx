@@ -27,6 +27,7 @@ import { initAnalytics, identifyUser } from "../lib/analytics";
 import { setChannelsOn } from "../lib/queries";
 import { captureOAuthReturn, takeOAuthReturn } from "../lib/oauth-return";
 import { createIdentityTracker, hardReset } from "../lib/identity-switch";
+import { pageFrame, signedOutAddress, startAddress } from "../lib/page-frame";
 
 type AuthMode = "open" | "key" | null;
 type Me = {
@@ -231,7 +232,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
   useEffect(() => {
     // Every path that sets adminStatus lands here, so a switch to another
     // person resets even when the sibling-tab refresh lost the seq race.
-    if (identity.current.seen(adminStatus?.me?.email ?? null)) hardReset(window, "/");
+    if (identity.current.seen(adminStatus?.me?.email ?? null)) hardReset(window, startAddress(window.location.search));
     // Product analytics: tie events to this person by an email hash (no-op
     // when analytics is off); signing out forgets them.
     identifyUser(adminStatus?.me?.email ?? null);
@@ -294,7 +295,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
         setSubagentRunsEnabled(!!h.subagent_runs_enabled);
         // Product analytics, if the operator configured a PostHog project.
         // No-op when the server sends no key (unset, or telemetry switched off).
-        initAnalytics(h.posthog_key, h.posthog_host);
+        initAnalytics(pageFrame.analyticsOff ? null : h.posthog_key, h.posthog_host);
         if (typeof h.subagent_max_depth === "number") setSubagentMaxDepth(h.subagent_max_depth);
         if (typeof h.subagent_max_children === "number") setSubagentMaxChildren(h.subagent_max_children);
 
@@ -364,7 +365,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
       api.invalidateNestReads();
       void refresh().then((s) => {
         // Signed out or switched in that tab: start this one clean too.
-        if (s && identity.current.siblingNeedsReset(s.me?.email ?? null)) hardReset(window, "/");
+        if (s && identity.current.siblingNeedsReset(s.me?.email ?? null)) hardReset(window, startAddress(window.location.search));
       });
     };
     const onVisible = () => {
@@ -403,7 +404,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
         // Someone else was signed in on this page before: reload as this
         // person rather than reuse anything the previous one had open.
         broadcastAuthChange();
-        hardReset(window, "/");
+        hardReset(window, startAddress(window.location.search));
         return;
       }
       if (user) {
@@ -465,10 +466,17 @@ export function AuthProvider({ children }: PropsWithChildren) {
     broadcastAuthChange();
     // A full page load ends every live stream, timer, in-flight read and
     // screen state the signed-out person had (lib/identity-switch.ts).
-    hardReset(window, "/");
+    hardReset(window, startAddress(window.location.search));
   }, [authMode, broadcastAuthChange]);
 
   const isAdmin = !!adminStatus?.me?.is_admin;
+
+  // In a pane, a lost session leaves the page. The app is taken down first, so
+  // no login form shows and nothing of this person's is kept for the next one.
+  const signedOut = signedOutAddress({ frameless: pageFrame.frameless, authMode, sessionKnown: !loading && !error, signedIn: authenticated });
+  useEffect(() => {
+    if (signedOut) window.location.replace(signedOut);
+  }, [signedOut]);
 
   return (
     <AuthContext.Provider
@@ -512,7 +520,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
         logout,
       }}
     >
-      {children}
+      {signedOut ? null : children}
     </AuthContext.Provider>
   );
 }

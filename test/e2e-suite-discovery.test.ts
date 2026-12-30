@@ -73,6 +73,14 @@ describe("e2e suite discovery (adding a suite never edits playwright.config.js)"
     ]);
   });
 
+  it("a suite may ask for accounts of its own", () => {
+    put("chat/chat.spec.js");
+    put("chat/suite.json", JSON.stringify({ accounts: "own" }));
+    expect(discoverSuites(features, { order: [] })[0].runs).toEqual([
+      { file: "chat/chat.spec.js", mode: "serial", enabled: true, independent: true, accounts: "own" },
+    ]);
+  });
+
   it("accepts the suite's regression tags without changing how it runs", () => {
     put("boards/boards.spec.js");
     put("boards/suite.json", JSON.stringify({ tags: ["@area-boards-and-tasks"] }));
@@ -128,6 +136,9 @@ describe("e2e suite discovery (adding a suite never edits playwright.config.js)"
 
     put("bad/suite.json", JSON.stringify({ baseURL: "" }));
     expect(() => discoverSuites(features, { order: [] })).toThrow(/"baseURL" must be an http\(s\) URL/);
+
+    put("bad/suite.json", JSON.stringify({ accounts: "shared" }));
+    expect(() => discoverSuites(features, { order: [] })).toThrow(/"accounts" must be "own"/);
 
     put("bad/suite.json", JSON.stringify({ tags: "@area-boards-and-tasks" }));
     expect(() => discoverSuites(features, { order: [] })).toThrow(/"tags" must be a list of @tags/);

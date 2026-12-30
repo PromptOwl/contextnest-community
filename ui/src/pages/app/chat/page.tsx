@@ -101,10 +101,13 @@ export function ChatHome({ home = false, rail, railCount }: { home?: boolean; ra
   const qc = useQueryClient();
   const summary = useChatSummary();
   const nests = summary.data?.nests ?? [];
-  const [scope, setScopeState] = useState<string>(() => stored(SCOPE_KEY, "all"));
+  // Kept per person: the next one in this window starts from their own.
+  const placeKey = `${PLACE_KEY}:${adminStatus?.me?.email ?? ""}`;
+  const scopeKey = `${SCOPE_KEY}:${adminStatus?.me?.email ?? ""}`;
+  const [scope, setScopeState] = useState<string>(() => stored(scopeKey, "all"));
   const setScope = (s: string) => {
     setScopeState(s);
-    keep(SCOPE_KEY, s);
+    keep(scopeKey, s);
   };
   // Hootie's row shows whenever it is on; with no model key its panel says
   // why (#773 W-3). Home opens on it only when it can answer, or for an admin
@@ -112,7 +115,7 @@ export function ChatHome({ home = false, rail, railCount }: { home?: boolean; ra
   const hootie = hootieEnabled;
   const hootieFirst = hootieAvailable({ hootieEnabled, runnerKeyConfigured, isAdmin });
   const [place, setPlaceState] = useState<ChatPlace | null>(() =>
-    home ? (hootieFirst ? { kind: "hootie" } : null) : stored<ChatPlace | null>(PLACE_KEY, null),
+    home ? (hootieFirst ? { kind: "hootie" } : null) : stored<ChatPlace | null>(placeKey, null),
   );
   const layout = chatHomeLayout(useViewportWidth(), home);
   const [placesOpen, setPlacesOpen] = useState(false);
@@ -120,7 +123,7 @@ export function ChatHome({ home = false, rail, railCount }: { home?: boolean; ra
   const setPlace = (p: ChatPlace) => {
     setPlaceState(p);
     setPlacesOpen(false);
-    if (!home) keep(PLACE_KEY, p);
+    if (!home) keep(placeKey, p);
   };
   // Home: the conversation, with the rail beside it or behind its button.
   const bleed = home ? "" : "-mx-8 -my-6";
@@ -322,7 +325,7 @@ export function ChatHome({ home = false, rail, railCount }: { home?: boolean; ra
   }
 
   return withRail(
-    <div className={cn(bleed, "flex min-h-0 flex-1", home ? "h-full" : "h-[calc(100dvh-65px)]", layout.places === "sheet" && "flex-col")} data-testid="one-chat">
+    <div className={cn(bleed, "flex min-h-0 flex-1", home ? "h-full" : "h-[calc(100dvh-var(--app-header,65px))]", layout.places === "sheet" && "flex-col")} data-testid="one-chat">
       {layout.places === "inline" ? (
         <aside className="w-[16.5rem] shrink-0 border-r bg-muted/20">{list()}</aside>
       ) : (

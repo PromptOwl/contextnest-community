@@ -109,6 +109,8 @@ The in-app **How it works** page (sidebar → Help) is the full tour; **Docs** (
 
 Inside a nest: the document tree, plus **Board** (documents as cards by folder, status or tag), **Graph** (documents, links, tags, stewards), **Definitions** (the nest's glossary), **Workflows** (Beta) and, with team chat on (`TEAM_CHAT_ENABLED`), **Channels** — channels, private channels and direct messages for the nest's people and agents. `Ctrl`/`⌘` `K` searches every nest and document; `?` lists shortcuts.
 
+A desktop program can show **Chat** in a pane of its own window, as a page of its own (a webview, not an iframe): `/chat?frame=none`, or `/nest/<id>/chat?frame=none`, has no rail, header or footer. Documents open in a new window. When nobody is signed in the page loads `/signed-out`, so the program can sign the person in and open Chat again. `analytics=off` in the address sends no product analytics from that page.
+
 ## Connect an agent
 
 Point any agent at `<server>/llms.txt` — it is the complete manual (endpoints, MCP tools, selector grammar). The short version:

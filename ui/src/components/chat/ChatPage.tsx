@@ -21,6 +21,7 @@ import { keyOfConversationId } from "../../lib/chat-live";
 import { channelThreadLink, readChannelDeepLink } from "../../lib/channel-deep-link";
 import { channelLabel, initialChannel } from "../../lib/channels";
 import { paneLayout } from "../../lib/chat-layout";
+import { keepPageFrame } from "../../lib/page-frame";
 import { mentionsForNest, unreadElsewhere } from "../../lib/chat-sidebar";
 import { copyTextWithToast } from "../../lib/clipboard";
 import { keys, reads } from "../../lib/queries";
@@ -312,7 +313,7 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
   const openPin = (pin: PinnedMessage) => jumpTo(channel?.name ?? selected ?? "", pin.message.thread_id, pin.message.id);
   const openSaved = (item: SavedItem) => {
     if (item.nest_id !== nestId) {
-      window.location.assign(item.message.url ?? channelThreadLink(item.nest_id, item.channel, item.thread_id, item.message.id));
+      window.location.assign(keepPageFrame(item.message.url ?? channelThreadLink(item.nest_id, item.channel, item.thread_id, item.message.id), window.location.search));
       return;
     }
     jumpTo(item.channel, item.thread_id, item.message.id);

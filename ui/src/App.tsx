@@ -37,6 +37,7 @@ import { reads } from "./lib/queries";
 import { ANON_USER_ID } from "./lib/constants";
 import { navigateGuarded } from "./lib/nav-guard";
 import { pageviewFor, track } from "./lib/analytics";
+import { keepPageFrame, openLinkOutside, openOutside, pageFrame } from "./lib/page-frame";
 import { deepLinkToRetryAfterSignIn, entryDeepLink, nestIdFromLocation, nestPath, nestViewFromLocation } from "./lib/nest-url";
 import { clearParkedDeepLink, deepLinkToOpenOnReturn, parkDeepLink, takeParkedDeepLink } from "./lib/deep-link-return";
 import { nestPageForPath, nestPageForView, nestPages } from "./lib/nest-pages";
@@ -272,6 +273,11 @@ const NEST_VIEWS = [
 
 type NestScopedView = Extract<View, { page: "nest" | "board" | "ontology-graph" | "definitions" | "workflows" | "structure" | "channels" }>;
 
+/** Chat across nests or one nest's: all that a pane shows (lib/page-frame.ts). */
+const CHAT: View = { page: "dashboard", tab: "chat" };
+const isChat = (view: View) => view.page === "channels" || (view.page === "dashboard" && view.tab === "chat");
+const opensOutside = (view: View) => pageFrame.frameless && !isChat(view);
+
 const isNestScoped = (view: View): view is NestScopedView =>
   NEST_VIEWS.some((v) => v.page === view.page);
 
@@ -328,7 +334,7 @@ export default function App() {
     page: "dashboard",
     // /my-work, /teammates, … open straight onto their page.
     ...(typeof window !== "undefined"
-      ? { tab: appPageIdFromPath(window.location.pathname) ?? DEFAULT_PAGE_ID }
+      ? { tab: pageFrame.frameless ? "chat" : appPageIdFromPath(window.location.pathname) ?? DEFAULT_PAGE_ID }
       : {}),
     // A link to one change in My Work opens it (PO-1825).
     ...(typeof window !== "undefined" && appPageIdFromPath(window.location.pathname) === "my-work"
@@ -342,9 +348,24 @@ export default function App() {
   // unsaved edits answers with its leave dialog instead of losing them. The
   // guard is a no-op anywhere that registered none, so call sites are unchanged.
   const setView = useCallback(
-    (next: View) => navigateGuarded(() => setViewNow(next)),
+    (next: View) => {
+      if (opensOutside(next)) {
+        const { path, qs } = addressOf(next, "");
+        return openOutside(path + qs);
+      }
+      navigateGuarded(() => setViewNow(next));
+    },
     [],
   );
+  // Where an address or a rule leads, with no click behind it: a pane that
+  // cannot show that shows Chat across nests.
+  const arrive = useCallback((next: View) => setView(opensOutside(next) ? CHAT : next), [setView]);
+  useEffect(() => {
+    if (!pageFrame.frameless) return;
+    const events = ["click", "auxclick"] as const;
+    for (const e of events) document.addEventListener(e, openLinkOutside, true);
+    return () => events.forEach((e) => document.removeEventListener(e, openLinkOutside, true));
+  }, []);
   // The view a queue page sits on, for a document opened from it to return to.
   const viewRef = useRef(view);
   viewRef.current = view;
@@ -436,7 +457,9 @@ export default function App() {
   // shipping permission reasoning through the search response.
   const openSearchHit = useCallback(
     async (result: QuickOpenResult) => {
-      const list = await qc.fetchQuery(reads.nestList()).catch(() => null);
+      // A pane opens the hit in a new window, which the browser allows only in
+      // the click itself; its address needs no caps.
+      const list = pageFrame.frameless ? null : await qc.fetchQuery(reads.nestList()).catch(() => null);
       const nestId = result.kind === "nest" ? result.id : result.nest_id!;
       const nest = (list as any)?.nests?.find((n: any) => n.id === nestId);
       const caps = {
@@ -631,7 +654,7 @@ export default function App() {
         // In reader mode a doc link opens INSIDE the docs layout (nav +
         // outline), not the bare document page a collaborator would get.
         if (docId && docId !== "new" && readerMode) {
-          setView({
+          arrive({
             page: "nest",
             nestId: nest.id,
             nestName: nest.name,
@@ -643,7 +666,7 @@ export default function App() {
           return;
         }
         if (docId && docId !== "new") {
-          setView({
+          arrive({
             page: "document",
             nestId: nest.id,
             nestName: nest.name,
@@ -675,7 +698,7 @@ export default function App() {
         // the page state is top-level and would otherwise render the full
         // authoring view). Fall back to the nest page, same as an unknown ?tab.
         if (subPage && isViewBlockedInReaderMode(subPage, readerMode)) {
-          setView({
+          arrive({
             page: "nest",
             nestId: nest.id,
             nestName: nest.name,
@@ -689,7 +712,7 @@ export default function App() {
         // Agents tab (?tab=agents) opens Setup on Agents.
         const movedToSetup = subPage ? retiredNestPageTarget(subPage, params.get("tab")) : undefined;
         if (movedToSetup) {
-          setView({
+          arrive({
             page: "nest",
             nestId: nest.id,
             nestName: nest.name,
@@ -702,7 +725,7 @@ export default function App() {
           return;
         }
         if (subPage) {
-          setView({
+          arrive({
             page: subPage,
             nestId: nest.id,
             nestName: nest.name,
@@ -720,7 +743,7 @@ export default function App() {
           } as View);
           return;
         }
-        setView({
+        arrive({
           page: "nest",
           nestId: nest.id,
           nestName: nest.name,
@@ -773,12 +796,13 @@ export default function App() {
       // Keep the link in the address bar as ?next= (PO-1200): a reload, a new
       // tab or a sign-in that leaves the page still finds it.
       const at = signInAddress(landedOnRef.current);
-      if (at !== "/" && !nextFromSearch(window.location.search)) window.history.replaceState(window.history.state, "", at);
+      if (at !== "/" && !nextFromSearch(window.location.search)) window.history.replaceState(window.history.state, "", keepPageFrame(at, window.location.search));
     }
     landedOnRef.current = null;
   }, [deepLinkProbe.status, loading, authenticated, authMode]);
   useEffect(() => {
-    if (loading || !authenticated) return;
+    // A pane goes only where its own address says.
+    if (loading || !authenticated || pageFrame.frameless) return;
     const back = takeNestReturn() ?? nextFromSearch(window.location.search);
     if (back && isLinkPage(back)) return window.location.assign(back);
     if (!back || nestIdFromLocation()) return;
@@ -826,22 +850,10 @@ export default function App() {
     };
   }, [channelDocKey]);
 
-  // Keep the URL in sync with the current view so documents (and nests) are
-  // shareable — paste the address bar and the recipient lands on the same doc.
-  // The probe above consumes ?nest / ?doc on load, so we must NOT rewrite the
-  // URL while it's still "loading", or we'd clobber the params before it reads
-  // them. ?doc is omitted for unsaved ("new") documents.
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    if (deepLinkProbe.status === "loading") return;
-    // The OAuth authorize page shows the login form at its own URL; rewriting
-    // it would drop the params the reload after sign-in needs.
-    if (isOAuthPath(window.location.pathname)) return;
-    // An unresolved ?nest is dropped from the address bar as soon as its error
-    // screen goes up (CU-wdqcq01e70): leaving it there made every refresh — and
-    // any link copied off that screen — land back on the same dead end. The id
-    // rides in the probe state instead, so "Try again" still has one.
-    const params = new URLSearchParams(window.location.search);
+  // The address of a view. `search` is the query it is written over: what is
+  // not the view's own stays.
+  const addressOf = (view: View, search: string): { path: string; qs: string } => {
+    const params = new URLSearchParams(search);
     // The nest rides in the path (/nest/<id>), never the query — a legacy
     // ?nest= that got us here is dropped once the path form is written.
     params.delete("nest");
@@ -910,10 +922,29 @@ export default function App() {
       if (view.page === "dashboard" && view.tab === "my-work" && view.openReview) params.set("review", myWorkReviewParam(view.openReview));
       else params.delete("review");
     }
-    const qs = params.toString();
+    const query = params.toString();
     const path =
       view.page === "dashboard" ? appPath(view.tab) : nestPath(pathNestId, pathView);
-    const next = path + (qs ? `?${qs}` : "") + window.location.hash;
+    return { path, qs: query ? `?${query}` : "" };
+  };
+
+  // Keep the URL in sync with the current view so documents (and nests) are
+  // shareable — paste the address bar and the recipient lands on the same doc.
+  // The probe above consumes ?nest / ?doc on load, so we must NOT rewrite the
+  // URL while it's still "loading", or we'd clobber the params before it reads
+  // them. ?doc is omitted for unsaved ("new") documents.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (deepLinkProbe.status === "loading") return;
+    // The OAuth authorize page shows the login form at its own URL; rewriting
+    // it would drop the params the reload after sign-in needs.
+    if (isOAuthPath(window.location.pathname)) return;
+    // An unresolved ?nest is dropped from the address bar as soon as its error
+    // screen goes up (CU-wdqcq01e70): leaving it there made every refresh — and
+    // any link copied off that screen — land back on the same dead end. The id
+    // rides in the probe state instead, so "Try again" still has one.
+    const { path, qs } = addressOf(view, window.location.search);
+    const next = path + qs + window.location.hash;
     const current =
       window.location.pathname + window.location.search + window.location.hash;
     const key = historyKey(path, view);
@@ -1032,7 +1063,7 @@ export default function App() {
       isNestScoped(view) &&
       isViewBlockedInReaderMode(view.page, readerMode)
     ) {
-      setView({
+      arrive({
         page: "nest",
         nestId: view.nestId,
         nestName: view.nestName,
@@ -1218,7 +1249,9 @@ export default function App() {
     // opened directly (a bookmark, a reload, the first page after sign-in)
     // has none, and the first move away would reuse it, so Back left the app
     // (W-12).
-    const withNestCaps = (nestId: string, open: (caps: { isOwner: boolean; isAnonOwned: boolean }) => void) => {
+    const withNestCaps = (nestId: string, open: (caps: { isOwner: boolean; isAnonOwned: boolean }) => void, toChat = false) => {
+      // As in openSearchHit: a new window opens in the click, and needs no caps.
+      if (pageFrame.frameless && !toChat) return open({ isOwner: false, isAnonOwned: false });
       if (needsViewStamp(window.history.state)) {
         window.history.replaceState(viewRef.current, "", window.location.href);
       }
@@ -1257,6 +1290,7 @@ export default function App() {
       openChannel: (nestId, nestName, channel, thread, message) =>
         withNestCaps(nestId, (caps) =>
           setView({ page: "channels", nestId, nestName, ...caps, channel: channel ?? undefined, thread: thread ?? undefined, message: (thread && message) || undefined }),
+          true,
         ),
       // Home rail (PO-1628): a decision opens its nest's Stream; a task its
       // card on that nest's Board (EX-31).
@@ -1418,7 +1452,7 @@ export default function App() {
     if (wasLoggedIn) {
       // Not a navigation the user can be asked about — the session it belonged
       // to is already gone, so it skips the leave guard.
-      setViewNow({ page: "dashboard" });
+      setViewNow(pageFrame.frameless ? CHAT : { page: "dashboard" });
     }
   }, [currentUserEmail]);
 
@@ -1621,7 +1655,7 @@ export default function App() {
   const withSidebar =
     (authenticated || authMode !== "key") &&
     (inNest || view.page === "dashboard" || view.page === "docs");
-  const showSidebar = withSidebar && (!docSidebarCollapsed || docSidebarDrawer);
+  const showSidebar = withSidebar && !pageFrame.frameless && (!docSidebarCollapsed || docSidebarDrawer);
   // The left column is mounted whenever showSidebar is set, but on a phone it
   // is display:none until the drawer opens.
   const sidebarOnScreen = showSidebar && (isDesktop || docSidebarDrawer);
@@ -1686,7 +1720,8 @@ export default function App() {
       )}
       // --hootie-inset: the open Hootie panel's width on wide screens, so the
       // page sits beside it instead of under it (HootiePanel sets it).
-      style={{ ...readerBrandVars, paddingRight: "var(--hootie-inset, 0px)" }}
+      // --app-header: a pane has none, so Chat takes its height too.
+      style={{ ...readerBrandVars, ...(pageFrame.frameless ? { "--app-header": "0px" } : {}), paddingRight: "var(--hootie-inset, 0px)" }}
     >
       {/* The sidebar is a full-height column beside the whole shell — header
           included — with the brand at its top, so header and rail read as one
@@ -1804,6 +1839,7 @@ export default function App() {
       {/* `contents`: a sticky child only sticks within its parent's box, and
           <header> is exactly one row tall — so the row below must have the
           page column as its containing block, not the header. */}
+      {!pageFrame.frameless && (
       <header className="contents">
         {/* The divider sits under the top row, not under the tabs — the tab
             row reads as part of the page below it, not a second bar. */}
@@ -2116,6 +2152,7 @@ export default function App() {
           </div>
         )}
       </header>
+      )}
 
       {/* Content */}
       {/* <main> owns page padding for every view — page roots must not add
@@ -2171,7 +2208,7 @@ export default function App() {
               Try again
             </Button>
             <Button onClick={() => setDeepLinkProbe({ status: "missing" })}>
-              Back to dashboard
+              {pageFrame.frameless ? "Back to Chat" : "Back to dashboard"}
             </Button>
           </div>
         </div>
@@ -2555,7 +2592,7 @@ export default function App() {
           block — so the version line held Save and Discard off the bottom of
           the window at full scroll. The build version is a footnote; a write
           action reaching the edge of the screen is not. */}
-      {view.page !== "document" && view.page !== "channels" && (
+      {view.page !== "document" && view.page !== "channels" && !pageFrame.frameless && (
         readerBrand ? (
           <ReaderBrandFooter branding={readerBrand} className={`${shellWidth} mt-auto`} />
         ) : (

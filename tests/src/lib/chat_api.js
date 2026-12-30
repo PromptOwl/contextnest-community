@@ -18,6 +18,7 @@
  *   POST /nests/:id/nodes/:node/annotations              { body } → { thread, comment_id }
  *   POST /nests/:id/nodes/:node/annotations/:t/comments  { body } → { comment_id }
  *   POST /nests/:id/conversations                        { members } → { conversation }
+ *   GET  /me/chat/unread                                 → { nests } (kept by the server for 30 s)
  */
 
 import CollaboratorsApi from './collaborators_api.js';
@@ -76,6 +77,18 @@ class ChatApi extends CollaboratorsApi {
   /** Start (or find) a dm / group with these people → its node id. */
   async conversation(nestId, members) {
     return (await this.expectOk('POST', `/nests/${nestId}/conversations`, { members })).conversation.id;
+  }
+
+  /**
+   * The ids of the nests that Chat across nests lists for this person. For
+   * polling: suites that run side by side share an account and its read limit,
+   * so a 429 is "not known yet" ([]), and any other refusal is an error.
+   */
+  async chatNests() {
+    const r = await this.request('GET', '/me/chat/unread');
+    if (r.status === 429) return [];
+    if (!r.ok) throw new Error(`GET /me/chat/unread → HTTP ${r.status}`);
+    return r.data.nests.map((n) => n.nest_id);
   }
 }
 
