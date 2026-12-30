@@ -542,6 +542,8 @@ Rename a nest and/or change its description.
 ```
 Both fields optional; only the ones present change. `description: null` or `""` clears it. A new `name` re-derives the nest's slug, so it must contain a letter or number and not collide with another nest of the same owner (`400`). Shared collaborators with write access get `403` — renaming changes user-visible URLs. Returns `{ "nest": { ... } }`.
 
+`visibility` is not accepted here: including it returns `400` pointing to `PATCH /nests/:id/visibility`, without changing the nest (including any `name` or `description` sent alongside it). Use that dedicated route to change visibility; making a nest public also requires `acknowledge_public: true`. Hootie's system nest retains its specific “can't be shared” refusal when widening is requested.
+
 ### DELETE `/nests/:nestId`
 Owner only. Permanent — documents, versions and governance state all go.
 

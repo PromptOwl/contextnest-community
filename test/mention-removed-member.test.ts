@@ -98,12 +98,18 @@ describe("a chat container opens only to someone still in the nest (PO-1726)", (
     expect(await notices(mallory.email)).toEqual([doc.data.node.id]);
   });
 
-  it("a reader who reaches a public nest only through its visibility is not told about a channel's mentions (review of #753)", async () => {
+  it("EX-2 PO-1835 a reader who reaches a public nest only through its visibility is not told about a channel's mentions (review of #753)", async () => {
     const { app, owner, dana, nestId } = await setup();
     await resetAuthRateLimit();
     const visitor = await registerUser(app, "visitor@elsewhere.test", "Vera Visitor");
-    const pub = await jsonRequest(app, "PATCH", `/nests/${nestId}`, { visibility: "public" }, owner.apiKey);
-    expect(pub.status, JSON.stringify(pub.data)).toBeLessThan(300);
+    const pub = await jsonRequest(app, "PATCH", `/nests/${nestId}/visibility`, { visibility: "public", acknowledge_public: true }, owner.apiKey);
+    expect(pub.status, JSON.stringify(pub.data)).toBe(200);
+    expect(pub.data.visibility).toBe("public");
+    const persisted = await jsonRequest(app, "GET", `/nests/${nestId}`, undefined, owner.apiKey);
+    expect(persisted.status).toBe(200);
+    expect(persisted.data.nest.visibility).toBe("public");
+    const visitorRead = await jsonRequest(app, "GET", `/nests/${nestId}`, undefined, visitor.apiKey);
+    expect(visitorRead.status).toBe(200);
     const ch = await jsonRequest(app, "POST", `/nests/${nestId}/channels`, { name: "general-chat" }, dana.apiKey);
     expect(ch.status, JSON.stringify(ch.data)).toBeLessThan(300);
     const { canOpenNode } = await import("../src/governance/mention-notify.js");

@@ -32,6 +32,47 @@ describe("PATCH /nests/:nestId", () => {
 
   afterAll(() => env.cleanup());
 
+  it.each(["public", "org", "private", null, false, "", "invalid", 0, {}])(
+    "EX-1 PO-1835 rejects visibility %j and points to the visibility route without changing the nest",
+    async (visibility) => {
+      const before = await jsonRequest(app, "GET", `/nests/${aliceNestId}`, undefined, alice.apiKey);
+      expect(before.status).toBe(200);
+
+      const result = await jsonRequest(
+        app,
+        "PATCH",
+        `/nests/${aliceNestId}`,
+        { visibility },
+        alice.apiKey,
+      );
+
+      expect(result.status, JSON.stringify(result.data)).toBe(400);
+      expect(result.data.error).toContain("PATCH /nests/:id/visibility");
+      const after = await jsonRequest(app, "GET", `/nests/${aliceNestId}`, undefined, alice.apiKey);
+      expect(after.status).toBe(200);
+      expect(after.data.nest).toEqual(before.data.nest);
+    },
+  );
+
+  it("EX-1 PO-1835 rejects visibility and a rename atomically", async () => {
+    const before = await jsonRequest(app, "GET", `/nests/${aliceNestId}`, undefined, alice.apiKey);
+    expect(before.status).toBe(200);
+
+    const result = await jsonRequest(
+      app,
+      "PATCH",
+      `/nests/${aliceNestId}`,
+      { name: "Must Not Rename", description: "Must not change", visibility: "public" },
+      alice.apiKey,
+    );
+
+    expect(result.status, JSON.stringify(result.data)).toBe(400);
+    expect(result.data.error).toContain("PATCH /nests/:id/visibility");
+    const after = await jsonRequest(app, "GET", `/nests/${aliceNestId}`, undefined, alice.apiKey);
+    expect(after.status).toBe(200);
+    expect(after.data.nest).toEqual(before.data.nest);
+  });
+
   it("renames the nest, recomputes the slug", async () => {
     const { status, data } = await jsonRequest(
       app,

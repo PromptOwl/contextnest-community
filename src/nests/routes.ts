@@ -711,10 +711,15 @@ nestRoutes.patch("/:nestId", async (c) => {
     description?: string | null;
     visibility?: unknown;
   }>();
-  // Visibility is set at PATCH /nests/:id/visibility; on Hootie's system nest
-  // a widening asked for here is refused, never a silent 200 (rollup 6 W-7).
-  if (body.visibility !== undefined && body.visibility !== "private") {
-    await (await import("./system-nest-guard.js")).assertNotSystemNest(nestId, "share");
+  // Reject before renaming so a mixed request cannot partially apply. Keep
+  // Hootie's more specific refusal when someone tries to share its system nest.
+  if (Object.prototype.hasOwnProperty.call(body, "visibility")) {
+    if (body.visibility !== "private") {
+      await (await import("./system-nest-guard.js")).assertNotSystemNest(nestId, "share");
+    }
+    throw new ValidationError(
+      "Use PATCH /nests/:id/visibility to change nest visibility.",
+    );
   }
   const nest = await renameNest(nestId, {
     name: body.name,
