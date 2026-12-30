@@ -47,7 +47,7 @@ export function PinsButton({ nestId, channel, onOpen }: { nestId: string; channe
                       <span className="text-muted-foreground">{relTime(p.message.created_at)}</span>
                       <span className="ml-auto text-muted-foreground">pinned by {p.pinned_by_name}</span>
                     </span>
-                    <span className="mt-0.5 line-clamp-2 block text-sm">{plainExcerpt(p.message.body, [{ email: p.message.author, name: p.message.author_name }])}</span>
+                    <span className="mt-0.5 line-clamp-2 block text-sm">{plainExcerpt(p.message.body, [{ email: p.message.author, name: p.message.author_name }]) || p.message.attachments?.map((f) => f.name).join(", ")}</span>
                   </button>
                 </li>
               );

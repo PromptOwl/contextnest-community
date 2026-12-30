@@ -18,6 +18,8 @@ import { timeLabel } from "../../lib/chat-grouping";
 import { tombstoneLine } from "../../lib/chat-messages";
 import { formatServerDate } from "../../lib/dates";
 import { ArtifactCards } from "../ArtifactCards";
+import { MessageAttachments } from "./MessageAttachments";
+import { useChannelNav } from "./channel-nav";
 import { HootieCard } from "../HootieCard";
 import { Avatar, MessageBody } from "./MessageBody";
 import { WORKING_LINE } from "../../../../src/hootie/partial-markdown";
@@ -61,6 +63,7 @@ export const MessageRow = forwardRef<HTMLDivElement, MessageRowProps>(function M
   { message, first, last, actions = [], highlight, onOpenNode, children, editing, onSaveEdit, onCancelEdit, className, testId },
   ref,
 ) {
+  const nestId = useChannelNav()?.nestId;
   const deleted = message.deleted === true;
   const who = authorOf(message);
   const post = isPost(message) ? message : null;
@@ -153,6 +156,7 @@ export const MessageRow = forwardRef<HTMLDivElement, MessageRowProps>(function M
             )}
           </>
         )}
+        {!deleted && nestId && !!message.attachments?.length && <MessageAttachments nestId={nestId} files={message.attachments} />}
         {!deleted && <ArtifactCards cards={message.cards} />}
         {!deleted && message.confirm && <ChannelConfirm confirm={message.confirm} askedBy={who.onBehalfOf} />}
         {!deleted && message.shaped?.kind === "shaped" && <HootieCard card={message.shaped} />}

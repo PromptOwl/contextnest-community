@@ -36,6 +36,21 @@ class ChatPage {
     this.error = page.getByTestId('chat-error');
     this.mentionPicker = page.getByTestId('mention-picker');
 
+    // Attachments on the channel's own composer (PO-2017).
+    this.composerInput = this.channelComposer.locator('textarea');
+    this.sendButton = this.channelComposer.getByTestId('chat-send');
+    this.attachButton = this.channelComposer.getByTestId('chat-attach');
+    this.attachInput = this.channelComposer.getByTestId('chat-attach-input');
+    this.attachChips = this.channelComposer.getByTestId('chat-attach-chip');
+    this.attachError = this.channelComposer.getByTestId('chat-attach-error');
+    /** Every sent file on screen, whichever message it is under. */
+    this.sentAttachments = page.getByTestId('message-attachments').getByTestId('message-attachment');
+
+    /** The dialog a click on a sent file opens. */
+    this.preview = page.getByTestId('attachment-preview');
+    this.previewDownload = this.preview.getByTestId('attachment-download');
+    this.previewClose = this.preview.getByRole('button', { name: 'Close' });
+
     // What must be gone after PO-1790.
     this.threadPane = page.getByTestId('chat-thread');
     this.threadSheet = page.getByTestId('chat-thread-sheet');
@@ -62,6 +77,24 @@ class ChatPage {
 
   async openReplyLink(nestId, channel, threadId, messageId) {
     await this.page.goto(this.replyLink(nestId, channel, threadId, messageId));
+  }
+
+  /**
+   * Choose files in the channel's composer, without the system file dialog.
+   * @param {{ name: string, mimeType: string, buffer: Buffer } | Array<{ name: string, mimeType: string, buffer: Buffer }>} files
+   */
+  async attach(files) {
+    await this.attachInput.setInputFiles(files);
+  }
+
+  /** Take a chosen file off the message, before it is sent. */
+  async removeAttachment(name) {
+    await this.attachChips.filter({ hasText: name }).getByTestId('chat-attach-remove').click();
+  }
+
+  /** The button on a sent file that opens its preview. */
+  previewButton(name) {
+    return this.sentAttachments.getByRole('button', { name: `Preview ${name}`, exact: true });
   }
 
   // ── One post and its thread ────────────────────────────────────────────

@@ -18,7 +18,7 @@ import { meChatRoutes, messageLookupRoutes } from "./channels/message-routes.js"
 import { messageHitsForDocumentSearch } from "./channels/message-search.js";
 // Team chat harness C2 (PO-1197): conversations, channel membership, chat
 // settings/presence/typing/events, /me/chat.
-import { channelMembershipRoutes, chatRoutes, conversationRoutes, meChatRoutes as meTeamChatRoutes } from "./chat/routes.js";
+import { channelMembershipRoutes, chatFileMaxRequestBytes, chatFileTooLargeMessage, chatRoutes, conversationRoutes, meChatRoutes as meTeamChatRoutes } from "./chat/routes.js";
 import { nestChatEnabled } from "./chat/settings.js";
 import { conversationIdOf, hiddenContainersFor, isContainerMember, isPrivateContainer } from "./chat/containers.js";
 import { cardRoutes } from "./stream/card-routes.js";
@@ -878,6 +878,7 @@ export function createApp(): Hono<AuthEnv> {
   // caps enforced in the handler), and so does the PDF upload route (up to
   // PDF_MAX_MB, enforced again in its handler) — the global cap is untouched.
   const ASSET_UPLOAD_PATH = /^\/nests\/[^/]+\/assets\/?$/;
+  const CHAT_FILE_PATH = /^\/nests\/[^/]+\/chat\/attachments\/?$/;
   app.use("*", async (c, next) => {
     const lenStr = c.req.header("Content-Length");
     if (lenStr) {
@@ -885,8 +886,10 @@ export function createApp(): Hono<AuthEnv> {
       const isPost = c.req.method === "POST";
       const isPdf = isPost && PDF_UPLOAD_PATH.test(c.req.path);
       const isOffice = isPost && OFFICE_UPLOAD_PATH.test(c.req.path);
-      const cap =
-        isPost && ASSET_UPLOAD_PATH.test(c.req.path)
+      const isChatFile = isPost && CHAT_FILE_PATH.test(c.req.path);
+      const cap = isChatFile
+        ? Math.max(config.MAX_BODY_BYTES, chatFileMaxRequestBytes())
+        : isPost && ASSET_UPLOAD_PATH.test(c.req.path)
           ? Math.max(config.MAX_BODY_BYTES, ASSET_MAX_REQUEST_BYTES)
           : isPdf
             ? Math.max(config.MAX_BODY_BYTES, pdfMaxRequestBytes())
@@ -901,7 +904,9 @@ export function createApp(): Hono<AuthEnv> {
               ? pdfTooLargeMessage(len)
               : isOffice
                 ? officeTooLargeMessage(len)
-                : `Request body too large (${len} bytes, max ${cap})`,
+                : isChatFile
+                  ? chatFileTooLargeMessage()
+                  : `Request body too large (${len} bytes, max ${cap})`,
           },
           413,
         );
@@ -4122,11 +4127,11 @@ export function createApp(): Hono<AuthEnv> {
     // refused earlier, by the capability gate.
     //   POST /nests/:id/conversations[/:cid/(read|leave|members)]
     //   POST /nests/:id/channels/:name/(members|join|leave|private)
-    //   POST|PATCH /nests/:id/chat/(settings|presence|typing)
+    //   POST|PATCH /nests/:id/chat/(settings|presence|typing|attachments)
     const isChatAction =
       c.req.method !== "GET" &&
       (parts[1] === "conversations" ||
-        (parts[1] === "chat" && parts.length === 3 && ["settings", "presence", "typing"].includes(parts[2])) ||
+        (parts[1] === "chat" && parts.length === 3 && ["settings", "presence", "typing", "attachments"].includes(parts[2])) ||
         (parts.length === 4 && parts[1] === "channels" && ["members", "join", "leave", "private"].includes(parts[3])));
     // Remember this / correct (team chat C6, PO-1199): admitted at read tier
     // so a read-only member reaches the service and is told to ask a writer

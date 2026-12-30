@@ -12,6 +12,7 @@ import { nowExpr } from "../db/sql.js";
 import * as versions from "../governance/version-service.js";
 import { isChannelNode } from "../channels/channel-node.js";
 import { reactionsFor } from "../channels/message-extras.js";
+import { attachmentsFor, bindAttachments, type AttachmentBinding } from "../chat/attachments.js";
 import { engineCache } from "../nodes/engine.js";
 import { createNode, updateNode, bodyOnly } from "../nodes/service.js";
 import { isPublicReader } from "../shared/access.js";
@@ -187,7 +188,15 @@ export async function listThreads(
   }
   // A channel keeps a deleted message's place; on a document it is gone, and a
   // thread with nothing left goes with it.
-  if (nodeId.startsWith("nodes/conversations/") || (await isChannelNode(nestId, nodeId))) return threads;
+  if (nodeId.startsWith("nodes/conversations/") || (await isChannelNode(nestId, nodeId))) {
+    // Only someone added to the nest can open a message's files, so only they
+    // are told of them: a share on the channel node shows its text alone.
+    if (opts.viaView) {
+      const files = await attachmentsFor(threads.flatMap((t) => t.comments.map((c) => c.id)));
+      for (const t of threads) for (const c of t.comments) c.attachments = files.get(c.id) ?? [];
+    }
+    return threads;
+  }
   return threads
     .map((t) => ({ ...t, comments: t.comments.filter((c) => !c.deleted) }))
     .filter((t) => t.comments.length > 0);
@@ -201,13 +210,16 @@ export async function createThread(
   /** Caller attribution for the opening message (§9.4) — the agent label a
    *  channel timeline shows. A label, never an identity. */
   client?: ClientMetadata,
+  /** Files the opening message takes (a chat message only: annotations/routes.ts). */
+  files?: AttachmentBinding,
 ): Promise<AnnotationThread> {
   const body = (input.body ?? "").trim();
-  if (!body) {
+  if (!body && !files?.ids.length) {
     throw new Error("comment body is required");
   }
   const db = getDb();
   const id = uuid();
+  const commentId = uuid();
   const anchor = clampAnchor(input.anchor);
   const snapshot =
     input.snapshotVersion ?? (await versions.getApprovedVersion(nestId, nodeId)) ?? null;
@@ -232,8 +244,9 @@ export async function createThread(
     await tx.run(
       `INSERT INTO annotation_comments (id, thread_id, author, body, created_at, client_json)
        VALUES (?, ?, ?, ?, ${nowMsExpr(db)}, ?)`,
-      [uuid(), id, authorEmail, body, serializeClient(client)],
+      [commentId, id, authorEmail, body, serializeClient(client)],
     );
+    if (files) await bindAttachments(tx, { nestId, nodeId, commentId }, files);
   });
 
   return rowToThread((await getThreadRow(id))!);
@@ -267,9 +280,11 @@ export async function addComment(
   /** See createThread. */
   client?: ClientMetadata,
   commentId: string = uuid(),
+  /** See createThread. */
+  files?: AttachmentBinding,
 ): Promise<AnnotationThread> {
   const trimmed = (body ?? "").trim();
-  if (!trimmed) {
+  if (!trimmed && !files?.ids.length) {
     throw new Error("comment body is required");
   }
   await getScopedThreadRow(threadId, nestId, nodeId);
@@ -281,6 +296,7 @@ export async function addComment(
        VALUES (?, ?, ?, ?, ${nowMsExpr(db)}, ?)`,
       [commentId, threadId, authorEmail, trimmed, serializeClient(client)],
     );
+    if (files) await bindAttachments(tx, { nestId, nodeId, commentId }, files);
     // A reply on a resolved thread reopens it (the Google Docs / GitHub rule):
     // someone still has something to say, so it belongs back in the open list
     // and the rail, not folded under "Resolved". Done here rather than in a

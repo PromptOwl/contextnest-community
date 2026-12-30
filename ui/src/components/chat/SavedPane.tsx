@@ -69,7 +69,7 @@ export function SavedPane({ onOpen, onClose }: { onOpen: (item: SavedItem) => vo
                       <span className="text-sm font-medium">{who.name}</span>
                       <span className="text-xs text-muted-foreground">{relTime(item.message.created_at)}</span>
                     </span>
-                    <span className="line-clamp-2 block text-sm text-foreground/90">{plainExcerpt(item.message.body, [{ email: item.message.author, name: item.message.author_name }])}</span>
+                    <span className="line-clamp-2 block text-sm text-foreground/90">{plainExcerpt(item.message.body, [{ email: item.message.author, name: item.message.author_name }]) || item.message.attachments?.map((f) => f.name).join(", ")}</span>
                   </button>
                   <button type="button" onClick={() => void unsave(item)} aria-label="Unsave" title="Unsave" className="mt-2 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 hover:bg-muted hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100" data-testid="saved-remove">
                     <BookmarkX className="h-3.5 w-3.5" aria-hidden />

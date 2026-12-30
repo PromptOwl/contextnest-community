@@ -188,7 +188,7 @@ import { ASK_NEST_TOOL, askReadOnlyRefusal, isNestAgentTool, runNestAgentTool } 
 import { dropReservedAgent } from "../agents/reserved.js";
 import { isHireTool, runHireTool } from "./hire-tools.js";
 import { channelsHint } from "./channel-tools.js";
-import { channelIdFor, channelPostRefusal, isChannelDoc, isNestMember, parseChannelName } from "../channels/channel-service.js";
+import { channelIdFor, channelPostRefusal, filesText, isChannelDoc, isNestMember, parseChannelName } from "../channels/channel-service.js";
 import { messageClient } from "../channels/message-meta.js";
 import { fanOutPostedMessage, mentionsLine } from "../channels/post-message.js";
 import { inviteFields, inviteOfferLine } from "../mentions/invite-offer.js";
@@ -3268,7 +3268,7 @@ async function runTool(
       );
       const messagesText = messageHits?.length
         ? `\n\nChannel messages matching "${query}" (${messageHits.length}):\n${messageHits
-            .map((m) => `- **${m.actor.label}** in #${m.channel} (${m.created_at}) [thread ${m.thread_id}; message ${m.message_id}]: ${m.excerpt}`)
+            .map((m) => `- **${m.actor.label}** in #${m.channel} (${m.created_at}) [thread ${m.thread_id}; message ${m.message_id}]: ${m.excerpt}${filesText(m.attachments)}`)
             .join("\n")}`
         : "";
       if (count === 0)

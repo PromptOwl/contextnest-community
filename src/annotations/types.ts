@@ -32,6 +32,7 @@ export interface AnnotationAnchor {
 }
 
 import type { ReactionView } from "../channels/message-extras.js";
+import type { MessageAttachment } from "../chat/attachments.js";
 
 export interface AnnotationComment {
   id: string;
@@ -50,6 +51,8 @@ export interface AnnotationComment {
   /** Reactions on this comment, as the viewer sees them (po-1223). Absent for
    *  someone who reads the nest only through its visibility. */
   reactions?: ReactionView[];
+  /** The files on a chat message, for nest members only (po-2017). */
+  attachments?: MessageAttachment[];
 }
 
 export type ThreadStatus = "open" | "resolved";

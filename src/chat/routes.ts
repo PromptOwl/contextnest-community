@@ -24,6 +24,8 @@
  *     GET   /presence                       → { active: [...] }
  *     POST  /presence { status?, client? }  → { ok, expires_in }
  *     POST  /typing { conversation }        → { ok }
+ *     POST  /attachments?conversation=<id>  → 201 { attachment }               (whoever may post there; PO-2017)
+ *     GET   /attachments/:id                → the file                         (whoever may read its conversation)
  *     GET   /events                         → text/event-stream
  *
  *   /me/chat                                meChatRoutes
@@ -38,14 +40,21 @@
  * gate still refuses read-only keys), and license-gates them like channels.
  * Each handler checks its own rule through the service, as MCP does.
  */
+import { createReadStream } from "node:fs";
+import { stat } from "node:fs/promises";
+import { Readable } from "node:stream";
 import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import type { AuthEnv } from "../auth/middleware.js";
 import { config } from "../config.js";
 import { isChatMember, resolveNestAccess } from "../shared/access.js";
 import { resolveCallerEmail } from "../governance/access-guard.js";
 import { attributeRequest } from "../shared/client-metadata.js";
 import { NotFoundError, ValidationError } from "../shared/errors.js";
-import { isNestMember } from "../channels/channel-service.js";
+import { channelPostRefusal, isNestMember } from "../channels/channel-service.js";
+import { parseByteRange } from "../nests/asset-routes.js";
+import { IMAGE_MAX_BYTES, chatFileType, readUploadRequest, supportedTypes } from "../nodes/upload-service.js";
+import { attachmentPath, inlineDisposition, saveAttachment, sentAttachment } from "./attachments.js";
 import { messageClient, displayNames } from "../channels/message-meta.js";
 import {
   addConversationMember,
@@ -66,7 +75,7 @@ import { agentRuns } from "../agents/runs.js";
 import { chatUnreadSummary } from "./unread.js";
 import { mayHearChat } from "../me/work-events.js";
 import { serveEventStream } from "../shared/event-stream.js";
-import { tryConsume } from "../shared/rate-limit.js";
+import { retryAfterSeconds, tryConsume } from "../shared/rate-limit.js";
 
 /** Unread summaries one person may ask for per minute. */
 const UNREAD_BUDGET = { max: 60, windowMs: 60_000 };
@@ -217,6 +226,82 @@ chatRoutes.post("/typing", async (c) => {
     return c.json({ error: "Too many typing signals." }, 429, { "Retry-After": "5" });
   }
   return c.json({ ok: true });
+});
+
+// ─── files on messages (PO-2017) ────────────────────────────────────────
+
+/** Files one person may upload per minute. */
+const UPLOAD_BUDGET = { max: 30, windowMs: 60_000 };
+
+/** The largest upload request: the biggest file allowed, plus its framing. */
+export function chatFileMaxRequestBytes(): number {
+  return Math.max(config.VIDEO_MAX_BYTES, config.PDF_MAX_BYTES, IMAGE_MAX_BYTES) + 1024 * 1024;
+}
+
+export function chatFileTooLargeMessage(): string {
+  return `The file is too large. Allowed: ${supportedTypes(["image", "video", "pdf"])}.`;
+}
+
+// The conversation is in the address, not the body, so access is settled
+// before a file is read. The file belongs to nobody's message until a post or
+// reply names it (annotations/routes.ts).
+chatRoutes.post(
+  "/attachments",
+  (c, next) => bodyLimit({ maxSize: chatFileMaxRequestBytes(), onError: (c) => c.json({ error: chatFileTooLargeMessage() }, 413) })(c, next),
+  async (c) => {
+    const who = await member(c);
+    const nodeId = (c.req.query("conversation") ?? "").trim();
+    if (!nodeId) throw new ValidationError("conversation is required — a channel node id or a conversation id.");
+    if (!(await canReadContainer(who.nestId, nodeId, who.userId, who.userEmail))) throw new NotFoundError("Conversation not found");
+    const refusal = await channelPostRefusal(who.nestId, nodeId, who.userId, who.userEmail);
+    if (refusal) return c.json({ error: refusal.error }, refusal.status);
+    const bucket = `chat-upload:${who.userId}`;
+    if (!tryConsume(bucket, UPLOAD_BUDGET)) {
+      return c.json({ error: "Too many uploads — wait a moment and try again." }, 429, { "Retry-After": String(retryAfterSeconds(bucket, UPLOAD_BUDGET)) });
+    }
+    const { upload } = await readUploadRequest(c, "chat");
+    const attachment = await saveAttachment({ nestId: who.nestId, nodeId, userId: who.userId }, { ...upload, type: chatFileType(upload) });
+    return c.json({ attachment }, 201);
+  },
+);
+
+// One answer for every reason a file can't be opened: unknown, not sent yet,
+// its message deleted, or the caller is not in its conversation. Access is
+// checked on every request, so the browser must ask again each time
+// (`no-cache`), never `immutable` as the nest's assets are.
+chatRoutes.get("/attachments/:id", async (c) => {
+  const who = await caller(c);
+  const file = (await isNestMember(who.nestId, who.userId)) ? await sentAttachment(who.nestId, param(c, "id")) : undefined;
+  if (!file || !(await canReadContainer(who.nestId, file.node_id, who.userId, who.userEmail))) throw new NotFoundError("Attachment not found");
+  const path = attachmentPath(who.nestId, file);
+  const size = await stat(path).then((s) => s.size, () => null);
+  if (size === null) throw new NotFoundError("Attachment not found");
+  // The bytes behind an id never change.
+  const etag = `"${file.id}"`;
+  const headers: Record<string, string> = {
+    "Content-Type": file.type,
+    "Content-Disposition": inlineDisposition(file.name),
+    "Content-Security-Policy": "sandbox",
+    "X-Content-Type-Options": "nosniff",
+    "Cache-Control": "private, no-cache",
+    Vary: "Authorization, Cookie",
+    "Accept-Ranges": "bytes",
+    ETag: etag,
+  };
+  const known = c.req.header("If-None-Match")?.split(",").map((t) => t.trim());
+  if (known?.some((t) => t === etag || t === "*")) return c.body(null, 304, headers);
+  const ifRange = c.req.header("If-Range");
+  const range = ifRange && ifRange !== etag ? null : parseByteRange(c.req.header("Range"), size);
+  if (range === "unsatisfiable") return c.body(null, 416, { ...headers, "Content-Range": `bytes */${size}` });
+  const { start, end } = range ?? { start: 0, end: size - 1 };
+  const out = {
+    ...headers,
+    "Content-Length": String(end - start + 1),
+    ...(range ? { "Content-Range": `bytes ${start}-${end}/${size}` } : {}),
+  };
+  const status = range ? 206 : 200;
+  if (c.req.method === "HEAD" || size === 0) return c.body(null, status, out);
+  return c.body(Readable.toWeb(createReadStream(path, { start, end })) as ReadableStream<Uint8Array>, status, out);
 });
 
 chatRoutes.get("/events", async (c) => {

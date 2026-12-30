@@ -14,7 +14,7 @@
  * A TOMBSTONE, never a removed row: the body is blanked, `deleted_at` /
  * `deleted_by` / `deleted_reason` are set, and the thread, its other
  * messages and the message's place in the timeline are kept. Its mention
- * rows, reactions, pins and saves go at once, so it leaves My Work and
+ * rows, reactions, files, pins and saves go at once, so it leaves My Work and
  * search; its edit history is deleted with it.
  */
 import { mentionInviteOffer, type InviteOffer } from "../mentions/invite-offer.js";
@@ -45,6 +45,7 @@ import {
 } from "./message-access.js";
 import { displayNames, namedActor, normHandle, resolveBodyMentions } from "./message-meta.js";
 import type { MentionOutcome } from "./post-message.js";
+import { dropAttachments } from "../chat/attachments.js";
 
 /** The longest message body an edit may store. */
 export const MAX_MESSAGE_LENGTH = 20_000;
@@ -210,7 +211,7 @@ export async function deleteMessage(caller: ActingCaller, channel: unknown | nul
   const moderator = !author && (await isModerator(caller));
   if (!author && !moderator) throw new ForbiddenError("Only the person who wrote a message, or a nest owner or admin, can delete it.");
   const db = getDb();
-  await db.transaction(async (tx) => {
+  const removeFiles = await db.transaction(async (tx) => {
     await tx.run(
       `UPDATE annotation_comments SET body = '', deleted_at = ${nowMsExpr(db)}, deleted_by = ?, deleted_reason = ? WHERE id = ?`,
       [caller.userEmail, moderator ? "moderation" : "author", located.row.id],
@@ -223,7 +224,9 @@ export async function deleteMessage(caller: ActingCaller, channel: unknown | nul
     // The inbox rows its @mentions raised name the thread, never the text
     // (mention-notify.ts; the excerpt goes only into email and connector
     // deliveries, which are already sent).
+    return dropAttachments(tx, caller.nestId, located.row.id);
   });
+  await removeFiles();
   // Cold start story 3 (PO-1551, EX-17): a card made from this message is withdrawn.
   await (await import("./suggestion-card.js")).withdrawCardsFrom(caller.nestId, located.node.id, located.row.id, caller.userEmail);
   const row = (await db.get(

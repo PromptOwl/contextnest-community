@@ -2177,6 +2177,34 @@ export async function uploadAsset(nestId: string, file: File) {
   return data as { file: string; url: string; markdown: string };
 }
 
+/** A file on a chat message (PO-2017). */
+export interface ChatAttachment {
+  id: string;
+  name: string;
+  /** MIME type. */
+  type: string;
+  /** Bytes. */
+  size: number;
+}
+
+/** Where a sent file opens, for the people in its conversation. */
+export const chatAttachmentUrl = (nestId: string, id: string) => `/nests/${nestId}/chat/attachments/${encodeURIComponent(id)}`;
+
+/** Upload a file for a message in this channel or conversation (its node id).
+ *  It is on no message until a post or reply names it. */
+export async function uploadChatAttachment(nestId: string, conversation: string, file: File): Promise<ChatAttachment> {
+  const form = new FormData();
+  form.append("file", file);
+  const res = await fetch(`/nests/${nestId}/chat/attachments?conversation=${encodeURIComponent(conversation)}`, {
+    method: "POST",
+    body: form,
+    credentials: "include",
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Upload failed: ${res.status}`);
+  return data.attachment as ChatAttachment;
+}
+
 /** Nest-wide shape that rides along with a folder-scoped listing. */
 export interface NestCensus {
   total: number;
@@ -3371,6 +3399,8 @@ export async function createAnnotation(
     body: string;
     anchor?: AnnotationAnchor | null;
     snapshotVersion?: number | null;
+    /** Uploaded files to send with a chat message (PO-2017). */
+    attachments?: string[];
   },
 ) {
   return request<{ thread: AnnotationThread; comment_id?: string; mentions?: PostedMention[] }>(
@@ -3434,10 +3464,11 @@ export async function replyAnnotation(
   nodeId: string,
   threadId: string,
   body: string,
+  attachments?: string[],
 ) {
   return request<{ thread: AnnotationThread; comment_id?: string; mentions?: PostedMention[] }>(
     `/nests/${nestId}/nodes/${nodeId}/annotations/${threadId}/comments`,
-    { method: "POST", body: JSON.stringify({ body }) },
+    { method: "POST", body: JSON.stringify({ body, attachments }) },
   );
 }
 
@@ -3536,6 +3567,8 @@ export interface ChannelMessage {
   cards?: ArtifactCard[];
   /** Every `@name` in the body, in order (not in code spans). */
   mentions?: ChannelMention[];
+  /** Its files (PO-2017). */
+  attachments?: ChatAttachment[];
   // ── C1 (PO-1196): what a person can do to one message ──
   reactions?: MessageReaction[];
   pinned?: boolean;
