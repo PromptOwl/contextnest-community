@@ -316,13 +316,14 @@ export default function App() {
     docStreamEnabled,
     agentStreamEnabled,
     surfacesEnabled,
+    sharedDeployment,
     emailConfigured,
     loading,
     error,
     logout,
   } = useAuth();
   // What gates an app page (meta.visible). Superadmin is never open mode.
-  const pageCaps = { isAdmin, isSuperadmin: isAdmin && authMode !== "open", mcpOauthEnabled, docStreamEnabled, surfacesEnabled };
+  const pageCaps = { isAdmin, isSuperadmin: isAdmin && authMode !== "open", mcpOauthEnabled, docStreamEnabled, surfacesEnabled, sharedDeployment };
   const [view, setViewNow] = useState<View>(() => ({
     page: "dashboard",
     // /my-work, /teammates, … open straight onto their page.

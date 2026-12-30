@@ -163,7 +163,7 @@ export function CollaboratorManager({
   useEffect(() => {
     if (!adding) personInput.current?.focus();
   }, [adding]);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<React.ReactNode>(null);
   // The welcome email (Email a nest): asked for per add, then what happened.
   const [welcome, setWelcome] = useState<WelcomeEmailChoice>(DEFAULT_WELCOME_CHOICE);
   const [inviteReviewer, setInviteReviewer] = useState(false);
@@ -261,7 +261,12 @@ export function CollaboratorManager({
       await loadCollaborators();
       onChanged();
     } catch (err: any) {
-      setError(err?.message || "Failed to add collaborator");
+      setError(err?.body?.canManageSubscription === true ? (
+        <>
+          {err.message}{" "}
+          <a href="/subscription" className="font-medium underline underline-offset-2">Open Subscription</a>
+        </>
+      ) : err?.message || "Failed to add collaborator");
     } finally {
       setAdding(false);
     }

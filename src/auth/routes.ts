@@ -281,6 +281,8 @@ async function provisionPromptowlUser(
   setSessionCookie(c, sessionId);
   // Round 8: a sealed-nest owner hears about every single-sign-on session.
   signInAlertSoon(user!.id, "sso", c.req.header("User-Agent"));
+  const { syncHostedTeam } = await import("./hosted-subscription.js");
+  await syncHostedTeam(user.id, user.email).catch(() => undefined);
 
   return { ok: true, user, isAdmin, claimBlocked };
 }
@@ -393,6 +395,8 @@ authRoutes.post("/register", async (c) => {
   // the Connect modal via /auth/keys.
   const sessionId = await createSession(userId, c.req.header("User-Agent"));
   setSessionCookie(c, sessionId);
+  const { syncHostedTeam } = await import("./hosted-subscription.js");
+  await syncHostedTeam(userId, email).catch(() => undefined);
 
   return c.json(
     {
@@ -511,6 +515,8 @@ authRoutes.post("/login", async (c) => {
   setSessionCookie(c, sessionId);
   // Round 8: a sealed-nest owner hears about a password sign-in from a first-time device.
   signInAlertSoon(user.id, "password", c.req.header("User-Agent"));
+  const { syncHostedTeam } = await import("./hosted-subscription.js");
+  await syncHostedTeam(user.id, user.email).catch(() => undefined);
 
   return c.json({
     user: {
@@ -1188,8 +1194,10 @@ authRoutes.get("/sso", async (c) => {
   }
   if (!result.ok) return ssoError("sign_in_restricted");
 
-  // Success — session cookie set by the helper; land on the app home.
-  return c.redirect("/", 302);
+  // Success — session cookie set by the helper. Team checkout asks to land
+  // on Subscription; every other sign-in still lands on the app home.
+  const next = c.req.query("next") === "/subscription" ? "/subscription" : "/";
+  return c.redirect(next, 302);
 });
 
 // GET /auth/admin-status — does this server have an admin? Who am I?

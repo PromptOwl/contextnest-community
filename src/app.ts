@@ -53,6 +53,7 @@ import { emailPublicRoutes, emailMeRoutes, emailAccountRoutes } from "./email-ne
 import { serviceDeskRoutes } from "./email-nest/service-desk-routes.js";
 import { peopleRoutes } from "./nests/people-routes.js";
 import { teamRoutes } from "./governance/team-routes.js";
+import { hostedSubscriptionRoutes } from "./auth/hosted-subscription-routes.js";
 import { listVisibleNests } from "./nests/service.js";
 import { listMyDrafts } from "./governance/version-service.js";
 import { streamForCaller } from "./governance/stream-read.js";
@@ -203,6 +204,7 @@ import {
   AppError,
   ValidationError,
   VaultBusyError,
+  HostedInviteError,
   PlanLimitError,
   BillingConfirmError,
   CodedError,
@@ -2821,6 +2823,10 @@ export function createApp(): Hono<AuthEnv> {
   app.use("/teams", flexAuthMiddleware);
   app.route("/teams", teamRoutes);
 
+  app.use("/hosted-subscription/*", flexAuthMiddleware);
+  app.use("/hosted-subscription", flexAuthMiddleware);
+  app.route("/hosted-subscription", hostedSubscriptionRoutes);
+
   // People directory — the suggestions the add-a-person pickers autocomplete
   // against. Global like /teams (the answer spans every nest and team the
   // caller reaches), and scoped to what the caller already works with inside
@@ -4892,6 +4898,11 @@ export function createApp(): Hono<AuthEnv> {
       return c.json({ error: busy.message }, 503, {
         "Retry-After": String(busy.retryAfterSeconds),
       });
+    }
+    if (err instanceof HostedInviteError) {
+      const userId = (c as any).get?.("userId");
+      const email = userId ? await resolveCallerEmail(userId).catch(() => undefined) : undefined;
+      return c.json(err.forCaller(email), err.full ? 402 : 409);
     }
     if (err instanceof PlanLimitError) {
       // Only the license owner can change the plan; everyone else is told who to ask.

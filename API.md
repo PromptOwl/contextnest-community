@@ -1464,6 +1464,16 @@ Auth is the shared session/key auth. Management is gated by the caller's role on
 
 A team-shared nest also appears on each member's dashboard (`GET /nests`) with their role, so they can open it and act per their role.
 
+### Hosted subscription (`/hosted-subscription`)
+
+On a shared deployment (`SHARED_DEPLOYMENT=true`) PromptOwl holds the hosted Free and Team seats. These routes 404 on a self-hosted server.
+
+- **GET `/hosted-subscription`** — the caller's hosted plan → `{ plan, ownerEmail, seatsAllowed, seatsUsed, members, canManage }`. Free is 10 seats. Team uses the paid seat count. A Team owner or member can read it. After Team checkout, PromptOwl SSO can land the buyer on `/subscription` with `next=/subscription`.
+- **POST `/hosted-subscription/members`** — `{ "email" }` add a person. Team owner only. Uses one paid seat. Then the local Hosted Team roster is synced.
+- **DELETE `/hosted-subscription/members`** — `{ "email" }` remove a person. Team owner only. The owner cannot be removed.
+
+A billed grant on a Team owner's nest is refused unless that person is on the subscription. On Free, a new billed person is refused once that owner's nests already have 10 billed users.
+
 ### PromptOwl team import (`/teams/promptowl/*`)
 
 Copy the teams the caller owns in PromptOwl into this server. Both routes are capped at 10 requests per IP per 15 minutes.
