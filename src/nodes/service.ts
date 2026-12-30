@@ -128,6 +128,7 @@ import { getDb } from "../db/client.js";
 import type { Querier } from "../db/adapter.js";
 import { ANON_USER_ID, MAX_FOLDER_DEPTH } from "../shared/constants.js";
 import { withNodeWriteLock, nodeWriteKey } from "../shared/node-write-lock.js";
+import { restoreHiddenLinks } from "./hidden-links.js";
 import { folderOfId, folderPathOf } from "../shared/node-id.js";
 import {
   ensureNodeIndex,
@@ -3412,6 +3413,12 @@ export async function updateNode(
       if (isArchived(node)) {
         throw new ValidationError("This document is archived. Restore it first.");
       }
+      const linkSource = { nestId, id: nodeId, userEmail, version: Number(node.frontmatter.version) || null };
+      const usedLinks = new Set<number>();
+      patch = { ...patch,
+        ...(patch.content !== undefined ? { content: await restoreHiddenLinks(patch.content, node.body || "", linkSource, usedLinks) } : {}),
+        ...(patch.append !== undefined ? { append: await restoreHiddenLinks(patch.append, node.body || "", linkSource, usedLinks) } : {}),
+      };
       // The exact stored bytes, for undoing a PDF replace whose second write
       // fails (see stagePdfImport).
       const priorRaw = node.rawContent;

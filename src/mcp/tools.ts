@@ -180,7 +180,7 @@ import { MEMORY_RULE_TOOL_NAMES, runMemoryTool as runMemoryRulesTool } from "./m
 import { CONVERT_TOOL, CONVERT_TOOL_DEFINITION, runConvertTool } from "./convert-tool.js";
 import { linkedNodes, linkedNodesProse } from "../nodes/wiki-embeds.js";
 import { batchedBodyGate, linkedReader, resolveLlmBody, servedBodyFor } from "../nodes/served-body.js";
-import { maskUnopenableLinks } from "../site/markdown.js";
+import { projectHiddenLinks } from "../nodes/hidden-links.js";
 import { isMessageTool, runMessageTool } from "./message-tools.js";
 import { messageHitsForDocumentSearch } from "../channels/message-search.js";
 import { isMemoryTool, runMemoryTool } from "./memory-tools.js";
@@ -3596,9 +3596,19 @@ async function runTool(
           : "";
       // Open the links in place (PO-1855): the same answer as the page's embeds.
       const linked = args.include_links === true ? await linkedNodes(nestId, body, ctx, linkedReader(ctx)) : null;
-      // A link to what the caller can't open says so, never its label.
-      const mask = (s: string) => (linked?.hidden.size ? maskUnopenableLinks(s, (t) => !linked.hidden.has(t)) : s);
-      body = mask(body);
+      // Default reads have the same non-disclosure guarantee as include_links.
+      const source = { nestId, id: node.id, userEmail, version: served!.version };
+      const editable = ctx.capability !== "read" && (await stewardship.canUserEdit(nestId, node.id, userEmail)).allowed;
+      const readLink = linkedReader(ctx);
+      const projectedBody = await projectHiddenLinks(served!.body, source, readLink, editable);
+      body = served!.whole
+        ? await projectHiddenLinks(body, source, readLink)
+        : projectedBody;
+      if (linked) {
+        for (const item of linked.links) {
+          item.body = await projectHiddenLinks(item.body, { ...source, id: item.id, version: item.version }, readLink, item.can_edit);
+        }
+      }
       return {
         text: `${meta}\n\n---\n\n${body || "(no content)"}${summaries && `\n\n---\n\n${summaries}`}${linked ? `\n\n---\n\n${linkedNodesProse(linked)}` : ""}`,
         // `body` is the served one, not node.body — under stewardship that is
@@ -3624,7 +3634,7 @@ async function runTool(
           },
           // The body alone: the text above carries an approved version's whole
           // stored file, and `ctx pull` writes this one into a document.
-          body: mask(served!.body),
+          body: projectedBody,
           ...fields,
           ...(hasRelations
             ? {
@@ -4376,9 +4386,9 @@ async function runTool(
             { conflict: true, current_version: err.currentVersion },
           );
         }
-        // Roster / date / priority / parent refusals: a typed tool error the
+        // Roster / date / priority / parent and hidden-reference refusals: a typed tool error the
         // agent can read, the same sentence REST answers 400 with.
-        if (err instanceof ValidationError) {
+        if (err instanceof ValidationError || err instanceof ConflictError) {
           return toolError(err.message, "VALIDATION_FAILED");
         }
         throw err;

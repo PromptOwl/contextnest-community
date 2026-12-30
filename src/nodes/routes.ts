@@ -19,6 +19,7 @@ import { attributeRequest, readClient } from "../shared/client-metadata.js";
 import { convertSelection, undoConvert } from "./convert.js";
 import { linkedNode } from "./wiki-embeds.js";
 import { linkedReader } from "./served-body.js";
+import { projectHiddenLinks } from "./hidden-links.js";
 import { trackEvent } from "../telemetry/tracker.js";
 import { getDb } from "../db/client.js";
 import * as versions from "../governance/version-service.js";
@@ -207,7 +208,21 @@ async function rawArtifact(
     return c.html(AWAITING_REVIEW_HTML, 404);
   }
   if (run.version === null || run.version === servedVersion) return null;
-  return rawNodeBody(c, { ...response, content: run.html }, undefined);
+  const projected = { ...response, content: run.html };
+  await projectResponseLinks(c, nestId, nodeId, userEmail, projected);
+  return rawNodeBody(c, projected, undefined);
+}
+
+/** Project only after the route has selected the version it will serve. */
+async function projectResponseLinks(c: any, nestId: string, id: string, userEmail: string, response: any, raw?: string) {
+  const { versions: versionManager } = await engineCache.get(nestId);
+  const ctx = { nestId, userId: c.get("userId"), userEmail, versionManager, capability: c.get("keyCapability") };
+  const source = { nestId, id, userEmail, version: response.version ?? null };
+  const editable = ctx.capability !== "read" && (await stewardship.canUserEdit(nestId, id, userEmail)).allowed;
+  const read = linkedReader(ctx, { ownDraft: true });
+  response.content = await projectHiddenLinks(response.content ?? "", source, read, editable);
+  // Stored frontmatter is also emitted by format=raw&frontmatter=1.
+  return raw === undefined ? undefined : await projectHiddenLinks(raw, source, read);
 }
 
 // GET /nests/:nestId/nodes?type=&tag=&status=&limit=
@@ -643,6 +658,7 @@ nodeRoutes.get("/:nodeId{.+}/embed", async (c) => {
   // context_get's read, plus the person's own working draft, as the page shows it.
   const embed = await linkedNode(nestId, c.req.param("nodeId")!, ctx, linkedReader(ctx, { ownDraft: true }));
   if (!embed) throw new NotFoundError("Not found");
+  embed.body = await projectHiddenLinks(embed.body, { nestId, id: embed.id, userEmail: ctx.userEmail, version: embed.version }, linkedReader(ctx, { ownDraft: true }), embed.can_edit);
   return c.json({ embed });
 });
 
@@ -924,6 +940,7 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
         if (last) response.last_edit = versions.toLastEdit(last);
         else delete response.last_edit;
       }
+      approvedRaw = (await projectResponseLinks(c, nestId, nodeId, userEmail, response, approvedRaw))!;
       if (isRawFormat(c)) {
         if (response.type === ARTIFACT_NODE_TYPE) {
           const ran = await rawArtifact(c, nestId, nodeId, userId, userEmail, response, approved);
@@ -992,6 +1009,7 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
     nestId,
     nodeId,
   );
+  const projectedRaw = await projectResponseLinks(c, nestId, nodeId, userEmail, response, node.rawContent);
   if (isRawFormat(c)) {
     if (response.type === ARTIFACT_NODE_TYPE) {
       const ran = await rawArtifact(c, nestId, nodeId, userId, userEmail, response, node.frontmatter?.version ?? null);
@@ -1000,7 +1018,7 @@ nodeRoutes.get("/:nodeId{.+}", async (c) => {
     // node.rawContent is the exact stored bytes (readDocument and the
     // drift-path loadLatestApprovedNode both come through parseDocument),
     // so frontmatter=1 prepends the block exactly as stored.
-    return rawNodeBody(c, response, node.rawContent);
+    return rawNodeBody(c, response, projectedRaw);
   }
   if (isMarkdownFormat(c)) {
     return c.body(nodeAsMarkdown(response, nodeId), 200, {
@@ -1077,8 +1095,10 @@ nodeRoutes.patch("/:nodeId{.+}", async (c) => {
       authorEmail,
       { baseUrl: requestBaseUrl(c.req.url) },
     );
+    const response = (await withComputedFields(nestId, [toNodeResponse(node)]))[0];
+    await projectResponseLinks(c, nestId, node.id, authorEmail, response);
     return c.json({
-      node: (await withComputedFields(nestId, [toNodeResponse(node)]))[0],
+      node: response,
       version,
       review,
       org_contribution: true,
@@ -1183,8 +1203,10 @@ nodeRoutes.patch("/:nodeId{.+}", async (c) => {
     client,
   });
 
+  const response = (await withComputedFields(nestId, [toNodeResponse(node)]))[0];
+  await projectResponseLinks(c, nestId, node.id, authorEmail, response);
   return c.json({
-    node: (await withComputedFields(nestId, [toNodeResponse(node)]))[0],
+    node: response,
     version: responseVersion,
     ...review,
     ...webLinkFields(c, nestId, node.id),

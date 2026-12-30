@@ -15,10 +15,12 @@ import * as versions from "../governance/version-service.js";
 import { approvedOnlyFor, canReadNode, seesOwnDraft } from "../governance/access-guard.js";
 import { ownsWorkingDraft } from "../governance/org-contribution.js";
 import { isStewardshipEnabled } from "../nests/service.js";
-import { isPublicReader } from "../shared/access.js";
+import { isPublicReader, resolveNestAccess } from "../shared/access.js";
+import { resolveNodeGrant } from "../governance/grants-service.js";
 import { isHeadlessIdentity } from "../auth/headless.js";
 import { getNodeForCaller } from "./service.js";
 import type { ReadLinked } from "./wiki-embeds.js";
+import { projectHiddenLinks } from "./hidden-links.js";
 
 /** Who is reading, and where the call records what it served. */
 export interface BodyReadContext {
@@ -71,7 +73,11 @@ export async function resolveLlmBody(
   node: ContextNode,
   gate?: BatchedBodyGate,
 ): Promise<string | null> {
-  const body = (await resolveLlmBodyGated(ctx, node, gate))?.text ?? null;
+  const got = await resolveLlmBodyGated(ctx, node, gate);
+  const body = got === null ? null : await projectHiddenLinks(got.text, {
+    nestId: ctx.nestId, id: node.id, userEmail: ctx.userEmail,
+    version: ctx.servedVersions?.get(node.id) ?? null,
+  }, linkedReader(ctx));
   if (body !== null) ctx.servedBytes?.set(node.id, Buffer.byteLength(body, "utf8"));
   return body;
 }
@@ -142,6 +148,10 @@ export async function servedBodyFor(
  *  embed also shows a person their own working draft, as the page does. */
 export function linkedReader(ctx: BodyReadContext, opts: { ownDraft?: boolean } = {}): ReadLinked {
   return async (id) => {
+    // Internal link reads have no REST middleware. An ungoverned nest's
+    // canReadNode assumes that outer gate ran; reproduce it for scoped guests.
+    const access = await resolveNestAccess(ctx.nestId, ctx.userId);
+    if (access.permission === "none" && !(await resolveNodeGrant(ctx.nestId, ctx.userId, id))) return null;
     let node: ContextNode;
     try {
       node = await getNodeForCaller(ctx.nestId, { id }, ctx.userId, ctx.userEmail);
@@ -167,6 +177,10 @@ async function resolveLlmBodyGated(
   node: ContextNode,
   gate?: BatchedBodyGate,
 ): Promise<{ text: string; whole: boolean } | null> {
+  if (!gate?.accessChecked) {
+    const access = await resolveNestAccess(ctx.nestId, ctx.userId);
+    if (access.permission === "none" && !(await resolveNodeGrant(ctx.nestId, ctx.userId, node.id))) return null;
+  }
   // Enforce the SAME per-node access gate as the REST retrieval path. This was
   // missing here — MCP callers bypassed canUserAccess and could read every
   // approved node's body regardless of document/tag/steward scope. Route through

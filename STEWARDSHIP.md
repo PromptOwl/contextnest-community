@@ -34,6 +34,8 @@ A member whose access is read only (a `read` collaborator, a team viewer, a nest
 
 They see the draft when they can edit the document (a `write` grant, or an editor or reviewer steward row on it), or when the draft is their own proposal. An ungoverned nest has no approval, so a view-only member reads the working copy there.
 
+Reading or editing a document does not grant access to its linked items. REST document and embed bodies and MCP document retrieval hide an inaccessible wikilink's title and id. Editors receive an opaque hidden-link reference, so saving other text preserves the original stored link without revealing it. Keep that reference intact, or remove it to delete the link deliberately; reload before saving if the server reports an invalid or out-of-date hidden-link reference. Authorized readers still see the real link. See API.md, “Linked-item privacy”, for the client round-trip contract.
+
 > **Authors can't approve their own work.** Even a reviewer-level steward can't approve a version they themselves authored. Separation of duties, enforced server-side. The one exception is the nest owner while `allow_self_approve` is on (below).
 
 > **The nest owner always approves other people's work.** With no delegated stewards the owner is the implicit reviewer, so a governed nest works the day review is turned on. `allow_self_approve` only decides whether the owner may also approve their **own** submissions.
