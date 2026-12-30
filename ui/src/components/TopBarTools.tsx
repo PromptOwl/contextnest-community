@@ -153,7 +153,7 @@ export function TopBarTools({
             data-testid="top-bar-views"
           >
             <LayoutGrid className="h-4 w-4 shrink-0" aria-hidden />
-            <span className="hidden whitespace-nowrap bar-md:inline">{activeLabel ?? "Views"}</span>
+            <span className={cn("hidden whitespace-nowrap", currentNodeId ? "bar-2xl:inline" : "bar-md:inline")}>{activeLabel ?? "Views"}</span>
             <ChevronDown className="h-3.5 w-3.5 opacity-60" aria-hidden />
           </Button>
         </DropdownMenuTrigger>
@@ -275,7 +275,7 @@ export function TopBarTools({
           data-testid="top-bar-new-document"
         >
           <Plus className="h-4 w-4 shrink-0" aria-hidden />
-          <span className="hidden whitespace-nowrap bar-lg:inline">New document</span>
+          <span className={cn("hidden whitespace-nowrap", currentNodeId ? "bar-2xl:inline" : "bar-lg:inline")}>New document</span>
         </Button>
       )}
       {/* The open document's edit actions (Publish, Save draft, Submit) land
