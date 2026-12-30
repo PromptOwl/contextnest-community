@@ -50,6 +50,8 @@ class ChatPage {
     this.preview = page.getByTestId('attachment-preview');
     this.previewDownload = this.preview.getByTestId('attachment-download');
     this.previewClose = this.preview.getByRole('button', { name: 'Close' });
+    this.previewTitle = this.preview.getByRole('heading');
+    this.previewSize = this.preview.locator('p');
 
     // What must be gone after PO-1790.
     this.threadPane = page.getByTestId('chat-thread');

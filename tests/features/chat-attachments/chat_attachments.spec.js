@@ -71,7 +71,7 @@ test.describe('Chat: files on a message', { tag: ['@regression', '@area-agent-te
     }
     const share = await api.grant(nest.id, secondaryRole.email, 'read');
     expect(share.ok, `share: HTTP ${share.status}`).toBe(true);
-    for (const name of ['ops', 'design', 'drafts', 'pictures', 'papers']) await api.ensureChannel(nest.id, name);
+    for (const name of ['ops', 'design', 'drafts', 'pictures', 'papers', 'clips']) await api.ensureChannel(nest.id, name);
     await api.post(nest.id, 'ops', 'Post the chart here please');
     const [first] = (await api.timeline(nest.id, 'ops')).posts;
     if (!EXPECTED && !Array.isArray(first.attachments)) skipReason = 'The server under test has no chat attachments yet (PO-2017).';
@@ -205,6 +205,7 @@ test.describe('Chat: files on a message', { tag: ['@regression', '@area-agent-te
     const url = page.url();
 
     for (const close of ['Escape', 'Close']) {
+      await page.setViewportSize({ width: close === 'Escape' ? 1280 : 390, height: 900 });
       await open.click();
       await expect(chat.preview).toBeVisible();
       await expect(chat.preview).toHaveAttribute('role', 'dialog');
@@ -216,6 +217,19 @@ test.describe('Chat: files on a message', { tag: ['@regression', '@area-agent-te
       await expect(chat.previewDownload).toBeVisible();
       await expect(chat.previewDownload).toHaveAttribute('href', address);
       await expect(chat.previewDownload).toHaveAttribute('download');
+      // EX-6 / EX-7: metadata stays left, actions stay right, even on a phone.
+      await expect(chat.previewTitle).toHaveText(file.name);
+      await expect(chat.previewSize).toContainText(/\d/);
+      const [dialog, title, size, download, dismiss] = await Promise.all(
+        [chat.preview, chat.previewTitle, chat.previewSize, chat.previewDownload, chat.previewClose].map((locator) => locator.boundingBox()),
+      );
+      expect(title.x + title.width).toBeLessThanOrEqual(download.x);
+      expect(size.x + size.width).toBeLessThanOrEqual(download.x);
+      expect(download.x + download.width).toBeLessThanOrEqual(dismiss.x);
+      expect(dismiss.x - download.x - download.width).toBeLessThanOrEqual(12);
+      expect(dismiss.x + dismiss.width).toBeLessThanOrEqual(dialog.x + dialog.width);
+      expect(dialog.x + dialog.width - dismiss.x - dismiss.width).toBeLessThanOrEqual(20);
+      expect(Math.abs(download.y + download.height / 2 - dismiss.y - dismiss.height / 2)).toBeLessThan(2);
 
       if (close === 'Escape') await page.keyboard.press('Escape');
       else await chat.previewClose.click();
@@ -229,11 +243,17 @@ test.describe('Chat: files on a message', { tag: ['@regression', '@area-agent-te
 
   test('CN-CHATFILE-004 EX-5 a click on a sent image opens a preview dialog over the chat, and no new tab opens', { tag: ['@po-2017'] }, async ({ secondary_user }) => {
     await secondary_user.initialize();
-    await checkPreview(secondary_user, { channel: 'pictures', file: { name: 'photo.png', mimeType: 'image/png', buffer: PNG }, element: 'img' });
+    await checkPreview(secondary_user, { channel: 'pictures', file: { name: 'a-long-photo-name-that-must-not-push-the-preview-actions-offscreen.png', mimeType: 'image/png', buffer: PNG }, element: 'img' });
   });
 
   test('CN-CHATFILE-005 EX-5 a click on a sent PDF opens a preview dialog over the chat, and no new tab opens', { tag: ['@po-2017'] }, async ({ secondary_user }) => {
     await secondary_user.initialize();
     await checkPreview(secondary_user, { channel: 'papers', file: { name: 'brief.pdf', mimeType: 'application/pdf', buffer: PDF }, element: 'iframe' });
+  });
+
+  test('CN-CHATFILE-006 EX-6 video preview keeps file details left and Download then Close right', { tag: ['@po-2017'] }, async ({ secondary_user }) => {
+    await secondary_user.initialize();
+    // Only the header layout is under test, not codec support or playback.
+    await checkPreview(secondary_user, { channel: 'clips', file: { name: 'clip.mp4', mimeType: 'video/mp4', buffer: Buffer.alloc(64) }, element: 'video' });
   });
 });

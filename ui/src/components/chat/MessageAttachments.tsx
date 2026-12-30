@@ -72,29 +72,33 @@ function Preview({ file, url }: { file: ChatAttachment; url: string }) {
         requestAnimationFrame(() => closeRef.current?.focus());
       }}
     >
-      <div className="flex min-w-0 items-center gap-2 pr-8">
-        <DialogTitle className="min-w-0 truncate text-sm leading-5" title={file.name}>
-          {file.name}
-        </DialogTitle>
-        <DialogDescription className="shrink-0 text-xs">{formatBytes(file.size)}</DialogDescription>
-        <DialogClose asChild>
-          <Button
-            ref={closeRef}
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="ml-auto h-7 w-7 shrink-0"
-            aria-label="Close"
-          >
-            <X className="h-4 w-4" aria-hidden />
+      <div className="flex min-w-0 items-center justify-between gap-3">
+        <div className="min-w-0 flex-1 text-left">
+          <DialogTitle className="truncate text-sm leading-5" title={file.name}>
+            {file.name}
+          </DialogTitle>
+          <DialogDescription className="text-xs">{formatBytes(file.size)}</DialogDescription>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <Button asChild variant="outline" size="sm" className="h-7">
+            <a href={url} download={file.name} data-testid="attachment-download">
+              <Download className="mr-1.5 h-3.5 w-3.5" aria-hidden />
+              Download
+            </a>
           </Button>
-        </DialogClose>
-        <Button asChild variant="outline" size="sm" className="ml-auto h-7 shrink-0">
-          <a href={url} download={file.name} data-testid="attachment-download">
-            <Download className="mr-1.5 h-3.5 w-3.5" aria-hidden />
-            Download
-          </a>
-        </Button>
+          <DialogClose asChild>
+            <Button
+              ref={closeRef}
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="h-7 w-7"
+              aria-label="Close"
+            >
+              <X className="h-4 w-4" aria-hidden />
+            </Button>
+          </DialogClose>
+        </div>
       </div>
       {isImage(file) ? (
         <img src={url} alt={file.name} className="mx-auto max-h-[78vh] max-w-full object-contain" />
