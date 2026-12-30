@@ -343,6 +343,9 @@ export async function assertCanGrant(changes: GrantChange[]): Promise<void> {
   if (ent.maxUsers != null && after.users > ent.maxUsers && after.users > before.users) {
     throw new PlanLimitError("users", ent.maxUsers, planLimitMessage("users", ent.maxUsers, "owner"));
   }
+
+  const { assertHostedCanGrant } = await import("./hosted-subscription.js");
+  await assertHostedCanGrant(raises);
 }
 
 /**
@@ -424,6 +427,8 @@ export function planLimitMessage(
 
 /** The plan-limit text for the person who asked (REST 402 and MCP PLAN_LIMIT). */
 export async function planLimitText(err: PlanLimitError, userId: string | null | undefined): Promise<string> {
+  // Hosted limits belong to the subscription, not the server license.
+  if (err.scope === "hosted") return err.message;
   const audience = !userId
     ? "member"
     : (await isLicenseOwnerUser(userId).catch(() => false))

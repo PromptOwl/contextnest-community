@@ -7294,6 +7294,22 @@ export const decideForgetDigest = (nestId: string, requestId: string, approveLin
 /** A superadmin who isn't a member asks the nest's owner for access (EX-1.26, EX-4.2). */
 export const askMemoryAccess = (nestId: string) => request<{ asked: boolean; owner_name: string | null; text: string }>(memoryPath(nestId, "/ask-access"), { method: "POST", body: "{}" });
 
+export type HostedSubscription = {
+  canBuyTeam?: boolean;
+  plan: "free" | "team";
+  ownerEmail: string;
+  seatsAllowed: number;
+  seatsUsed: number;
+  members: string[];
+  canManage: boolean;
+};
+
+export const getHostedSubscription = () => request<HostedSubscription>("/hosted-subscription");
+export const addHostedSubscriptionMember = (email: string) =>
+  request<HostedSubscription>("/hosted-subscription/members", { method: "POST", body: JSON.stringify({ email }) });
+export const removeHostedSubscriptionMember = (email: string) =>
+  request<HostedSubscription>("/hosted-subscription/members", { method: "DELETE", body: JSON.stringify({ email }) });
+
 export const getControlRoomMemory = (filter?: string) =>
   request<{ rows: MemoryRuleRow[]; total: number; strip: Record<string, unknown> }>(`/control-room/memory${filter ? `?filter=${encodeURIComponent(filter)}` : ""}`);
 

@@ -8,6 +8,26 @@ export class AppError extends Error {
   }
 }
 
+export class HostedInviteError extends AppError {
+  constructor(private readonly ownerEmail: string, readonly full: boolean) {
+    super(full ? 402 : 409, full
+      ? "All Team seats are in use. Ask your team leader to add a new seat and add this person to the Team."
+      : "Ask your team leader to add this person to the Team, then retry the invite.");
+    this.name = "HostedInviteError";
+  }
+
+  forCaller(email?: string) {
+    const owner = !!email && email.trim().toLowerCase() === this.ownerEmail.trim().toLowerCase();
+    return {
+      code: this.full ? "team_seats_full" : "team_membership_required",
+      error: !owner ? this.message : this.full
+        ? "All Team seats are in use. Add a new seat to invite another person."
+        : "Add this person to your Team on the Subscription page, then retry the invite.",
+      canManageSubscription: owner,
+    };
+  }
+}
+
 /** A review decision refused for a reason written for the person who asked; safe to show them. */
 export class ReviewRefusal extends Error {
   /** A stable code the UI can branch on (e.g. NOT_IN_REVIEW). */
@@ -74,6 +94,7 @@ export class PlanLimitError extends AppError {
     public limit: "users" | "account_owners",
     public max: number,
     message: string,
+    public scope: "server" | "hosted" = "server",
   ) {
     super(402, message);
     this.name = "PlanLimitError";

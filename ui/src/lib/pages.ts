@@ -43,6 +43,8 @@ export interface PageCaps {
   docStreamEnabled?: boolean;
   /** Surfaces (Slack → nest) is on for this server (/health surfaces_enabled). */
   surfacesEnabled?: boolean;
+  /** Hosted Community (SHARED_DEPLOYMENT). The Subscription page is hosted only. */
+  sharedDeployment?: boolean;
 }
 
 export interface PageMeta {

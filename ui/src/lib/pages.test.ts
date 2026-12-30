@@ -17,7 +17,7 @@ describe("dashboard page registry", () => {
     const ids = appPages.map((p) => p.id);
     expect(ids).toEqual([
       "home", "nests", "my-work", "my-drafts", "chat", "stream", "distill",
-      "teams", "api-keys", "connected-apps", "control-room",
+      "teams", "api-keys", "subscription", "connected-apps", "control-room",
       "teammates", "settings", "templates", "trace", "messages",
       "guide", "account",
     ]);
@@ -105,6 +105,15 @@ describe("dashboard rail groups", () => {
       .groups.flatMap((g) => g.pages)
       .map((p) => p.id);
     expect(openModeAdminIds).not.toContain("messages");
+  });
+
+  it("lists Subscription only on a shared deployment", () => {
+    const ids = (caps: Parameters<typeof appRail>[0]) =>
+      appRail(caps).groups.flatMap((g) => g.pages).map((p) => p.id);
+    expect(ids({ isAdmin: false })).not.toContain("subscription");
+    expect(ids({ isAdmin: false, sharedDeployment: true })).toContain("subscription");
+    expect(visibleAppPage("subscription", { isAdmin: false }).id).toBe(DEFAULT_PAGE_ID);
+    expect(visibleAppPage("subscription", { isAdmin: false, sharedDeployment: true }).id).toBe("subscription");
   });
 
   it("lists Connected apps only while MCP agent sign-in is on", () => {
