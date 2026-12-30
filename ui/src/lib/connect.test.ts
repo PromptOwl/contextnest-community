@@ -100,7 +100,7 @@ describe("nestSetupPrompt", () => {
   it("has an anti-hallucination proof gate and a no-shell handoff", () => {
     const p = nestSetupPrompt("GTM", "https://x.ai", "gtm");
     expect(p).toMatch(/do NOT claim you'?re connected/i);
-    expect(p).toMatch(/settings . connectors/i); // no-shell handoff path
+    expect(p).toMatch(/in Claude: Plugins → Connectors/); // no-shell handoff path
   });
 
   // Was: "uses npx (not a global install) and asks for the key". Both halves
@@ -336,7 +336,7 @@ describe("open-mode prompts (AUTH_MODE=open)", () => {
     expect(p).not.toMatch(/api key/i);
     // still fully usable: the proof gate and both connect paths survive
     expect(p).toContain("https://x.ai/nests/gtm/context");
-    expect(p).toMatch(/settings . connectors/i);
+    expect(p).toMatch(/in Claude: Plugins → Connectors/);
   });
 
   it("key mode is unchanged (default arg)", () => {

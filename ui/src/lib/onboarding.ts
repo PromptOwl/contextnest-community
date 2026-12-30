@@ -182,8 +182,8 @@ export function harnessTiles(ctx: TileContext): HarnessTile[] {
       ? [
           "**claude.ai and Claude Desktop**",
           "",
-          "1. Open **Customize → Connectors** and click **Add custom connector**.",
-          `2. Paste \`${serverUrl}\`. It opens on this nest, and you sign in as yourself, so it reads with your permissions.`,
+          "1. In Claude, open **Plugins** in the sidebar and filter to **Connectors**. Click **+ Add** → **Add custom connector**. If the menu shows **Custom**, hover **Custom** → **Web**. On Team and Enterprise plans, ask an **Owner** or **Primary Owner** to add it under **Organization settings → Connectors → Add → Custom → Web**; members then find it under **Plugins → Connectors** and click **Connect**.",
+          `2. Enter the name \`ContextNest\` and paste \`${serverUrl}\`. Click **Continue**. Leave sign-in on **OAuth**. It opens on this nest, and you sign in as yourself, so it reads with your permissions.`,
           "3. Click **Add**, then **Connect**, and sign in here as yourself. No key to paste.",
         ].join("\n")
       : ["**claude.ai and Claude Desktop**", "", existingBody("claude-desktop", ctx, nestUrl).steps].join("\n");
