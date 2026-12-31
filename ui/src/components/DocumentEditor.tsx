@@ -5307,7 +5307,10 @@ function FolderStepPicker({
           <ChevronDown className="h-3.5 w-3.5" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="min-w-56">
+      <DropdownMenuContent
+        align="start"
+        className="min-w-56 max-h-[min(20rem,var(--radix-dropdown-menu-content-available-height))] overflow-y-auto overscroll-contain"
+      >
         {children.length > 0 && (
           <>
             <DropdownMenuLabel>
