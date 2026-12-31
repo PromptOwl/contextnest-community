@@ -4850,6 +4850,32 @@ export function createApp(): Hono<AuthEnv> {
         c.header("Cache-Control", "public, max-age=31536000, immutable"),
     }),
   );
+  // ─── AI Studio (web-first, the 2026-12-30 move): the studio UI at /studio ──
+  // Its data comes from the sidecar on the person's own computer (127.0.0.1),
+  // not from this server, so these are plain statics with no auth of their own.
+  // Dev: STUDIO_DIR names the ai-studio repo's ui/ (live edits); built: dist/studio.
+  const STUDIO_DIR_ABS = [
+    process.env.STUDIO_DIR,
+    join(HERE, "studio"),
+    join(process.cwd(), "dist", "studio"),
+  ]
+    .filter((p): p is string => !!p)
+    .find((p) => existsSync(p));
+  if (STUDIO_DIR_ABS) {
+    const studioRel = relative(process.cwd(), STUDIO_DIR_ABS) || ".";
+    app.use(
+      "/studio/*",
+      serveStatic({
+        root: studioRel,
+        rewriteRequestPath: (p) => {
+          const rel = p.replace(/^\/studio\/?/, "");
+          return rel === "" ? "index.html" : rel;
+        },
+        onFound: (_p, c) => c.header("Cache-Control", "no-cache"),
+      }),
+    );
+    app.get("/studio", (c) => c.redirect("/studio/"));
+  }
   // index.html is NOT hashed and points at the current bundle — it must never
   // be cached, or a browser keeps loading a stale bundle after every deploy
   // (the workflow-plane UI "not showing up" bug). Always revalidate.
