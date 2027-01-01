@@ -4,7 +4,9 @@ import { isServerAdminUserId } from "../shared/access.js";
 import { isNestHeadless } from "../auth/headless.js";
 import { invalidateSiteNests } from "../site/invalidate.js";
 import { claimSiteKeyIfLive } from "../site/settings.js";
+import { dropOrphanChatMembershipsInNest } from "../chat/orphan-memberships.js";
 import type { NestVisibility } from "../shared/types.js";
+import { assertCanChangeVisibility } from "../auth/seats.js";
 
 /**
  * Changing a nest's visibility — the service behind REST PATCH
@@ -78,6 +80,13 @@ export async function setNestVisibility(
     }
   }
 
+  // A service desk's requests hold customers' emails: the nest stays private
+  // while the desk is on (src/email-nest/service-desk.ts).
+  if (visibility !== "private") {
+    const desk = await import("../email-nest/service-desk.js");
+    if (await desk.deskIsOn(nestId)) return { ok: false, status: 409, error: desk.SD_KEEPS_PRIVATE };
+  }
+
   // The server's own cap comes before the acknowledgement: asking someone to
   // confirm a change they aren't allowed to make would only mislead them.
   const restricted = await visibilityRestriction(userId, nest.visibility, visibility);
@@ -123,19 +132,30 @@ export async function setNestVisibility(
   if (visibility !== "private" && (await isNestHeadless(nestId))) {
     return { ok: false, status: 409, error: headlessRefusal };
   }
+  // PO-1868: public -> private (or anything -> org) makes readers paid seats.
+  // Confirm (409) and plan (402) are thrown before anything changes.
+  await assertCanChangeVisibility(nestId, nest.visibility, visibility);
   // Widening is conditional on the nest not being headless (CU-wdqcq0314u), so
   // a headless toggle racing this request can't leave it both public and
   // headless — and on the tier the cap was checked against, so a concurrent
   // narrowing can't turn an allowed "narrow to org" into an uncapped widening.
   // A zero-row result is then told apart from "no such nest" below.
-  const result = await db.run(
-    visibility === "private"
-      ? "UPDATE nests SET visibility = ? WHERE id = ?"
-      : "UPDATE nests SET visibility = ? WHERE id = ? AND COALESCE(headless, 0) = 0 AND visibility = ?",
-    visibility === "private" ? [visibility, nestId] : [visibility, nestId, nest.visibility],
-  );
+  const result = await db.transaction(async (tx) => {
+    const updated = await tx.run(
+      visibility === "private"
+        ? "UPDATE nests SET visibility = ? WHERE id = ?"
+        : "UPDATE nests SET visibility = ? WHERE id = ? AND COALESCE(headless, 0) = 0 AND visibility = ?",
+      visibility === "private" ? [visibility, nestId] : [visibility, nestId, nest.visibility],
+    );
+    // po-2060: the chat rows of people removed while the nest was org or public
+    // go with the change, so a private nest never keeps them.
+    if (visibility === "private" && updated.changes > 0) await dropOrphanChatMembershipsInNest(tx, nestId);
+    return updated;
+  });
   invalidateSiteNests();
-  if (result.changes > 0) await claimSiteKeyIfLive(nestId);
+  if (result.changes > 0) {
+    await claimSiteKeyIfLive(nestId);
+  }
   if (result.changes === 0 && visibility !== "private" && (await isNestHeadless(nestId))) {
     return { ok: false, status: 409, error: headlessRefusal };
   }

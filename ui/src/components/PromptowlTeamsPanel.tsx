@@ -157,7 +157,7 @@ export function PromptowlTeamsPanel({ localTeams, onImported }: Props) {
           </CardContent>
         </Card>
       ) : (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {teams.map((team) => (
             <PromptowlTeamCard
               key={team.id}
@@ -220,33 +220,11 @@ function PromptowlTeamCard({
 }) {
   return (
     <Card className={`flex flex-col${canImport ? "" : " opacity-70"}`}>
-      <CardHeader className="space-y-1 pb-3">
-        <div className="flex items-start gap-2">
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <h3 className="font-semibold truncate">{team.name}</h3>
-              <Badge variant="secondary" className="shrink-0">
-                {team.members.length}
-              </Badge>
-              {imported && (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Badge variant="outline" className="shrink-0 gap-1">
-                      <Check className="h-3 w-3" />
-                      Synced
-                    </Badge>
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    Already imported. Syncing again updates it in place.
-                  </TooltipContent>
-                </Tooltip>
-              )}
-            </div>
-            <p className="text-xs text-muted-foreground truncate">
-              You're {team.your_role} in PromptOwl
-              {team.enterprise ? ` · ${team.enterprise.name}` : ""}
-            </p>
-          </div>
+      <CardHeader className="space-y-1.5 pb-3">
+        <div className="flex items-start justify-between gap-2">
+          <h3 className="min-w-0 flex-1 font-semibold truncate pt-0.5" title={team.name}>
+            {team.name}
+          </h3>
           {canImport ? (
             <Button
               size="sm"
@@ -283,6 +261,28 @@ function PromptowlTeamCard({
             </Tooltip>
           )}
         </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Badge variant="secondary" className="shrink-0">
+            {team.members.length}
+          </Badge>
+          {imported && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Badge variant="outline" className="shrink-0 gap-1">
+                  <Check className="h-3 w-3" />
+                  Synced
+                </Badge>
+              </TooltipTrigger>
+              <TooltipContent>
+                Already imported. Syncing again updates it in place.
+              </TooltipContent>
+            </Tooltip>
+          )}
+        </div>
+        <p className="text-xs text-muted-foreground truncate">
+          You're {team.your_role} in PromptOwl
+          {team.enterprise ? ` · ${team.enterprise.name}` : ""}
+        </p>
       </CardHeader>
       <CardContent className="space-y-1.5">
         {team.members.length === 0 ? (

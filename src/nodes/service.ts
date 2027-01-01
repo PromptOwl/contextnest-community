@@ -755,14 +755,30 @@ export function storedConstruct(metadata: unknown): ConstructBlock | undefined {
   return c && typeof c === "object" && !Array.isArray(c) ? (c as ConstructBlock) : undefined;
 }
 
-/** The construct block of a version's raw bytes, for reads that serve the
- *  approved version (see fieldsOfRaw). Unparseable → none (fail closed). */
-export function constructOfRaw(nodeId: string, raw: string): ConstructBlock | undefined {
+/** The metadata of a version's raw bytes, for reads that serve the approved
+ *  version (see fieldsOfRaw). Unparseable → none (fail closed). */
+export function metadataOfRaw(nodeId: string, raw: string): unknown {
   try {
-    return storedConstruct(parseDocument(`${nodeId}.md`, raw, nodeId).frontmatter.metadata);
+    return parseDocument(`${nodeId}.md`, raw, nodeId).frontmatter.metadata;
   } catch {
     return undefined;
   }
+}
+
+export function constructOfRaw(nodeId: string, raw: string): ConstructBlock | undefined {
+  return storedConstruct(metadataOfRaw(nodeId, raw));
+}
+
+/** An agent or skill's stored keys, as `ctx pull` reads them back (PO-2095). */
+export function runnableKeys(type: string | undefined, metadata: unknown) {
+  if (!isRunnableType(type)) return {};
+  const { schedule, model } = (metadata ?? {}) as Record<string, unknown>;
+  const construct = storedConstruct(metadata);
+  return {
+    ...(construct ? { construct } : {}),
+    ...(schedule != null ? { schedule: String(schedule) } : {}),
+    ...(model != null ? { model: String(model) } : {}),
+  };
 }
 
 /**
@@ -1168,6 +1184,19 @@ export interface ListNodesFilters {
   approvedFields?: boolean;
   /** List the archived documents instead of the live ones. */
   archived?: boolean;
+  /** For listNodeSummaries: skip the per-row work its fields don't need (people,
+   *  bodies, field values, blockers). Never what a caller may see. */
+  summary?: boolean;
+}
+
+/** A row of the short document list (po-1998). */
+export type NodeSummary = Pick<NodeResponse, "id" | "title" | "type" | "tags" | "status" | "completed_at">;
+
+/** The short document list: the same documents and statuses as
+ *  listNodesForCaller, because it is that list with fewer fields. */
+export async function listNodeSummaries(nestId: string, userId: string, filters: ListNodesFilters = {}): Promise<NodeSummary[]> {
+  const rows = await listNodesForCaller(nestId, userId, { ...filters, withContent: false, summary: true });
+  return rows.map(({ id, title, type, tags, status, completed_at }) => ({ id, title, type, tags, status, completed_at }));
 }
 
 /**
@@ -1508,7 +1537,7 @@ export async function listNodesForCaller(
   // Withheld from public readers: the roster is the nest's people, not its
   // published content, so it stays behind the same gate as the body. They
   // keep the frontmatter-only `author` toNodeResponse already set.
-  const authorship = publicReader
+  const authorship = publicReader || filters.summary
     ? null
     : await resolveAuthorship(
       nestId,
@@ -1526,7 +1555,7 @@ export async function listNodesForCaller(
   // A caller served approved content (an agent under stewardship, or
   // ?approved_only) gets the approved version's writers, as context_get
   // names them: a hidden draft's author and agent stay behind the gate.
-  const lastEdits = (await canSeeEditors(nestId, userId, { publicReader }))
+  const lastEdits = !filters.summary && (await canSeeEditors(nestId, userId, { publicReader }))
     ? await latestEditsServed(
         nestId,
         accessible.map((d) => d.id),
@@ -1556,7 +1585,7 @@ export async function listNodesForCaller(
 
       // Field values from the approved version, never the live draft.
       const isOwn = own.has(doc.id);
-      const servedApproved = (approvedFields && !isOwn) || withheld.has(doc.id);
+      const servedApproved = !filters.summary && ((approvedFields && !isOwn) || withheld.has(doc.id));
       const approved = servedApproved ? await loadApproved(doc.id) : null;
       if (servedApproved) {
         setStoredFields(r, approved ? fieldsOfRaw(doc.id, approved.raw) : {});
@@ -1593,6 +1622,8 @@ export async function listNodesForCaller(
       return r;
     })
   );
+
+  if (filters.summary) return enriched;
 
   // Task relations: stamp how many open blockers each listed node has, so the
   // board can badge blocked cards. One edges query for the nest (none when the
@@ -1962,6 +1993,7 @@ export async function nestCensus(
     ),
   ].sort((a, b) => a.localeCompare(b));
 
+  let documentsKept = 0;
   const recentDocs = visible
     .filter((d) => d.frontmatter.updated_at)
     .sort((a, b) =>
@@ -1969,7 +2001,9 @@ export async function nestCensus(
         String(a.frontmatter.updated_at),
       ),
     )
-    .slice(0, RECENT_LIMIT);
+    // The newest of everything, and the newest that are not chat: a client that
+    // leaves chat nodes out still has a full list, without a second read.
+    .filter((d, i) => (!(isChannelDoc(d) || isConversationDoc(d)) && documentsKept++ < RECENT_LIMIT) || i < RECENT_LIMIT);
   // Same gate as the list's last_edit: no editor identity for a public
   // reader or a headless key. No served-version bound (the list's `upTo`):
   // the census has one caller, REST GET /census, with no approved-content
@@ -4008,6 +4042,8 @@ export const NODE_KEYED_TABLES = [
   ["comments", "node_id"],
   ["node_tag_index", "node_id"],
   ["node_index", "node_id"],
+  // Version numbers a discard threw away (po-2157): a move keeps them spent.
+  ["node_version_marks", "node_id"],
   ["node_suggestions", "node_id"],
   ["watchers", "node_id"],
   ["schedules", "agent_node"],
@@ -4040,6 +4076,9 @@ export const NODE_KEYED_TABLES = [
   // channel node; a channel can't be moved or deleted through the document
   // routes today (archive is the way), but the rule is the same as the pins'.
   ["message_reactions", "node_id"],
+  // A service request's mail side (migration 131): a move carries SR-n along,
+  // a delete ends it (its number is never handed out again).
+  ["service_requests", "node_id"],
 ] as const;
 
 /** Drop every row keyed to a node id. Caller supplies the transaction. */
@@ -4059,6 +4098,14 @@ async function purgeNodeKeyedRows(
              OR subject_id IN (SELECT id FROM review_requests WHERE nest_id = ? AND node_id = ?)
              OR subject_id IN (SELECT id FROM deletion_requests WHERE nest_id = ? AND node_id = ?))`,
     [nestId, nodeId, nestId, nodeId, nestId, nodeId],
+  );
+  // A service request's thread (customer email, replies, notes) is keyed by
+  // its number, so it is found through the request before that row goes below.
+  // (service_request_assets stays: the image file outlives the node, and the
+  // row is what keeps it to the nest's members.)
+  await tx.run(
+    "DELETE FROM service_request_messages WHERE nest_id = ? AND number IN (SELECT number FROM service_requests WHERE nest_id = ? AND node_id = ?)",
+    [nestId, nestId, nodeId],
   );
   for (const [table, column] of NODE_KEYED_TABLES) {
     await tx.run(`DELETE FROM ${table} WHERE nest_id = ? AND ${column} = ?`, [
@@ -4354,7 +4401,9 @@ export async function discardDraft(
   nestId: string,
   nodeId: string,
   userEmail: string,
-  opts: Pick<WriteOptions, "expectHead"> = {},
+  /** `replacing`: the caller writes the draft again at once, under the same
+   *  number (Hootie's instructions, W-1), so the number is not spent. */
+  opts: Pick<WriteOptions, "expectHead"> & { replacing?: boolean } = {},
 ): Promise<{ deleted: boolean; version: number | null; warning?: string }> {
   return withNodeWriteLock(nodeWriteKey(nestId, nodeId), async () => {
     await assertHead(nestId, nodeId, opts.expectHead);
@@ -4405,7 +4454,7 @@ export async function discardDraft(
       ((restored.frontmatter.tags as string[]) || []).map(storedTag),
     );
 
-    await versions.deleteUnsealedVersions(nestId, nodeId, sealed);
+    await versions.deleteUnsealedVersions(nestId, nodeId, sealed, { replacing: opts.replacing });
     await trackEvent("node.discard_draft", { nestId, nodeId, version: sealed });
     return { deleted: false, version: sealed, ...(warning ? { warning } : {}) };
   });

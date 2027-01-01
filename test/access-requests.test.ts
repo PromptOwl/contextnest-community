@@ -448,6 +448,10 @@ describe("request access on a denied write", () => {
       fresh.apiKey,
     );
     expect(ask.status).toBe(201);
+    // PO-1868: on a private nest the reader holds a seat already; on a public one write is a new seat.
+    const vis = (v: string) =>
+      jsonRequest(app, "PATCH", `/nests/${nestId}/visibility`, { visibility: v, acknowledge_public: true }, owner.apiKey);
+    expect((await vis("public")).status).toBe(200);
     // A full plan: every seat in use.
     Object.assign(plan, { plan: "free", maxUsers: (await (await import("../src/auth/seats.js")).countBilled()).users });
     try {
@@ -462,6 +466,7 @@ describe("request access on a denied write", () => {
     } finally {
       delete plan.plan;
       delete plan.maxUsers;
+      expect((await vis("private")).status).toBe(200);
     }
     const row = (await (await db()).get("SELECT status, resolved_by FROM access_requests WHERE id = ?", [
       ask.data.request.id,

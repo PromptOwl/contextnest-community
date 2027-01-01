@@ -301,6 +301,10 @@ export async function setNestHeadless(
     const link = await chatNestOf(nestId);
     if (link) return { ok: false, status: 409, error: `This nest belongs to the private channel ${containerLabel(link)}. Only the channel's members read it, so it cannot be published API-only.` };
   }
+  if (enabled) {
+    const desk = await import("../email-nest/service-desk.js");
+    if (await desk.deskIsOn(nestId)) return { ok: false, status: 409, error: desk.SD_KEEPS_PRIVATE };
+  }
   if (enabled && nest.visibility !== "private") {
     return {
       ok: false,

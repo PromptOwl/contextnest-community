@@ -6,7 +6,7 @@ import { surfacesS2bDdl, surfacesS2bAlterSqlite } from "../surfaces/schema-ddl-s
 import { surfacesS3Ddl, surfacesS3AlterSqlite, seedItemKindsRebuildSqlite, SEED_ITEM_NEWEST_KIND } from "../surfaces/schema-ddl-s3.js";
 import { identityLinksRebuildSqlite, IDENTITY_LINK_NEWEST_METHOD, CONNECT_SLACK_SQLITE_COLUMNS, ensureActiveLinkPerUserIndexSqlite } from "../surfaces/schema-ddl-connect.js";
 import { approvalDmsDdl, APPROVAL_DM_SETTINGS_COLUMN } from "../surfaces/schema-ddl-approvals.js";
-import { emailNestDdl, emailNestR2Ddl, emailNestR2Data, EMAIL_NEST_R2_COLUMNS } from "../email-nest/schema-ddl.js";
+import { emailNestDdl, emailNestR2Ddl, emailNestR2Data, EMAIL_NEST_R2_COLUMNS, serviceDeskDdl } from "../email-nest/schema-ddl.js";
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
 import { DISTILL_JOB_COLUMNS, DISTILL_JOB_SCHEDULE_COLUMNS, DISTILL_JOB_SCHEDULE_INDEX, DISTILL_SCHEDULE_COLUMNS, DISTILL_SCHEDULES_DDL } from "../distill/schema-ddl.js";
 import { CONNECTIONS_DDL } from "../connections/schema-ddl.js";
@@ -14,6 +14,35 @@ import { MEMORY_COLUMNS, MEMORY_DDL } from "../memory/schema-ddl.js";
 import { controlRoomLedgerIndexesAndBackfill } from "./control-room-ddl.js";
 import { runTotals } from "../workflow/run-totals.js";
 import { ORPHAN_CHAT_MEMBERSHIPS_BACKFILL } from "../chat/orphan-memberships.js";
+
+/**
+ * po-2169: copy the REST `comments` rows into the annotation store. Ids are
+ * kept; a reply to a reply joins its root's thread; a thread takes its root's
+ * status. `WHERE true` lets SQLite parse ON CONFLICT after a SELECT.
+ */
+export const unifyCommentsBackfill = (dialect: "sqlite" | "postgres"): string => `
+  INSERT INTO annotation_threads
+    (id, nest_id, node_id, snapshot_version, anchor_json, status, created_by, created_at, resolved_by, resolved_at)
+  SELECT id, nest_id, node_id, version,
+         CASE WHEN COALESCE(anchor_text, '') <> '' OR (anchor_start IS NOT NULL AND anchor_end IS NOT NULL)
+              THEN CAST(${dialect === "sqlite" ? "json_object" : "json_build_object"}(
+                     'quote', COALESCE(anchor_text, ''), 'before', '', 'after', '',
+                     'start', anchor_start, 'end', anchor_end) AS TEXT)
+         END,
+         status, author, created_at, resolved_by, resolved_at
+    FROM comments
+   WHERE parent_id IS NULL
+  ON CONFLICT (id) DO NOTHING;
+
+  WITH RECURSIVE tree(id, thread_id, author, body, created_at) AS (
+    SELECT id, id, author, body, created_at FROM comments WHERE parent_id IS NULL
+    UNION ALL
+    SELECT c.id, p.thread_id, c.author, c.body, c.created_at
+      FROM comments c JOIN tree p ON c.parent_id = p.id
+  )
+  INSERT INTO annotation_comments (id, thread_id, author, body, created_at)
+  SELECT id, thread_id, author, body, created_at FROM tree WHERE true
+  ON CONFLICT (id) DO NOTHING;`;
 
 /** PO-1580: the hirer's user id for key agents hired before 105, when the address still names a person. Shared with Postgres. */
 export const HIRED_AGENT_OWNER_BACKFILL = `
@@ -3290,10 +3319,112 @@ export function runMigrations(db: Database.Database): void {
     recordMigration("129_node_index_assignee");
   }
 
-  // 130: Public reader comment model (CU-wdqcq01xc2). Adds per-nest
+  // 130: node_versions(LOWER(author), nest_id, node_id) (PO-2107). My Work's
+  //   `issues` finds the tasks a person wrote by their version author (any case),
+  //   instead of reading every version of every visible nest.
+  if (!hasMigration("130_node_versions_author_index")) {
+    db.exec("CREATE INDEX IF NOT EXISTS idx_versions_author_lower ON node_versions(LOWER(author), nest_id, node_id)");
+    recordMigration("130_node_versions_author_index");
+  }
+
+  // 131: Service desk (email to a nest's help address becomes a request).
+  //   Shared DDL with Postgres (src/email-nest/schema-ddl.ts).
+  if (!hasMigration("131_service_desk")) {
+    db.exec(serviceDeskDdl());
+    recordMigration("131_service_desk");
+  }
+
+  // 132: po-1223 — extend message_reactions to document stream posts
+  //   (nest_id, node_id, version) without adding a parallel table.
+  //   thread_id and comment_id become nullable; version is set for stream
+  //   posts and NULL for comment/channel-message reactions. Partial unique
+  //   indexes enforce one reaction per (target, emoji, user_id) for each kind.
+  if (!hasMigration("132_message_reactions_doc_targets")) {
+    // One transaction: a crash between the DROP and the RENAME must not leave no table.
+    db.transaction(() => {
+      const cols = (db.prepare("PRAGMA table_info(message_reactions)").all() as Array<{ name: string }>).map((c) => c.name);
+      if (cols.length && !cols.includes("version")) {
+        db.exec(`
+          CREATE TABLE message_reactions_new (
+            nest_id TEXT NOT NULL REFERENCES nests(id) ON DELETE CASCADE,
+            node_id TEXT NOT NULL,
+            thread_id TEXT REFERENCES annotation_threads(id) ON DELETE CASCADE,
+            comment_id TEXT REFERENCES annotation_comments(id) ON DELETE CASCADE,
+            version INTEGER,
+            emoji TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            author TEXT NOT NULL,
+            client_json TEXT,
+            created_at TEXT NOT NULL
+          );
+          INSERT INTO message_reactions_new (nest_id, node_id, thread_id, comment_id, version, emoji, user_id, author, client_json, created_at)
+            SELECT nest_id, node_id, thread_id, comment_id, NULL, emoji, user_id, author, client_json, created_at
+              FROM message_reactions;
+          DROP TABLE message_reactions;
+          ALTER TABLE message_reactions_new RENAME TO message_reactions;
+        `);
+      }
+      db.exec(`
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_message_reactions_comment_unique
+          ON message_reactions(comment_id, emoji, user_id) WHERE comment_id IS NOT NULL;
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_message_reactions_version_unique
+          ON message_reactions(nest_id, node_id, version, emoji, user_id) WHERE comment_id IS NULL AND version IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_message_reactions_node_version
+          ON message_reactions(nest_id, node_id, version) WHERE comment_id IS NULL AND version IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_message_reactions_user
+          ON message_reactions(user_id, created_at);
+      `);
+      recordMigration("132_message_reactions_doc_targets");
+    })();
+  }
+
+  // 133: po-2060 — 120 again. People removed while a nest was org or public
+  //   kept their chat rows, and see the nest again once it is private.
+  if (!hasMigration("133_orphan_chat_memberships_again")) {
+    db.exec(ORPHAN_CHAT_MEMBERSHIPS_BACKFILL);
+    recordMigration("133_orphan_chat_memberships_again");
+  }
+
+  // 134: po-2169 — one comment store. The `comments` table stays, unread, as
+  //   the copy to fall back on.
+  if (!hasMigration("134_unify_comments")) {
+    db.transaction(() => {
+      db.exec(unifyCommentsBackfill("sqlite"));
+      recordMigration("134_unify_comments");
+    })();
+  }
+
+  // 135: node_version_marks (po-2157). The highest version number a discard
+  //   threw away, so it is never given out again. Its own table: node_index is
+  //   a rebuildable mirror, and a rebuild would lose the number.
+  if (!hasMigration("135_node_version_marks")) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS node_version_marks (
+        nest_id TEXT NOT NULL REFERENCES nests(id) ON DELETE CASCADE,
+        node_id TEXT NOT NULL,
+        max_version INTEGER NOT NULL,
+        PRIMARY KEY (nest_id, node_id)
+      );
+    `);
+    recordMigration("135_node_version_marks");
+  }
+
+  // 136: license_cache.credits_json — the key owner's PromptOwl credit state
+  //   (PO-1865), so an outage keeps the last known balance and links.
+  if (!hasMigration("136_license_cache_credits")) {
+    const cols = (
+      db.prepare("PRAGMA table_info(license_cache)").all() as Array<{ name: string }>
+    ).map((c) => c.name);
+    if (!cols.includes("credits_json")) {
+      db.exec("ALTER TABLE license_cache ADD COLUMN credits_json TEXT");
+    }
+    recordMigration("136_license_cache_credits");
+  }
+
+  // 137: Public reader comment model (CU-wdqcq01xc2). Adds per-nest
   //   public_comments posture ('off' | 'moderated', default 'off')
   //   and moderation/origin columns on annotation_threads & annotation_comments.
-  if (!hasMigration("130_public_reader_comments")) {
+  if (!hasMigration("137_public_reader_comments")) {
     addColumnsIfMissing(db, [
       ["nests", "public_comments", "TEXT NOT NULL DEFAULT 'off'"],
       ["annotation_threads", "moderation_status", "TEXT NOT NULL DEFAULT 'approved'"],
@@ -3307,7 +3438,7 @@ export function runMigrations(db: Database.Database): void {
       CREATE INDEX IF NOT EXISTS idx_annot_comments_moderation
         ON annotation_comments(moderation_status);
     `);
-    recordMigration("130_public_reader_comments");
+    recordMigration("137_public_reader_comments");
   }
 }
 

@@ -229,6 +229,8 @@ export interface BillingChange {
   name?: string;
   from: "viewer" | "user";
   to: "viewer" | "user";
+  /** Everyone else on the server (org on a shared deployment): one line, no count. */
+  everyone?: true;
 }
 export interface BillingConfirmRequest {
   changes: BillingChange[];
@@ -757,6 +759,15 @@ export async function getLicenseStatus() {
   return request<LicenseStatus>("/license/status");
 }
 
+/** A Hootie answer that stopped because PromptOwl credits ran out (PO-1865). */
+export interface HootieErrorDetail {
+  code: "out_of_credits";
+  /** Admins only. */
+  top_up_url?: string;
+  /** The license owner only (PO-1871 EX-7). */
+  auto_top_up_url?: string;
+}
+
 /** Admin-only license detail (Settings → License, the admin banner). */
 export interface AdminLicense extends LicenseTerms {
   valid: boolean;
@@ -782,6 +793,24 @@ export interface AdminLicense extends LicenseTerms {
   max_account_owners?: number | null;
   /** PromptOwl's page for this key: plan and Upgrade. */
   manage_url?: string | null;
+  /** Free or trial: the Self-Hosted checkout for this key (PO-1869). */
+  upgrade_url?: string | null;
+  /** The key owner's PromptOwl credits (PO-1865, PO-1871); null without a gateway. */
+  credits?: CreditState | null;
+  /** The signed-in account owns the license key (credit warnings, auto top-up). */
+  is_owner?: boolean;
+  /** The owner's auto top-up settings on PromptOwl; null for everyone else. */
+  auto_top_up_url?: string | null;
+}
+
+/** The key owner's one PromptOwl balance, as PromptOwl last reported it. */
+export interface CreditState {
+  state: "ok" | "low" | "out";
+  balance: number;
+  top_up_url?: string; // the owner only
+  manage_billing_url?: string; // the owner only
+  auto_top_up: { enabled: boolean; threshold: number; amount_usd: number; monthly_cap_usd: number; failed: boolean };
+  fix_payment_url?: string;
 }
 
 export async function getAdminLicense() {
@@ -2192,7 +2221,8 @@ export interface NestCensus {
   aiReady?: number;
   authors: string[];
   editedLast7d: number;
-  /** Newest first, capped at 5: the "Recently edited" feed on Documents.
+  /** Newest first: the 5 newest nodes, and the 5 newest that are not chat.
+   *  The "Recently edited" feed on Documents.
    *  `last_edit` names the human and agent; absent for a public reader. */
   recent: Array<{ id: string; title: string; type: string; updated_at?: string; last_edit?: LastEdit }>;
 }
@@ -2230,6 +2260,14 @@ export async function listNodes(nestId: string) {
 export async function listFolderNodes(nestId: string, folder: string) {
   return request<{ count: number; nodes: any[] }>(
     `/nests/${nestId}/nodes?folder=${encodeURIComponent(folder)}`,
+  );
+}
+
+/** One folder level of the short list: id, title, type, tags, status and
+ *  completed_at only. For a tree that draws a title and an icon. */
+export async function listFolderTitles(nestId: string, folder: string) {
+  return request<{ count: number; nodes: any[] }>(
+    `/nests/${nestId}/nodes?folder=${encodeURIComponent(folder)}&summary=1`,
   );
 }
 
@@ -2471,13 +2509,9 @@ export async function updateNode(
   },
   baseVersion?: number,
 ) {
-  const headers: Record<string, string> = {};
-  if (baseVersion !== undefined) {
-    headers["X-Base-Version"] = String(baseVersion);
-  }
   return request(`/nests/${nestId}/nodes/${nodeId}`, {
     method: "PATCH",
-    headers,
+    headers: baseVersionHeaders(baseVersion),
     body: JSON.stringify(data),
   });
 }
@@ -2668,17 +2702,6 @@ export async function exportNestBundle(
   a.click();
   a.remove();
   URL.revokeObjectURL(url);
-}
-
-export async function listTags(nestId: string): Promise<string[]> {
-  const res = await request<{ tags?: Record<string, number> }>(
-    `/nests/${nestId}/overview`,
-  );
-  const tags = res?.tags ?? {};
-  return Object.keys(tags)
-    .map((t) => t.replace(/^#+/, ""))
-    .filter(Boolean)
-    .sort((a, b) => a.localeCompare(b));
 }
 
 // ─── Governance ─────────────────────────────────────────────────────────
@@ -3184,16 +3207,22 @@ export async function bulkReview(
   });
 }
 
+/** The version on screen, so the server refuses (409) a write over a newer one. */
+function baseVersionHeaders(baseVersion: number | undefined): Record<string, string> {
+  return baseVersion === undefined ? {} : { "X-Base-Version": String(baseVersion) };
+}
+
 // Steward/editor reverts a node to an earlier version (writes its content as
 // a new version; history is preserved).
 export async function revertToVersion(
   nestId: string,
   nodeId: string,
   targetVersion: number,
+  baseVersion?: number,
 ) {
   return request<{ ok: boolean; version: number }>(
     `/nests/${nestId}/nodes/${nodeId}/revert`,
-    { method: "POST", body: JSON.stringify({ targetVersion }) },
+    { method: "POST", headers: baseVersionHeaders(baseVersion), body: JSON.stringify({ targetVersion }) },
   );
 }
 
@@ -3270,6 +3299,8 @@ export interface AnnotationComment {
   editedAt?: string;
   moderationStatus?: CommentModerationStatus;
   origin?: CommentOrigin;
+  /** Reactions on this comment, as the viewer sees them (po-1223). */
+  reactions?: MessageReaction[];
 }
 
 export interface AnnotationThread {
@@ -3440,6 +3471,34 @@ export async function deleteAnnotationComment(nestId: string, nodeId: string, th
   return request<{ thread: AnnotationThread | null }>(
     `/nests/${nestId}/nodes/${nodeId}/annotations/${threadId}/comments/${commentId}/delete`,
     { method: "POST", body: JSON.stringify({}) },
+  );
+}
+
+/** Add a reaction to a document annotation comment (po-1223, AC-RX-01). */
+export async function addAnnotationCommentReaction(
+  nestId: string,
+  nodeId: string,
+  threadId: string,
+  commentId: string,
+  emoji: string,
+) {
+  return request<{ comment_id: string; reactions: MessageReaction[] }>(
+    `/nests/${nestId}/nodes/${nodeId}/annotations/${threadId}/comments/${commentId}/reactions`,
+    { method: "POST", body: JSON.stringify({ emoji }) },
+  );
+}
+
+/** Remove the caller's reaction from a document annotation comment (po-1223). */
+export async function removeAnnotationCommentReaction(
+  nestId: string,
+  nodeId: string,
+  threadId: string,
+  commentId: string,
+  emoji: string,
+) {
+  return request<{ comment_id: string; reactions: MessageReaction[] }>(
+    `/nests/${nestId}/nodes/${nodeId}/annotations/${threadId}/comments/${commentId}/reactions/remove`,
+    { method: "POST", body: JSON.stringify({ emoji }) },
   );
 }
 
@@ -4388,29 +4447,6 @@ export async function listAgentHandles(nestId: string) {
 
 // ─── Comments & activity (collaboration) ─────────────────────────────────
 
-export interface CommentAnchor {
-  // Document character offsets — optional. A client that only has the quoted
-  // text (plain selection, no editor offset mapping) sends just `text`.
-  start?: number;
-  end?: number;
-  text?: string;
-}
-
-export interface Comment {
-  id: string;
-  nestId: string;
-  nodeId: string;
-  version?: number;
-  anchor?: CommentAnchor;
-  parentId?: string;
-  author: string;
-  body: string;
-  status: "open" | "resolved";
-  createdAt: string;
-  resolvedBy?: string;
-  resolvedAt?: string;
-}
-
 export type ActivityType =
   | "comment"
   | "comment_resolved"
@@ -4437,44 +4473,6 @@ export interface ActivityEntry {
   key?: { label?: string; prefix?: string; scoped: boolean };
   /** task_activity only: the server's one-line description. */
   summary?: string;
-}
-
-export async function getNodeComments(
-  nestId: string,
-  nodeId: string,
-  status?: "open" | "resolved",
-) {
-  const qs = status ? `?status=${status}` : "";
-  return request<{ comments: Comment[] }>(
-    `/nests/${nestId}/nodes/${nodeId}/comments${qs}`,
-  );
-}
-
-export async function createComment(
-  nestId: string,
-  nodeId: string,
-  input: {
-    body: string;
-    version?: number;
-    parentId?: string;
-    anchor?: CommentAnchor;
-  },
-) {
-  return request<{ comment: Comment }>(
-    `/nests/${nestId}/nodes/${nodeId}/comments`,
-    { method: "POST", body: JSON.stringify(input) },
-  );
-}
-
-export async function resolveComment(
-  nestId: string,
-  nodeId: string,
-  commentId: string,
-) {
-  return request<{ comment: Comment }>(
-    `/nests/${nestId}/nodes/${nodeId}/comments/${commentId}/resolve`,
-    { method: "POST", body: "{}" },
-  );
 }
 
 export async function getNodeActivity(
@@ -5352,7 +5350,7 @@ export async function getMyWork(opts?: {
   mentionsOffset?: number;
   /** Also list finished tasks in `assigned` (the Done / All task filter). */
   doneTasks?: boolean;
-}) {
+}, signal?: AbortSignal) {
   const q = new URLSearchParams();
   if (opts?.doneTasks) q.set("assigned_done", "1");
   if (opts?.limit != null) q.set("limit", String(opts.limit));
@@ -5379,7 +5377,20 @@ export async function getMyWork(opts?: {
     pagination?: WorkPagination;
     /** The mentions' own paging; `total` is every open mention. */
     mentions_pagination?: WorkPagination;
-  }>(`/me/work${qs ? `?${qs}` : ""}`);
+  }>(`/me/work${qs ? `?${qs}` : ""}`, { signal });
+}
+
+/** The My Work badge (PO-2078): the totals `/me/work` sends, without its
+ *  lists. `today` is the caller's calendar day, for overdue tasks. */
+export async function getMyWorkCount(today: string, signal?: AbortSignal) {
+  return request<{
+    waiting_on_me_total: number;
+    assigned_open_total: number;
+    notifications_unread_total: number;
+    urgent_reviews_total: number;
+    /** Open tasks assigned to the caller that are urgent or overdue today. */
+    urgent_tasks_total: number;
+  }>(`/me/work/count?today=${encodeURIComponent(today)}`, { signal });
 }
 
 /** What browser alerts watch (PO-1542): my open mentions and unread inbox
@@ -5463,6 +5474,8 @@ export interface StreamItem {
   /** Comments on the document's open threads; null where the caller reads
    *  the nest only publicly (no comment UI on those cards). */
   commentCount: number | null;
+  /** Reactions on this stream post (version); null for public readers (po-1223). */
+  reactions?: MessageReaction[] | null;
   kind: StreamKind;
   /** On a `fields` post (PO-1648): what a task field change set, the assignee
    *  by display name. */
@@ -5498,6 +5511,22 @@ export async function getDocStream(opts: StreamQuery = {}, pinnedNest?: string) 
   return request<StreamPage>(`/me/stream${streamQueryString(opts, pinnedNest)}`);
 }
 
+/** Add a reaction to a document stream post (po-1223, AC-RX-02). */
+export async function addStreamReaction(itemId: string, emoji: string) {
+  return request<{ item_id: string; reactions: MessageReaction[] }>(`/me/stream/reactions`, {
+    method: "POST",
+    body: JSON.stringify({ item_id: itemId, emoji }),
+  });
+}
+
+/** Remove the caller's reaction from a document stream post (po-1223, AC-RX-02). */
+export async function removeStreamReaction(itemId: string, emoji: string) {
+  return request<{ item_id: string; reactions: MessageReaction[] }>(`/me/stream/reactions/remove`, {
+    method: "POST",
+    body: JSON.stringify({ item_id: itemId, emoji }),
+  });
+}
+
 /**
  * Throw away the unreviewed work on a node. A document that was published
  * before goes back to that version; one that never was is deleted outright —
@@ -5511,10 +5540,10 @@ export async function getDocStream(opts: StreamQuery = {}, pinnedNest?: string) 
  * here means every entry point (My Drafts, the version panel, the editor's own
  * button) is covered by construction.
  */
-export async function discardDraft(nestId: string, nodeId: string) {
+export async function discardDraft(nestId: string, nodeId: string, baseVersion?: number) {
   const res = await request<{ ok: true; deleted: boolean; version: number | null }>(
     `/nests/${nestId}/nodes/${nodeId}/discard`,
-    { method: "POST" },
+    { method: "POST", headers: baseVersionHeaders(baseVersion) },
   );
   clearDraft(nestId, nodeId);
   return res;
@@ -6077,7 +6106,8 @@ export async function chatWithHootie(
       /** PO-1657: what shaped this answer. */
       shaped?: import("../../../src/hootie/cards").ShapedCard;
     }) => void;
-    error?: (message: string) => void;
+    /** `detail`: out of PromptOwl credits (PO-1865), with links for admins only. */
+    error?: (message: string, detail?: HootieErrorDetail) => void;
   },
   signal?: AbortSignal,
 ): Promise<void> {
@@ -6127,7 +6157,13 @@ export async function chatWithHootie(
     else if (event === "status") on.status?.({ tool: String(payload.tool ?? ""), text: String(payload.text ?? "") });
     else if (event === "card") on.card?.(payload);
     else if (event === "done") on.done?.(payload);
-    else if (event === "error") on.error?.(payload.error ?? "Something went wrong.");
+    else if (event === "error")
+      on.error?.(
+        payload.error ?? "Something went wrong.",
+        payload.code === "out_of_credits"
+          ? { code: "out_of_credits", top_up_url: payload.top_up_url, auto_top_up_url: payload.auto_top_up_url }
+          : undefined,
+      );
   };
   for (;;) {
     const { value, done } = await reader.read();
@@ -7301,6 +7337,22 @@ export const decideForgetDigest = (nestId: string, requestId: string, approveLin
 /** Control room › Memory: every nest's rules (superadmins). */
 /** A superadmin who isn't a member asks the nest's owner for access (EX-1.26, EX-4.2). */
 export const askMemoryAccess = (nestId: string) => request<{ asked: boolean; owner_name: string | null; text: string }>(memoryPath(nestId, "/ask-access"), { method: "POST", body: "{}" });
+
+export type HostedSubscription = {
+  canBuyTeam?: boolean;
+  plan: "free" | "team";
+  ownerEmail: string;
+  seatsAllowed: number;
+  seatsUsed: number;
+  members: string[];
+  canManage: boolean;
+};
+
+export const getHostedSubscription = () => request<HostedSubscription>("/hosted-subscription");
+export const addHostedSubscriptionMember = (email: string) =>
+  request<HostedSubscription>("/hosted-subscription/members", { method: "POST", body: JSON.stringify({ email }) });
+export const removeHostedSubscriptionMember = (email: string) =>
+  request<HostedSubscription>("/hosted-subscription/members", { method: "DELETE", body: JSON.stringify({ email }) });
 
 export const getControlRoomMemory = (filter?: string) =>
   request<{ rows: MemoryRuleRow[]; total: number; strip: Record<string, unknown> }>(`/control-room/memory${filter ? `?filter=${encodeURIComponent(filter)}` : ""}`);

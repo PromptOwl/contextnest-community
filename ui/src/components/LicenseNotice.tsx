@@ -6,6 +6,7 @@ import { getAdminLicense, type AdminLicense, type LicenseStatus } from "../lib/a
 import { track } from "../lib/analytics";
 import {
   adminLicenseNotice,
+  creditNotice,
   DISMISS_DAYS,
   isDismissed,
   neutralReadOnlyNotice,
@@ -174,22 +175,52 @@ export function LicenseBanner({
   const [dismissed, setDismissed] = useState(readDismissal);
 
   // A role grant hit the plan's limit (lib/api dispatches it). The dialog
-  // already shows why; an admin also gets the way to change plans.
+  // already shows why; the key's owner also gets the way to buy seats: on Free
+  // or a trial the Self-Hosted checkout for this key (PO-1867 EX-7), else the plan page.
+  const upgradeUrl = lic?.upgrade_url;
   const manageUrl = lic?.manage_url;
+  // The links are the key owner's only: another admin is told who can buy.
+  const ownerOnly = lic && !lic.is_owner ? (lic.owner_email ?? "") : null;
   useEffect(() => {
-    if (!manageUrl) return;
+    const url = upgradeUrl || manageUrl;
+    if (!url && ownerOnly === null) return;
     const onLimit = () =>
       toast("Your plan's limit was reached", {
-        description: "Change your plan with PromptOwl to add more people.",
-        action: { label: "Manage plan", onClick: () => window.open(manageUrl, "_blank", "noopener") },
+        description: !url
+          ? `Only the license owner${ownerOnly ? `, ${ownerOnly},` : ""} can buy seats.`
+          : upgradeUrl
+            ? "Buy Self-Hosted seats on PromptOwl to add more people."
+            : "Change your plan with PromptOwl to add more people.",
+        ...(url ? { action: { label: upgradeUrl ? "Buy seats" : "Manage plan", onClick: () => window.open(url, "_blank", "noopener") } } : {}),
+        // Long enough to read the dialog's reason and still click the action.
+        duration: 15000,
       });
     window.addEventListener("license:plan-limit", onLimit);
     return () => window.removeEventListener("license:plan-limit", onLimit);
-  }, [manageUrl]);
+  }, [upgradeUrl, manageUrl, ownerOnly]);
 
+  const credit = lic ? creditNotice(lic.credits, !!lic.is_owner) : null;
   const notice = lic ? adminLicenseNotice(lic) : readOnly ? neutralReadOnlyNotice() : null;
-  if (!notice || isDismissed(notice, dismissed)) return null;
+  const creditCard = credit && (
+    <div
+      role="status"
+      data-testid="credit-notice"
+      className={`flex flex-wrap items-center gap-3 rounded-md border px-4 py-2 text-sm ${LEVEL_STYLES.warning} ${className}`}
+    >
+      <Info className="h-4 w-4 shrink-0" />
+      <span className="min-w-0 flex-1">{credit.text}</span>
+      <Button size="sm" asChild>
+        <a href={credit.url} target="_blank" rel="noreferrer" data-testid="credit-notice-action">
+          {credit.action}
+          <ExternalLink className="h-3.5 w-3.5 ml-1.5" />
+        </a>
+      </Button>
+    </div>
+  );
+  if (!notice || isDismissed(notice, dismissed)) return creditCard || null;
   return (
+    <>
+    {creditCard}
     <LicenseNoticeCard
       className={className}
       notice={notice}
@@ -209,5 +240,6 @@ export function LicenseBanner({
           : undefined
       }
     />
+    </>
   );
 }

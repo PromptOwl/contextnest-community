@@ -47,6 +47,7 @@ import type { ClientMetadata } from "../shared/client-metadata.js";
 import { mapLimit } from "../shared/map-limit.js";
 import { taskFieldsOf } from "../nodes/task-fields.js";
 import type { StreamField, StreamFieldChange } from "./stream-phrase.js";
+import { streamReactionsFor, type ReactionView } from "../channels/message-extras.js";
 
 /** `fields`: a later version of a task that left its title and body alone —
  *  a reassignment, a due date, a priority, or a save that changed none of
@@ -86,6 +87,9 @@ export interface StreamItem {
   /** Comments on the document's open annotation threads; null where the
    *  caller reads the nest only publicly. */
   commentCount: number | null;
+  /** Reactions on this stream post (version), as the reader sees them; null
+   *  where the caller reads the nest only publicly (po-1223, AC-RX-04). */
+  reactions?: ReactionView[] | null;
   kind: StreamKind;
   /** On a `fields` version: what changed, the assignee by display name.
    *  A public reader gets no assignee. null on every other kind. */
@@ -549,6 +553,13 @@ export async function getDocStream(params: {
   }
 
   const publicNests = new Set(scopes.filter((s) => s.publicOnly).map((s) => s.nestId));
+  // Reactions on the page's stream posts for member nests (po-1223).
+  const memberReactionTargets = rows
+    .filter((r) => !publicNests.has(r.nest_id))
+    .map((r) => ({ nestId: r.nest_id, nodeId: r.node_id, version: Number(r.version) }));
+  const streamReactionMap = memberReactionTargets.length
+    ? await streamReactionsFor(params.userId, memberReactionTargets)
+    : new Map<string, ReactionView[]>();
 
   // Review in place (po-1214): for the page's in-review versions, may the
   // caller approve? One batched verdict per nest — the same decideApproval
@@ -654,6 +665,7 @@ export async function getDocStream(params: {
       at: r.created_at,
       summary: summarize(read?.body ?? "", title),
       commentCount: isPublic ? null : commentMap.get(k) ?? 0,
+      reactions: isPublic ? null : streamReactionMap.get(`${r.nest_id}:${r.node_id}@${version}`) ?? [],
       ...(() => {
         const changes = fieldChanges[idx];
         if (!changes) return { kind: kindOf(version, r.status, publisher !== undefined, !!rejectedBy), fields: null };

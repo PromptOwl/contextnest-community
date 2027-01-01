@@ -549,20 +549,45 @@ export async function deleteSupersededDrafts(
   );
 }
 
+/** The highest version number a discard threw away on this document, or 0. The
+ *  engine's numbering reads it through the nest's storage (nodes/engine.ts), so
+ *  no draft, publish or approval gives the number out again (po-2157). */
+export async function getDiscardedVersionMark(nestId: string, nodeId: string): Promise<number> {
+  const row = (await getDb().get(
+    "SELECT max_version FROM node_version_marks WHERE nest_id = ? AND node_id = ?",
+    [nestId, nodeId],
+  )) as { max_version: number } | undefined;
+  return Number(row?.max_version ?? 0);
+}
+
 /** Every unsealed row above `sealedVersion` — what discarding a draft throws
- *  away. Sealed rows at or below the pin are left alone. */
+ *  away. Sealed rows at or below the pin are left alone. The highest number
+ *  thrown away is remembered in the same transaction (po-2157), unless the
+ *  caller is `replacing` the draft and writes it again under that number. */
 export async function deleteUnsealedVersions(
   nestId: string,
   nodeId: string,
   sealedVersion: number,
+  opts: { replacing?: boolean } = {},
 ): Promise<void> {
-  const db = getDb();
-  await db.run(
-    `DELETE FROM node_versions
+  const discarded = `FROM node_versions
       WHERE nest_id = ? AND node_id = ? AND version > ?
-        AND status IN ('draft', 'rejected', 'pending_review')`,
-    [nestId, nodeId, sealedVersion],
-  );
+        AND status IN ('draft', 'rejected', 'pending_review')`;
+  const args = [nestId, nodeId, sealedVersion];
+  await getDb().transaction(async (tx) => {
+    if (!opts.replacing) {
+      // GROUP BY: no rows to discard writes no mark.
+      await tx.run(
+        `INSERT INTO node_version_marks (nest_id, node_id, max_version)
+         SELECT nest_id, node_id, MAX(version) ${discarded}
+          GROUP BY nest_id, node_id
+         ON CONFLICT (nest_id, node_id) DO UPDATE SET max_version = excluded.max_version
+          WHERE excluded.max_version > node_version_marks.max_version`,
+        args,
+      );
+    }
+    await tx.run(`DELETE ${discarded}`, args);
+  });
 }
 
 /** True when the node's newest row is an unsealed revision — i.e. the live file

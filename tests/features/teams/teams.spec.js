@@ -300,4 +300,31 @@ test.describe('Teams', { tag: ['@regression', '@area-sharing-visibility-and-acce
     await expect(teams.poTab).toHaveCount(0);
     await expect(teams.poIntro).toHaveCount(0);
   });
+
+  test('CN-TEAM-006: with a long team name, the Synced badge is clear of the Sync button, and the card fits a phone screen', { tag: ['@po-2054'] }, async ({
+    primary_user,
+  }) => {
+    await primary_user.initialize();
+    const { page, teamsPage: teams } = primary_user;
+    const name = 'Fernhill Regional Customer Success and Renewals Team';
+    await page.context().addCookies([{ name: 'cnst_po_session', value: '1', url: page.url().startsWith('http') ? page.url() : process.env.BASE_URL }]);
+    await stubTeams(page, { body: { teams: [teamRow({ name, owner_email: primaryRole.email, source: 'promptowl', external_id: 'po-long' })] } });
+    await stubPromptowlTeams(page, [
+      { id: 'po-long', name, owned: true, your_role: 'Owner', source: null, enterprise: null, updated_at: null, members: [] },
+    ]);
+    await stubPromptowlTeamsFlag(page, true);
+
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 800 });
+      await teams.goto();
+      await teams.poTab.click();
+      const card = teams.card(name);
+      const sync = await card.getByRole('button', { name: 'Sync', exact: true }).boundingBox();
+      const badge = await card.getByText('Synced', { exact: true }).boundingBox();
+      const title = await card.getByRole('heading', { name, exact: true }).boundingBox();
+      expect(badge.y, `${width}px: the badge is below the button`).toBeGreaterThanOrEqual(sync.y + sync.height);
+      expect(title.width, `${width}px: the name has room`).toBeGreaterThan(60);
+      expect(sync.x + sync.width, `${width}px: the button is on the screen`).toBeLessThanOrEqual(width);
+    }
+  });
 });

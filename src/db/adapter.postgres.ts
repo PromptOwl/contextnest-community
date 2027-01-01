@@ -6,6 +6,7 @@ import type {
   SqlParam,
 } from "./adapter.js";
 import { noteStatement } from "../shared/request-cache.js";
+import { startPhase } from "../shared/server-timing.js";
 
 /**
  * Translate positional `?` placeholders (the convention used throughout the
@@ -73,9 +74,11 @@ class PgQuerier implements Querier {
   // noteStatement once the statement settles: a write drops the request's
   // access memo (PO-2025), after the new rows are visible.
   private async query(sql: string, text: string, params?: SqlParam[]) {
+    const done = startPhase("db");
     try {
       return await this.q.query(text, params as any[] | undefined);
     } finally {
+      done();
       noteStatement(sql);
     }
   }
@@ -94,7 +97,8 @@ export class PostgresAdapter extends PgQuerier implements DatabaseAdapter {
   }
 
   async transaction<T>(fn: (tx: Querier) => Promise<T>): Promise<T> {
-    const client: PoolClient = await this.pool.connect();
+    const connected = startPhase("db");
+    const client: PoolClient = await this.pool.connect().finally(connected);
     try {
       await client.query("BEGIN");
       const result = await fn(new PgQuerier(client));

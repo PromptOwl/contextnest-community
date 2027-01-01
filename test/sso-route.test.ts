@@ -138,6 +138,15 @@ describe("GET /auth/sso", () => {
     expect(row?.email).toBe("fresh@example.com");
   });
 
+  it("lands on Subscription when next=/subscription", async () => {
+    const res = await app.request(
+      "/auth/sso?ticket=" + ticket({ sub: "team-buyer@example.com" }) + "&next=/subscription",
+      { method: "GET" },
+    );
+    expect(res.status).toBe(302);
+    expect(location(res)).toBe("/subscription");
+  });
+
   it("rejects replay of an already-redeemed ticket → ticket_used", async () => {
     const t = ticket({ sub: "replay@example.com" });
     const first = await app.request("/auth/sso?ticket=" + t, { method: "GET" });

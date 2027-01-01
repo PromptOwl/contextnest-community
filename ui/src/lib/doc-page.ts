@@ -213,3 +213,7 @@ export function nestSidebarViews(
     views.push({ id: p.id, label: p.label, icon: p.icon, page: p.viewPage, group: "views" });
   return views;
 }
+
+/** Changes when a row the sidebar tree draws changes: its place, title or icon. */
+export const treeRowsKey = (rows: { id: string; title?: string; type?: string }[]): string =>
+  JSON.stringify(rows.map((r) => [r.id, r.title, r.type]));

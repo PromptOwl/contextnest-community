@@ -11,11 +11,14 @@
  */
 import { useEffect } from "react";
 import * as api from "../lib/api";
+import { currentZoneName } from "../../../src/shared/time-zones";
 
 const SEEN_EVERY_MS = 60_000;
 
-/** The zone to report, or null when nothing should be sent. */
-export function browserZoneUpdate(stored: api.EmailSettings, browserZone: string): string | null {
+/** The zone to report, or null when nothing should be sent. Chrome still says
+ *  "Asia/Calcutta" where the server stores "Asia/Kolkata": the same zone. */
+export function browserZoneUpdate(stored: api.EmailSettings, reported: string): string | null {
+  const browserZone = currentZoneName(reported);
   if (!browserZone || stored.time_zone_source === "manual") return null;
   if (stored.time_zone === browserZone) return null;
   const vague = browserZone === "UTC" || browserZone.startsWith("Etc/");

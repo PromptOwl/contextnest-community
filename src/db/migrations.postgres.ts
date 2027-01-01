@@ -7,13 +7,13 @@ import { surfacesS2bDdl, surfacesS2bAlterPostgres } from "../surfaces/schema-ddl
 import { surfacesS3Ddl, surfacesS3AlterPostgres, seedItemKindsPostgres } from "../surfaces/schema-ddl-s3.js";
 import { connectSlackPostgres } from "../surfaces/schema-ddl-connect.js";
 import { approvalDmsPostgres } from "../surfaces/schema-ddl-approvals.js";
-import { emailNestDdl, emailNestR2Ddl, emailNestR2Data, EMAIL_NEST_R2_COLUMNS } from "../email-nest/schema-ddl.js";
+import { emailNestDdl, emailNestR2Ddl, emailNestR2Data, EMAIL_NEST_R2_COLUMNS, serviceDeskDdl } from "../email-nest/schema-ddl.js";
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
 import { DISTILL_JOB_COLUMNS, DISTILL_JOB_SCHEDULE_COLUMNS, DISTILL_JOB_SCHEDULE_INDEX, DISTILL_SCHEDULE_COLUMNS, DISTILL_SCHEDULES_DDL } from "../distill/schema-ddl.js";
 import { CONNECTIONS_DDL } from "../connections/schema-ddl.js";
 import { controlRoomLedgerIndexesAndBackfill } from "./control-room-ddl.js";
 import { runTotals } from "../workflow/run-totals.js";
-import { HIRED_AGENT_OWNER_BACKFILL, RENUMBERED_MIGRATIONS, SLACK_LINK_ACCESS_BACKFILL } from "./migrations.js";
+import { HIRED_AGENT_OWNER_BACKFILL, RENUMBERED_MIGRATIONS, SLACK_LINK_ACCESS_BACKFILL, unifyCommentsBackfill } from "./migrations.js";
 import { ORPHAN_CHAT_MEMBERSHIPS_BACKFILL } from "../chat/orphan-memberships.js";
 import { MEMORY_COLUMNS, MEMORY_DDL } from "../memory/schema-ddl.js";
 
@@ -167,7 +167,14 @@ export const HISTORICAL_MIGRATIONS = [
   "127_memory_rules",
   "128_node_versions_read_index",
   "129_node_index_assignee",
-  "130_public_reader_comments",
+  "130_node_versions_author_index",
+  "131_service_desk",
+  "132_message_reactions_doc_targets",
+  "133_orphan_chat_memberships_again",
+  "134_unify_comments",
+  "135_node_version_marks",
+  "136_license_cache_credits",
+  "137_public_reader_comments",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -178,6 +185,8 @@ const ONE_TIME_BACKFILLS = [
   "117_nest_slack_link_access",
   "120_orphan_chat_memberships",
   "121_account_notices",
+  "133_orphan_chat_memberships_again",
+  "134_unify_comments",
 ];
 
 /**
@@ -219,6 +228,8 @@ const ONLINE_INDEXES: OnlineIndex[] = [
   },
   // Migration 129 parity (PO-2058): My Work's assigned-task lookup.
   { name: "idx_node_index_assignee", on: "node_index(assignee, nest_id)" },
+  // Migration 130 parity (PO-2107): My Work issues, the tasks a person wrote.
+  { name: "idx_versions_author_lower", on: "node_versions(LOWER(author), nest_id, node_id)" },
 ];
 
 type IndexState = "absent" | "invalid" | "valid";
@@ -422,6 +433,7 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
     ALTER TABLE license_cache ADD COLUMN IF NOT EXISTS features_json TEXT;
     ALTER TABLE license_cache ADD COLUMN IF NOT EXISTS gateway_json TEXT;
     ALTER TABLE license_cache ADD COLUMN IF NOT EXISTS own_gateway_json TEXT; -- own-provider key (migration 053)
+    ALTER TABLE license_cache ADD COLUMN IF NOT EXISTS credits_json TEXT; -- owner's credit state (migration 136)
 
     CREATE TABLE IF NOT EXISTS telemetry_events (
       id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -1089,6 +1101,10 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
   for (const id of ONE_TIME_BACKFILLS) {
     if (!(await db.get("SELECT id FROM schema_migrations WHERE id = ?", [id]))) pendingOnce.add(id);
   }
+
+  // Migration 134 parity: REST comments move into the annotation store (po-2169).
+  // Before the ids are seeded, so a copy that fails runs again on the next boot.
+  if (pendingOnce.has("134_unify_comments")) await db.exec(unifyCommentsBackfill("postgres"));
 
   // Seed historical migration ids as already-applied (idempotent).
   for (const id of HISTORICAL_MIGRATIONS) {
@@ -1864,8 +1880,9 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
     CREATE INDEX IF NOT EXISTS idx_hootie_batches_user ON hootie_batches(user_id, expires_at);
   `);
   // Migration 120 parity: chat membership rows left behind by people removed
-  // from a private nest (rollup 4 walk-through W-2). Once.
-  if (pendingOnce.has("120_orphan_chat_memberships")) await db.exec(ORPHAN_CHAT_MEMBERSHIPS_BACKFILL);
+  // from a private nest (rollup 4 walk-through W-2). Once, and once more as
+  // 133 for people removed while the nest was org or public (po-2060).
+  if (pendingOnce.has("120_orphan_chat_memberships") || pendingOnce.has("133_orphan_chat_memberships_again")) await db.exec(ORPHAN_CHAT_MEMBERSHIPS_BACKFILL);
   // Migration 121 parity: account-level inbox notices have no nest (W-1). Once.
   if (pendingOnce.has("121_account_notices")) await db.exec("ALTER TABLE notifications ALTER COLUMN nest_id DROP NOT NULL");
 
@@ -1899,7 +1916,31 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
   // Migration 126 parity: the first run's recipe pick (PO-1977).
   await db.exec("ALTER TABLE user_onboarding ADD COLUMN IF NOT EXISTS recipe_pick TEXT");
 
-  // Migration 130 parity: public reader comment model (CU-wdqcq01xc2).
+  // Migration 132 parity: po-1223 — extend message_reactions to document stream posts.
+  await db.exec(`
+    ALTER TABLE message_reactions DROP CONSTRAINT IF EXISTS message_reactions_pkey;
+    ALTER TABLE message_reactions ALTER COLUMN thread_id DROP NOT NULL;
+    ALTER TABLE message_reactions ALTER COLUMN comment_id DROP NOT NULL;
+    ALTER TABLE message_reactions ADD COLUMN IF NOT EXISTS version INTEGER;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_message_reactions_comment_unique
+      ON message_reactions(comment_id, emoji, user_id) WHERE comment_id IS NOT NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_message_reactions_version_unique
+      ON message_reactions(nest_id, node_id, version, emoji, user_id) WHERE comment_id IS NULL AND version IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_message_reactions_node_version
+      ON message_reactions(nest_id, node_id, version) WHERE comment_id IS NULL AND version IS NOT NULL;
+  `);
+
+  // Migration 135 parity: version numbers thrown away by a discard (po-2157).
+  await db.exec(`
+    CREATE TABLE IF NOT EXISTS node_version_marks (
+      nest_id TEXT NOT NULL REFERENCES nests(id) ON DELETE CASCADE,
+      node_id TEXT NOT NULL,
+      max_version INTEGER NOT NULL,
+      PRIMARY KEY (nest_id, node_id)
+    );
+  `);
+
+  // Migration 137 parity: public reader comment model (CU-wdqcq01xc2).
   await db.exec(`
     ALTER TABLE nests ADD COLUMN IF NOT EXISTS public_comments TEXT NOT NULL DEFAULT 'off';
     ALTER TABLE annotation_threads ADD COLUMN IF NOT EXISTS moderation_status TEXT NOT NULL DEFAULT 'approved';
@@ -1936,9 +1977,16 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
     await db.exec(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${name} ${type}`);
   }
 
-  // Migration 005 parity: anon-owned nests default to public visibility.
+  // Migration 131 parity: Service desk (src/email-nest/schema-ddl.ts). Idempotent.
+  await db.exec(serviceDeskDdl());
+
+  // Migration 005 parity: anon-owned nests default to public visibility —
+  // never one whose service desk is on or ever took a request: those hold
+  // customers' email and stay private (src/email-nest/service-desk.ts).
   await db.run(
-    "UPDATE nests SET visibility = 'public' WHERE user_id = ? AND visibility = 'private'",
+    `UPDATE nests SET visibility = 'public' WHERE user_id = ? AND visibility = 'private'
+       AND id NOT IN (SELECT nest_id FROM service_desks WHERE enabled = 1)
+       AND id NOT IN (SELECT nest_id FROM service_requests)`,
     [ANON_USER_ID],
   );
 

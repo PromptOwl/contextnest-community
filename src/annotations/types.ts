@@ -34,6 +34,7 @@ export interface AnnotationAnchor {
 export type CommentModerationStatus = "approved" | "pending" | "rejected";
 export type CommentOrigin = "member" | "public_reader";
 export type PublicCommentsMode = "off" | "moderated";
+import type { ReactionView } from "../channels/message-extras.js";
 
 export interface AnnotationComment {
   id: string;
@@ -49,9 +50,12 @@ export interface AnnotationComment {
   editedAt?: string;
   /** A channel message that was deleted (migration 097): the body is "". */
   deleted?: true;
-  /** Moderation state for public-reader comments (migration 130). */
+  /** Moderation state for public-reader comments (migration 137). */
   moderationStatus?: CommentModerationStatus;
   origin?: CommentOrigin;
+  /** Reactions on this comment, as the viewer sees them (po-1223). Absent for
+   *  someone who reads the nest only through its visibility. */
+  reactions?: ReactionView[];
 }
 
 export type ThreadStatus = "open" | "resolved";
@@ -62,6 +66,8 @@ export interface AnnotationThread {
   nodeId: string;
   snapshotVersion: number | null;
   anchor: AnnotationAnchor | null;
+  /** The highlight's character offsets, when a REST comment gave them. */
+  offsets?: { start: number; end: number };
   status: ThreadStatus;
   createdBy: string; // email
   createdAt: string;

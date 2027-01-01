@@ -51,6 +51,7 @@ import { distillCredential, hootieModel, type ModelCredential } from "../shared/
 import { storedEnvValues } from "../workflow/env-routes.js";
 import { tryConsume, isLimited, retryAfterSeconds } from "../shared/rate-limit.js";
 import { AppError, CodedError, ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
+import { OutOfCreditsError } from "../shared/out-of-credits.js";
 import { contentPermission, resolveNestAccess } from "../shared/access.js";
 import { redactSecrets } from "./redact.js";
 import { parseSource, readSource, sourceFromUrl, type ParsedSource } from "./sources/index.js";
@@ -485,7 +486,7 @@ export interface ScheduledRun {
   onFinish: (outcome: RunOutcome) => Promise<void>;
 }
 
-export type RunOutcome = { ok: true; drafts: number; consumed: string[] } | { ok: false; error: string };
+export type RunOutcome = { ok: true; drafts: number; consumed: string[] } | { ok: false; error: string; outOfCredits?: boolean };
 
 export interface StartOptions {
   nestId: string;
@@ -706,7 +707,7 @@ async function runJob(
     await opts.run?.onFinish({ ok: true, drafts: written.length, consumed });
   } catch (err) {
     const message =
-      err instanceof AppError
+      err instanceof AppError || err instanceof OutOfCreditsError
         ? err.message
         : (err as { status?: number })?.status === 429
           ? "The model is rate limited. Try again in a few minutes."
@@ -714,7 +715,7 @@ async function runJob(
     if (!(err instanceof AppError)) console.error(`[distill] ${id} failed`, err instanceof Error ? err.message : err);
     const error_code = err instanceof CodedError ? err.code : null;
     await update(id, { status: "failed", phase: "failed", error: message, error_code }).catch((e) => console.error(`[distill] ${id}: could not record the failure`, e));
-    await opts.run?.onFinish({ ok: false, error: message });
+    await opts.run?.onFinish({ ok: false, error: message, outOfCredits: err instanceof OutOfCreditsError });
   }
 }
 

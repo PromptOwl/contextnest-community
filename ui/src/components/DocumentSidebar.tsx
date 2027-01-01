@@ -37,6 +37,7 @@ import { ROW, ROW_ACTIVE, ROW_ICON, ROW_IDLE, RailBrand, RailFooter, RailNestHea
 import {
   folderAncestors,
   groupNodesByFolder,
+  treeRowsKey,
 } from "../lib/doc-page";
 import { FolderTree, type KnownFolder } from "./FolderTree";
 import { NestPinButton } from "./NestPinButton";
@@ -399,7 +400,7 @@ export function VisibilityGlyph({ visibility }: { visibility?: string }) {
 
 /** One nest's folder → document tree. Folders start closed except the ones
  *  on the way to the open document. */
-function NestTree({
+export function NestTree({
   nestId,
   currentNodeId,
   onOpen,
@@ -429,8 +430,8 @@ function NestTree({
   );
 
   // Documents come one folder level at a time — the root plus every open
-  // folder — the same reads the nest page's Documents tab makes (shared cache),
-  // instead of one whole-nest listing that was the heaviest read on the page.
+  // folder. On a nest page they are the reads its Documents tab makes (shared
+  // cache, one request); on a document page the tree is alone and reads titles.
   const openLevels = useMemo(() => {
     const open = known.map((k) => k.path).filter((p) => !isCollapsed(p));
     return ["", ...open];
@@ -438,13 +439,13 @@ function NestTree({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [known, toggled, ancestors]);
   const levels = useQueries({
-    queries: openLevels.map((folder) => reads.folderNodes(nestId, folder)),
+    queries: openLevels.map((folder) => (currentNodeId ? reads.folderTitles(nestId, folder) : reads.folderNodes(nestId, folder))),
   });
   const root = levels[0];
   // useQueries hands back new result objects every render; group only when
-  // the loaded documents actually change (keyed by their ids).
+  // the loaded rows actually change.
   const loadedNodes = levels.flatMap((l) => l.data?.nodes ?? []);
-  const loadedKey = loadedNodes.map((n) => n.id).join("|");
+  const loadedKey = treeRowsKey(loadedNodes);
   const groups = useMemo(
     () => groupNodesByFolder<any>(loadedNodes),
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -28,7 +28,7 @@ import { promoteRoutes } from "./stream/promote-routes.js";
 import { approveAlwaysRoutes, decisionRoutes, memoryChannelRoutes, memoryThreadRoutes, nestAgentRoutes } from "./memory/routes.js";
 import { mountMemoryRuleRoutes } from "./memory/rule-routes.js";
 import { agentRoutes } from "./agents/routes.js";
-import { buildMyWork, parseMyWorkPaging, parseMyWorkSections } from "./me/my-work.js";
+import { buildMyWork, clientGone, countMyWork, parseMyWorkIssues, parseMyWorkPaging, parseMyWorkSections } from "./me/my-work.js";
 import { actingAgentHandle, markMentionDone } from "./mentions/mention-index.js";
 import { readClient } from "./shared/client-metadata.js";
 import { DOC_PINS_OFF, listHomePins } from "./nodes/doc-pins.js";
@@ -50,11 +50,15 @@ import {
 import { siteSettingsRoutes } from "./site/settings-routes.js";
 import { nestTeamRoutes } from "./nests/nest-team-routes.js";
 import { emailPublicRoutes, emailMeRoutes, emailAccountRoutes } from "./email-nest/routes.js";
+import { serviceDeskRoutes } from "./email-nest/service-desk-routes.js";
 import { peopleRoutes } from "./nests/people-routes.js";
 import { teamRoutes } from "./governance/team-routes.js";
+import { hostedSubscriptionRoutes } from "./auth/hosted-subscription-routes.js";
 import { listVisibleNests } from "./nests/service.js";
 import { listMyDrafts } from "./governance/version-service.js";
 import { streamForCaller } from "./governance/stream-read.js";
+import { addStreamPostReaction, parseStreamItemId, removeStreamPostReaction } from "./channels/reactions.js";
+import { attributeRequest } from "./shared/client-metadata.js";
 import { folderForNode } from "./governance/title-resolver.js";
 import { engineCache } from "./nodes/engine.js";
 import {
@@ -201,6 +205,7 @@ import {
   AppError,
   ValidationError,
   VaultBusyError,
+  HostedInviteError,
   PlanLimitError,
   BillingConfirmError,
   CodedError,
@@ -226,14 +231,17 @@ import {
   getEntitlement,
   getOwnGateway,
   getModelGateway,
+  getCreditState,
   setOwnProviderKey,
   validateLicense,
   OWN_KEY_PROVIDERS,
   DEFAULT_LICENSE_CONTACT,
   type LicenseInfo,
 } from "./auth/license.js";
+import { OutOfCreditsError, outOfCreditsBody } from "./shared/out-of-credits.js";
 import { markOAuthAppUser, runWithRequestCache } from "./shared/request-cache.js";
-import { countBilled, assertCanGrant, assertCanAddAccountOwner, planLimitMessage, billingConfirmed } from "./auth/seats.js";
+import { runWithServerTiming, serverTimingHeader, startPhase } from "./shared/server-timing.js";
+import { countBilled, assertCanGrant, assertCanAddAccountOwner, planLimitText, billingConfirmed, withSeatLock } from "./auth/seats.js";
 import { hasEntitlement } from "./auth/entitlements.js";
 import {
   resolveModelCredential,
@@ -242,7 +250,7 @@ import {
   bareModelName,
   modelProvider,
 } from "./shared/model-credential.js";
-import { NEUTRAL_READ_ONLY, canSeeLicenseDetail, offlineLockMessage } from "./auth/license-copy.js";
+import { NEUTRAL_READ_ONLY, canSeeLicenseDetail, isLicenseOwnerUser, offlineLockMessage } from "./auth/license-copy.js";
 import { tryConsume, retryAfterSeconds } from "./shared/rate-limit.js";
 import { clientIp } from "./shared/request-ip.js";
 import { FREE_TIER_EXCEEDED_MESSAGE, licensedReadsAllowed, withinFreeTier, writesAllowed } from "./auth/free-tier.js";
@@ -631,7 +639,12 @@ function oauthBearer(accepts: ReadonlyArray<Audience["kind"]>, fallThrough: Midd
   });
 }
 
-const flexAuthMiddleware = createMiddleware<AuthEnv>(async (c, next) => {
+const flexAuthMiddleware = createMiddleware<AuthEnv>(async (c, proceed) => {
+  const signedIn = startPhase("auth");
+  const next = () => {
+    signedIn();
+    return proceed();
+  };
   const hasBearer = c.req.header("Authorization")?.startsWith("Bearer cnst_");
   if (hasBearer || hasSessionCookie(c)) {
     return authMiddleware(c, next);
@@ -833,7 +846,16 @@ export function createApp(): Hono<AuthEnv> {
 
   // Pricing spec v21: a role change that raises someone's billed class needs
   // explicit confirmation; apps and scripts give it with this header.
-  app.use("*", (c, next) => billingConfirmed.run(c.req.header("X-Confirm-Billing") === "true", next));
+  app.use("*", (c, next) => withSeatLock(() => billingConfirmed.run(c.req.header("X-Confirm-Billing") === "true", next)));
+  // Where the time went (po-1998). Not on a refusal: its timings could hint
+  // that something the caller may not see exists.
+  app.use("*", (c, next) =>
+    runWithServerTiming(async () => {
+      await next();
+      const timing = c.res.status < 400 && !c.req.path.startsWith("/assets/") ? serverTimingHeader() : null;
+      if (timing) c.header("Server-Timing", timing);
+    }),
+  );
   // One access lookup per (nest, user) per request (PO-2025).
   app.use("*", (_c, next) => runWithRequestCache(next));
 
@@ -1118,6 +1140,8 @@ export function createApp(): Hono<AuthEnv> {
       suspended_reason: lic?.suspendedReason || null,
       limits: lic?.limits || null,
       setup_required: !lic?.valid && !getLicenseOwnerEmail(),
+      // Out of PromptOwl credits (PO-1865). No balance or links: this is public.
+      ai_paused: getCreditState()?.state === "out",
     });
   });
 
@@ -1133,6 +1157,7 @@ export function createApp(): Hono<AuthEnv> {
     const licensed = ent.maxUsers;
     const billed = await countBilled();
     const used = billed.users;
+    const isOwner = await isLicenseOwnerUser(c.get("userId"));
     return c.json({
       plan: ent.plan,
       max_account_owners: ent.maxAccountOwners,
@@ -1158,10 +1183,29 @@ export function createApp(): Hono<AuthEnv> {
       last_checked_at: getLastLicenseCheck(),
       // Own model keys / LLM gateway (licence feature byok), for the License tab.
       byok: hasEntitlement("byok"),
+      // The billing links below open PromptOwl as whoever is signed in there,
+      // so only the key's owner gets them. A server admin who is not the owner
+      // gets a read-only view (PO-1865, PO-1867, PO-1871).
       // PromptOwl's page for this key (plan, Upgrade); ?key= is the last 4 only.
-      manage_url: config.PROMPTOWL_KEY
-        ? `${config.PROMPTOWL_API_URL.replace(/\/$/, "")}/community-license?key=${config.PROMPTOWL_KEY.slice(-4)}`
-        : null,
+      manage_url:
+        isOwner && config.PROMPTOWL_KEY
+          ? `${config.PROMPTOWL_API_URL.replace(/\/$/, "")}/community-license?key=${config.PROMPTOWL_KEY.slice(-4)}`
+          : null,
+      // Free or trial: "Upgrade to Self-Hosted" / "Buy seats" opens the checkout for this key (PO-1869 EX-3).
+      upgrade_url:
+        isOwner && config.PROMPTOWL_KEY && (ent.plan === "free" || ent.plan === "trial")
+          ? `${config.PROMPTOWL_API_URL.replace(/\/$/, "")}/community-license?plan=self-hosted&key=${config.PROMPTOWL_KEY.slice(-4)}`
+          : null,
+      // The key owner's PromptOwl credits (PO-1865, PO-1871): balance, auto top-up, links.
+      credits: (() => {
+        const c = getCreditState();
+        if (!c || isOwner) return c;
+        const { top_up_url: _t, manage_billing_url: _m, fix_payment_url: _f, ...rest } = c;
+        return rest;
+      })(),
+      // Credit warnings and "Change on PromptOwl" are the key owner's (PO-1865 EX-5).
+      is_owner: isOwner,
+      auto_top_up_url: isOwner && getCreditState() ? `${config.PROMPTOWL_API_URL.replace(/\/$/, "")}/credits?autotopup=1` : null,
     });
   });
 
@@ -2780,6 +2824,10 @@ export function createApp(): Hono<AuthEnv> {
   app.use("/teams", flexAuthMiddleware);
   app.route("/teams", teamRoutes);
 
+  app.use("/hosted-subscription/*", flexAuthMiddleware);
+  app.use("/hosted-subscription", flexAuthMiddleware);
+  app.route("/hosted-subscription", hostedSubscriptionRoutes);
+
   // People directory — the suggestions the add-a-person pickers autocomplete
   // against. Global like /teams (the answer spans every nest and team the
   // caller reaches), and scoped to what the caller already works with inside
@@ -2854,16 +2902,44 @@ export function createApp(): Hono<AuthEnv> {
       mentions_limit: c.req.query("mentions_limit"),
       mentions_offset: c.req.query("mentions_offset"),
     });
-    return c.json(
-      await buildMyWork({
-        userId: c.get("userId"),
-        ...paging,
-        sections: parseMyWorkSections(c.req.query("sections")),
-        actingAs: actingAgentHandle(readClient(c)),
-        // ?assigned_done=1 — My Work's "Done" / "All" task filter.
-        includeDoneTasks: c.req.query("assigned_done") === "1",
-      }),
-    );
+    const sections = parseMyWorkSections(c.req.query("sections"));
+    const signal = c.req.raw.signal;
+    try {
+      return c.json(
+        await buildMyWork({
+          userId: c.get("userId"),
+          ...paging,
+          sections,
+          actingAs: actingAgentHandle(readClient(c)),
+          // ?assigned_done=1 — My Work's "Done" / "All" task filter.
+          includeDoneTasks: c.req.query("assigned_done") === "1",
+          // ?sections=issues&include_done=1&cursor=… — MCP's issues options.
+          issues: sections?.includes("issues")
+            ? parseMyWorkIssues({ include_done: c.req.query("include_done"), cursor: c.req.query("cursor") })
+            : undefined,
+          signal,
+        }),
+      );
+    } catch (err) {
+      return clientGone(signal, err);
+    }
+  });
+  // GET /me/work/count?today=YYYY-MM-DD — the badge's read (PO-2078): the
+  // totals /me/work sends, from the same code, without building its lists.
+  app.get("/me/work/count", async (c) => {
+    const signal = c.req.raw.signal;
+    try {
+      return c.json(
+        await countMyWork({
+          userId: c.get("userId"),
+          actingAs: actingAgentHandle(readClient(c)),
+          today: c.req.query("today") ?? null,
+          signal,
+        }),
+      );
+    } catch (err) {
+      return clientGone(signal, err);
+    }
   });
 
   // POST /me/work/mentions/:threadId/done { for_agent? } — "mark done"
@@ -3010,6 +3086,38 @@ export function createApp(): Hono<AuthEnv> {
     });
     return c.json(page);
   });
+
+  // POST /me/stream/reactions & /me/stream/reactions/remove (po-1223, AC-RX-02)
+  // React or unreact on a document stream post (`item_id`: `${nestId}:${nodeId}@${version}`).
+  for (const action of ["add", "remove"] as const) {
+    const path = action === "add" ? "/me/stream/reactions" : "/me/stream/reactions/remove";
+    app.post(path, async (c) => {
+      if (!config.EXPERIMENTAL_DOC_STREAM) {
+        return c.json({ error: "The document stream is not enabled on this server." }, 404);
+      }
+      const userId = c.get("userId");
+      // Outside /nests, so the nest gate's read-only server check is repeated here.
+      const denial = await readOnlyDenial(userId);
+      if (denial) return c.json({ error: denial.error, ...denial.extra }, 503);
+      const userEmail = await resolveCallerEmail(userId);
+      const body = await c.req
+        .json<{ item_id?: unknown; emoji?: unknown; client?: unknown }>()
+        .catch((): { item_id?: unknown; emoji?: unknown; client?: unknown } => ({}));
+      const parsed = parseStreamItemId(body.item_id);
+      if (!parsed) return c.json({ error: "item_id must be in the form <nestId>:<nodeId>@<version>" }, 400);
+      const caller = {
+        nestId: parsed.nestId,
+        userId,
+        userEmail,
+        client: attributeRequest(c, body.client),
+      };
+      const result =
+        action === "add"
+          ? await addStreamPostReaction(caller, parsed.nodeId, parsed.version, body.emoji)
+          : await removeStreamPostReaction(caller, parsed.nodeId, parsed.version, body.emoji);
+      return c.json(result);
+    });
+  }
 
   // GET /me/agent-changes — documents agents changed in my name (PO-1699):
   // what I wrote through an agent, and what the agents I hired wrote, across
@@ -4018,11 +4126,13 @@ export function createApp(): Hono<AuthEnv> {
     //   POST …/annotations                        → create thread
     //   POST …/annotations/:id/{comments,resolve,reopen}
     //   POST …/annotations/:id/comments/:commentId/{edit,delete}
+    //   POST …/annotations/:id/comments/:commentId/reactions[/remove]
     const isAnnotationAction =
       isPost &&
       (/\/annotations$/.test(path) ||
         /\/annotations\/[^/]+\/(comments|resolve|reopen)$/.test(path) ||
-        /\/annotations\/[^/]+\/comments\/[^/]+\/(edit|delete|moderate)$/.test(path));
+        /\/annotations\/[^/]+\/comments\/[^/]+\/(edit|delete|moderate)$/.test(path) ||
+        /\/annotations\/[^/]+\/comments\/[^/]+\/reactions(\/remove)?$/.test(path));
     // Marking a channel read (PO-1189) is the caller's own bookmark, like a
     // pin: anyone who can read the channel may, a read-only member most of
     // all. The handler checks channel access. Exact segments.
@@ -4590,6 +4700,8 @@ export function createApp(): Hono<AuthEnv> {
   nestsApp.route("/:nestId", hootieRoutes);
   nestsApp.route("/:nestId", sharingRoutes);
   nestsApp.route("/:nestId", emailMeRoutes);
+  // Service desk (SERVICE_DESK_ENABLED): requests, replies, notes, held mail, settings.
+  nestsApp.route("/:nestId/service-desk", serviceDeskRoutes);
   nestsApp.route("/:nestId", headlessRoutes);
   nestsApp.route("/:nestId", brandingRoutes);
   nestsApp.route("/:nestId", instructionsRoutes);
@@ -4795,17 +4907,29 @@ export function createApp(): Hono<AuthEnv> {
         "Retry-After": String(busy.retryAfterSeconds),
       });
     }
+    if (err instanceof HostedInviteError) {
+      const userId = (c as any).get?.("userId");
+      const email = userId ? await resolveCallerEmail(userId).catch(() => undefined) : undefined;
+      return c.json(err.forCaller(email), err.full ? 402 : 409);
+    }
     if (err instanceof PlanLimitError) {
-      // Only a server admin can change the plan; everyone else is told who to ask.
-      const userId = (c as any).get?.("userId") as string | undefined;
-      const forAdmin = !!userId && (await isServerAdminUserId(userId).catch(() => false));
+      // Only the license owner can change the plan; everyone else is told who to ask.
       return c.json(
-        { error: planLimitMessage(err.limit, err.max, forAdmin), code: "plan_limit", limit: err.limit, max: err.max },
+        {
+          error: await planLimitText(err, (c as any).get?.("userId")),
+          code: "plan_limit",
+          limit: err.limit,
+          max: err.max,
+        },
         402,
       );
     }
     if (err instanceof BillingConfirmError) {
       return c.json({ error: err.message, code: "billing_confirm", changes: err.changes }, 409);
+    }
+    if (err instanceof OutOfCreditsError) {
+      // A REST call that ran a model on PromptOwl's gateway with no credits left (PO-1865).
+      return c.json(await outOfCreditsBody((c as any).get?.("userId") as string | undefined), 402);
     }
     if (err instanceof CodedError) {
       return c.json({ ...err.extra, error: err.message, code: err.code }, err.statusCode as any, err.headers);

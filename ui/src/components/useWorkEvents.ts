@@ -9,10 +9,7 @@ import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import * as api from "../lib/api";
 import { runEventStream } from "../lib/event-stream";
-import { coalesce, filtersFor, isLiveChatMessage, liveChat, startWorkSignals, type LiveChatMessage } from "../lib/work-events";
-
-/** At most one re-read per signal per this long, per tab. */
-const COALESCE_MS = 1_000;
+import { COALESCE_MS, coalesce, isLiveChatMessage, liveChat, reread, startWorkSignals, type LiveChatMessage } from "../lib/work-events";
 
 /**
  * `active`: the app is showing counts (signed in, or AUTH_MODE=open).
@@ -22,9 +19,9 @@ export function useWorkEvents(active: boolean, me: string | null | undefined): v
   const qc = useQueryClient();
   useEffect(() => {
     if (!active) return;
-    const apply = coalesce((signal) => {
-      for (const filter of filtersFor(signal)) void qc.invalidateQueries(filter);
-    }, COALESCE_MS);
+    // One re-read per burst, and the next waits for it to finish (PO-2078):
+    // steady changes never cancel a slow read before it can answer.
+    const apply = coalesce((signals) => reread(qc, signals), COALESCE_MS);
     const channel = me && typeof BroadcastChannel !== "undefined" ? new BroadcastChannel(`cn-work-events:${me.toLowerCase()}`) : null;
     const chatHearers = new Set<(m: LiveChatMessage) => void>();
     if (channel) {
@@ -59,6 +56,7 @@ export function useWorkEvents(active: boolean, me: string | null | undefined): v
     });
     return () => {
       stop();
+      apply.cancel();
       channel?.close();
     };
   }, [active, me, qc]);

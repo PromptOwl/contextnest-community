@@ -27,7 +27,16 @@ import { getDb } from "../db/client.js";
 import { messageText, type ChannelNewMessage } from "../channels/channel-service.js";
 import { messageClient } from "../channels/message-meta.js";
 import { RateLimitedError, type ActingCaller } from "../channels/message-access.js";
-import { addReaction, removeReaction } from "../channels/reactions.js";
+import {
+  addDocumentCommentReaction,
+  isChatNode,
+  addReaction,
+  addStreamPostReaction,
+  parseStreamItemId,
+  removeDocumentCommentReaction,
+  removeReaction,
+  removeStreamPostReaction,
+} from "../channels/reactions.js";
 import { deleteMessage, editMessage, messageHistory, type MessageHistory } from "../channels/message-edits.js";
 import { pinMessage, unpinMessage } from "../channels/pins.js";
 import { saveMessage, unsaveMessage } from "../channels/saved.js";
@@ -35,6 +44,7 @@ import { searchAcrossNests, searchChannelMessages, type SearchResult } from "../
 import { lookupMessage, type MessageLookup } from "../channels/message-routes.js";
 import { mentionsLine } from "../channels/post-message.js";
 import { READ_ONLY_KEY_REFUSAL } from "./channel-tools.js";
+import { streamToolEnabled } from "./stream-tool.js";
 import { toolError, type McpToolContext, type ToolResult } from "./tools.js";
 
 export const MESSAGE_TOOL_DEFINITIONS = [
@@ -56,16 +66,16 @@ export const MESSAGE_TOOL_DEFINITIONS = [
   {
     name: "context_message",
     description:
-      "Act on one channel message. `action`: \"react\" / \"unreact\" (with `emoji`: one emoji or a shortcode such as :+1:) adds or removes your reaction; " +
+      "Act on one channel message. `action`: \"react\" / \"unreact\" (with `emoji`: one emoji or a shortcode such as :+1:) adds or removes your reaction, also on a document comment or a stream post; " +
       "\"edit\" (with `body`) changes a message you wrote — an agent only one it wrote itself — keeping the history and re-notifying any name it adds; " +
       "\"delete\" removes a message you wrote (a nest owner or admin may delete anyone's), leaving a tombstone and keeping replies; " +
       "\"pin\" / \"unpin\" pin it in its channel; \"save\" / \"unsave\" keep it in your saved items (context_my_work sections: [\"saved\"]). " +
-      "`message` is a message id or, for a post, its thread id. People added to the nest only.",
+      "`message` is a message id or, for a post, its thread id. To react it may also be a document comment's id, or a stream post as `<nest id>:<node id>@<version>`. People added to the nest only.",
     inputSchema: {
       type: "object" as const,
       properties: {
         action: { type: "string", description: 'One of "react", "unreact", "edit", "delete", "pin", "unpin", "save", "unsave".' },
-        message: { type: "string", description: "The message id (or a post's thread id)." },
+        message: { type: "string", description: "The message id (or a post's thread id). react / unreact: also a document comment id, or `<nest id>:<node id>@<version>` for a stream post." },
         emoji: { type: "string", description: "react / unreact: one emoji (👍) or a shortcode (:+1:, thumbsup, tada, eyes, …)." },
         body: { type: "string", description: "edit: the new text of the message." },
       },
@@ -183,13 +193,55 @@ export async function runMessageTool(toolName: string, args: Record<string, any>
     const caller = callerOf(ctx, args.client);
     const action = String(args.action ?? "").toLowerCase();
     switch (action) {
-      case "react": {
-        const data = await addReaction(caller, null, args.message, args.emoji);
-        return { text: `Reacted. Reactions on ${data.message_id}: ${reactionsLine(data.reactions)}`, data };
-      }
+      case "react":
       case "unreact": {
-        const data = await removeReaction(caller, null, args.message, args.emoji);
-        return { text: `Removed your reaction. Reactions on ${data.message_id}: ${reactionsLine(data.reactions)}`, data };
+        const adding = action === "react";
+        const rawTarget = String(args.message ?? "").trim();
+        // 1. Stream post: `${nestId}:${nodeId}@${version}` (po-1223, AC-RX-03).
+        const streamTarget = parseStreamItemId(rawTarget);
+        if (streamTarget) {
+          if (!streamToolEnabled()) {
+            return toolError("The document stream is not enabled on this server (EXPERIMENTAL_DOC_STREAM).", "UNAUTHORIZED_ACTION");
+          }
+          if (!ctx.crossNest && streamTarget.nestId !== ctx.nestId) {
+            return toolError("Stream post not found", "DOCUMENT_NOT_FOUND");
+          }
+          const scopedCaller = { ...caller, nestId: streamTarget.nestId };
+          const data = adding
+            ? await addStreamPostReaction(scopedCaller, streamTarget.nodeId, streamTarget.version, args.emoji)
+            : await removeStreamPostReaction(scopedCaller, streamTarget.nodeId, streamTarget.version, args.emoji);
+          return {
+            text: `${adding ? "Reacted." : "Removed your reaction."} Reactions on ${data.item_id}: ${reactionsLine(data.reactions)}`,
+            data,
+          };
+        }
+        // 2. Document annotation comment in this nest (po-1223, AC-RX-01 / AC-RX-03).
+        const docComment = rawTarget
+          ? ((await getDb().get(
+              `SELECT c.id, t.id AS thread_id, t.node_id
+                 FROM annotation_comments c
+                 JOIN annotation_threads t ON t.id = c.thread_id
+                WHERE c.id = ? AND t.nest_id = ?`,
+              [rawTarget, ctx.nestId],
+            )) as { id: string; thread_id: string; node_id: string } | undefined)
+          : undefined;
+        if (docComment && !(await isChatNode(ctx.nestId, docComment.node_id))) {
+          const data = adding
+            ? await addDocumentCommentReaction(caller, docComment.node_id, docComment.thread_id, docComment.id, args.emoji)
+            : await removeDocumentCommentReaction(caller, docComment.node_id, docComment.thread_id, docComment.id, args.emoji);
+          return {
+            text: `${adding ? "Reacted." : "Removed your reaction."} Reactions on ${data.comment_id}: ${reactionsLine(data.reactions)}`,
+            data,
+          };
+        }
+        // 3. Channel message (existing behavior, PO-1196).
+        const data = adding
+          ? await addReaction(caller, null, args.message, args.emoji)
+          : await removeReaction(caller, null, args.message, args.emoji);
+        return {
+          text: `${adding ? "Reacted." : "Removed your reaction."} Reactions on ${data.message_id}: ${reactionsLine(data.reactions)}`,
+          data,
+        };
       }
       case "edit": {
         const data = await editMessage(caller, null, args.message, args.body);

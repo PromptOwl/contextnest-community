@@ -425,6 +425,7 @@ export function DocumentEditor({
   const [assignee, setAssignee] = useState<string | undefined>(undefined);
   const [taskPriority, setTaskPriority] = useState<string | undefined>(undefined);
   const [taskDue, setTaskDue] = useState<string | undefined>(undefined);
+  const [taskCompletedAt, setTaskCompletedAt] = useState<string | undefined>(undefined);
   const [status, setStatus] = useState<string | null>(null);
   // How the last review ended, for the badge: Sent back or Rejected (W-3).
   const [resolutionKind, setResolutionKind] = useState<"changes" | "reject" | null>(null);
@@ -1297,6 +1298,7 @@ export function DocumentEditor({
       setAssignee((node as any)?.assignee ?? undefined);
       setTaskPriority((node as any)?.priority ?? undefined);
       setTaskDue((node as any)?.due ?? undefined);
+      setTaskCompletedAt((node as any)?.completed_at ?? undefined);
       setStatus(node?.status ?? null);
       setResolutionKind(((node as any)?.resolutionKind as "changes" | "reject" | undefined) ?? null);
       setArchivedDoc(((node as any)?.archived ?? null) as api.ArchivedDocument | null);
@@ -1418,7 +1420,7 @@ export function DocumentEditor({
     try {
       // api.discardDraft clears the parked localStorage draft itself, so every
       // entry point gets that, not just this one.
-      const res = await api.discardDraft(nestId, nodeId);
+      const res = await api.discardDraft(nestId, nodeId, baseVersionRef.current);
       if (res.deleted) {
         toast.success("Never published — document deleted");
         onBack();
@@ -1678,8 +1680,8 @@ export function DocumentEditor({
   }, [tagInput, tags]);
 
   // Nest tag vocabulary for the tag field's suggestions (cached reference read).
-  const { data: nestTags } = useQuery({ ...reads.tags(nestId), enabled: !!nestId && canEditContent });
-  const suggestedTags = useMemo(() => tagSuggestions(nestTags ?? [], tags), [nestTags, tags]);
+  const { data: nestCensus } = useQuery({ ...reads.census(nestId), enabled: !!nestId && canEditContent });
+  const suggestedTags = useMemo(() => tagSuggestions(nestCensus?.tagNames ?? [], tags), [nestCensus, tags]);
 
   // Save just the tags where that publishes cleanly (CU-wdqcq02a1q). Saves run
   // one at a time off the latest base version, so quick clicks don't conflict.
@@ -1704,6 +1706,7 @@ export function DocumentEditor({
           setBaseVersion(v);
         }
         setUpdatedAt(res?.node?.updated_at ?? new Date().toISOString());
+        if (res?.node) setTaskCompletedAt(res.node.completed_at ?? undefined);
         initialSnapshotRef.current = { ...initialSnapshotRef.current, tags: [...next] };
         setTags((cur) => [...cur]); // re-run isDirty against the new snapshot
         return "saved" as const;
@@ -1856,6 +1859,7 @@ export function DocumentEditor({
       if (outcome !== "pending" && typeof nextStatus === "string") setStatus(nextStatus);
       // The top bar's "Edited …" reads this; the save just moved it.
       setUpdatedAt((res as any)?.node?.updated_at ?? new Date().toISOString());
+      if ((res as any)?.node) setTaskCompletedAt((res as any).node.completed_at ?? undefined);
       savedId = nodeId;
     }
     initialSnapshotRef.current = {
@@ -1912,8 +1916,9 @@ export function DocumentEditor({
             ancestors: [nodeId],
             openLink: (target) => void handleWikiLinkClickRef.current(target, null, undefined),
             canEditTasks: !isViewOnly && !isReviewerOnly,
+            readsAll: canAuthorNew,
           },
-    [isNew, nestId, nodeId, isViewOnly, isReviewerOnly],
+    [isNew, nestId, nodeId, isViewOnly, isReviewerOnly, canAuthorNew],
   );
 
   // Pending nav stashed behind unsaved-changes confirm; runs after Save/Discard.
@@ -3991,11 +3996,13 @@ export function DocumentEditor({
                     tags={tags}
                     priority={taskPriority}
                     due={taskDue}
+                    completedAt={taskCompletedAt}
                     canEdit={canEditContent && !isArchived}
                     onSaved={(n) => {
                       if (typeof n?.version === "number") setBaseVersion(n.version);
                       setTaskPriority(n?.priority ?? undefined);
                       setTaskDue(n?.due ?? undefined);
+                      setTaskCompletedAt(n?.completed_at ?? undefined);
                       if (Array.isArray(n?.tags)) {
                         setTags(newTags([], n.tags.map((t: unknown) => tagKey(String(t)))));
                       }
@@ -5036,7 +5043,7 @@ export function DocumentEditor({
               ? undefined
               : async (v) => {
                 try {
-                  await api.revertToVersion(nestId, nodeId, v);
+                  await api.revertToVersion(nestId, nodeId, v, versionData?.currentVersion);
                   toast.success(`Reverted to version ${v}`);
                   await Promise.all([loadNode(), loadVersions()]);
                 } catch (e: any) {
@@ -5051,7 +5058,7 @@ export function DocumentEditor({
               ? undefined
               : async () => {
                 try {
-                  const { version } = await api.discardDraft(nestId, nodeId);
+                  const { version } = await api.discardDraft(nestId, nodeId, versionData?.currentVersion);
                   toast.success(`Draft discarded — back to version ${version}`);
                   await Promise.all([loadNode(), loadVersions()]);
                 } catch (e: any) {

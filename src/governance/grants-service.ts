@@ -16,7 +16,7 @@
 import { v4 as uuid } from "uuid";
 import { getDb } from "../db/client.js";
 import { ConflictError, ValidationError } from "../shared/errors.js";
-import { assertCanGrant, permissionClass } from "../auth/seats.js";
+import { assertCanGrant, billingConfirmed, permissionClass } from "../auth/seats.js";
 import { insertNotification } from "../notify/inbox.js";
 import { prettyFolderPath, titleForNode } from "./title-resolver.js";
 
@@ -196,9 +196,23 @@ export async function createGrant(params: {
     [nestId, targetType, target, userId],
   )) as { id: string; role: string } | undefined;
   // `from` is this grant's own level, never the person's seat elsewhere (PO-1637).
-  await assertCanGrant([
-    { userId, next: permissionClass(role), email: params.email, from: existing ? permissionClass(existing.role) : undefined },
-  ]);
+  // A channel with its own nest: membership also opens that nest, which bills
+  // by itself under a public parent.
+  const ownNest =
+    targetType === "document"
+      ? ((await db.get("SELECT nest_id FROM container_nests WHERE parent_nest_id = ? AND container_id = ?", [nestId, target])) as
+          | { nest_id: string }
+          | undefined)?.nest_id
+      : undefined;
+  const change = { userId, next: permissionClass(role), email: params.email, from: existing ? permissionClass(existing.role) : undefined };
+  // A channel membership is bookkeeping for someone already in the nest: no
+  // confirm to ask, but a private nest's plan still holds (PO-1868). The
+  // channel's own nest under a public parent takes a new seat, so that one asks.
+  const own = ownNest ? [{ ...change, nestId: ownNest }] : [];
+  if (params.chatMembership) {
+    if (own.length) await assertCanGrant(own);
+    await billingConfirmed.run(true, () => assertCanGrant([{ ...change, nestId }]));
+  } else await assertCanGrant([{ ...change, nestId }, ...own]);
   const now = new Date().toISOString();
   if (existing) {
     await db.run(

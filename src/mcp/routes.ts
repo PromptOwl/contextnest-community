@@ -38,6 +38,7 @@ import { MY_WORK_TOOL_DEFINITIONS } from "./my-work-tools.js";
 import { STREAM_TOOL_DEFINITIONS } from "./stream-tools.js";
 import { OPENS_ON_TOOL_DEFINITION } from "./opens-on-tool.js";
 import { EMAIL_SETTINGS_TOOL_DEFINITION, NEST_EMAIL_READ_KEY_VIEWS, NEST_EMAIL_TOOL_DEFINITION } from "./nest-email-tool.js";
+import { SERVICE_DESK_READ_KEY_VIEWS, SERVICE_DESK_TOOL_DEFINITIONS } from "./service-desk-tools.js";
 import { NEST_STREAM_TOOL_DEFINITIONS } from "./nest-stream-tool.js";
 import { NEST_SETUP_TOOL_DEFINITION } from "./nest-setup-tool.js";
 import { MEMORY_RULE_TOOL_DEFINITIONS, MEMORY_READ_KEY_TOOL_VIEWS } from "./memory-rules-tool.js";
@@ -117,6 +118,8 @@ export function nestToolDefinitions() {
     // "Email the nest" switch (Email a nest); your email settings, this nest only.
     NEST_EMAIL_TOOL_DEFINITION,
     EMAIL_SETTINGS_TOOL_DEFINITION,
+    // Service desk (its own switch): requests, replies, notes, held mail, settings.
+    ...(config.SERVICE_DESK_ENABLED ? SERVICE_DESK_TOOL_DEFINITIONS : []),
     // The nest's Stream (PO-1629, One nest shape): read it, and decide an outside edit.
     ...NEST_STREAM_TOOL_DEFINITIONS,
     // The nest's Setup page, read in one call (PO-1635).
@@ -185,6 +188,7 @@ const READ_KEY_VIEWS: Record<string, (typeof READ_KEY_TOOL_VIEWS)[string]> = {
   ...CHAT_READ_KEY_TOOL_VIEWS,
   ...HIRE_READ_KEY_TOOL_VIEWS,
   ...NEST_EMAIL_READ_KEY_VIEWS,
+  ...SERVICE_DESK_READ_KEY_VIEWS,
   ...MEMORY_READ_KEY_TOOL_VIEWS,
   ...DISTILL_READ_KEY_TOOL_VIEWS,
 };

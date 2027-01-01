@@ -503,6 +503,44 @@ test.describe('Distill page', { tag: ['@regression', '@area-content-documents-ta
     return reads;
   }
 
+  test('CN-DISTILL-016: Delete for good asks in the app dialog: Cancel keeps the schedule, an error keeps the dialog open, and confirm deletes it', { tag: ['@po-2083'] }, async ({ primary_user }) => {
+    const { page } = primary_user;
+    const state = { schedules: [{ ...schedule(nest.id), status: 'deleted', enabled: false, deleted_at: new Date().toISOString(), next_due_at: null }] };
+    const writes = await serveSchedules(page, state);
+    let fail = false;
+    await page.route(/\/distill\/schedules\/[^/]+$/, (route) =>
+      fail && route.request().method() === 'DELETE' ? route.fulfill({ status: 500, json: { error: 'The server is restarting.' } }) : route.fallback());
+    const native = [];
+    page.on('dialog', (d) => { native.push(d.message()); void d.dismiss(); });
+    await page.goto(`/distill?into=${nest.id}`);
+    await page.getByTestId('distill-view-schedules').click();
+    await page.getByTestId('distill-schedules-filter-deleted').click();
+    const deleted = page.getByTestId('distill-schedule-deleted');
+    const remove = deleted.getByRole('button', { name: 'Delete the schedule E2E weekly notes for good', exact: true });
+    const dialog = page.getByTestId('distill-schedule-delete-dialog');
+    const confirm = page.getByTestId('distill-schedule-delete-confirm');
+
+    await remove.click();
+    await expect(dialog).toContainText('E2E weekly notes');
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(deleted).toBeVisible();
+    expect(writes, 'Cancel sends nothing').toEqual([]);
+
+    fail = true;
+    await remove.click();
+    await confirm.click();
+    await expect(page.getByText('The server is restarting.')).toBeVisible();
+    await expect(dialog, 'an error keeps the dialog open').toBeVisible();
+
+    fail = false;
+    await confirm.click();
+    await expect(dialog).toHaveCount(0);
+    await expect(deleted).toHaveCount(0);
+    expect(writes).toHaveLength(1);
+    expect(native, 'no browser popup').toEqual([]);
+  });
+
   const finished = () => job(nest.id, { status: 'done', phase: 'done', done_steps: 8, nodes: [{ id: 'distilled/acme/overview', title: 'Acme overview' }] });
   /** True when the job is read once more within 5 seconds. */
   const readAgain = (page) => page.waitForRequest('**/onboarding/distill/e2e-job', { timeout: 5_000 }).then(() => true, () => false);

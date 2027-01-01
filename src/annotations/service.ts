@@ -11,8 +11,10 @@ import { nowMsExpr } from "../db/sql.js";
 import { nowExpr } from "../db/sql.js";
 import * as versions from "../governance/version-service.js";
 import { isChannelNode } from "../channels/channel-node.js";
+import { reactionsFor } from "../channels/message-extras.js";
 import { engineCache } from "../nodes/engine.js";
 import { createNode, updateNode, bodyOnly } from "../nodes/service.js";
+import { isPublicReader } from "../shared/access.js";
 import { ConflictError, NotFoundError } from "../shared/errors.js";
 import { deserializeClient, serializeClient, type ClientMetadata } from "../shared/client-metadata.js";
 import { clampAnchor, projectThreadsToMarkdown } from "./projection.js";
@@ -66,11 +68,13 @@ function visibleClient(raw: string | null | undefined): { via_view: string } | u
   return typeof via === "string" ? { via_view: via } : undefined;
 }
 
+/** A REST comment opens a thread under its own id, so on a tied timestamp
+ *  that row comes first. */
 async function loadComments(threadId: string, viaView = false): Promise<AnnotationComment[]> {
   const db = getDb();
   const rows = await db
     .all(
-      "SELECT id, author, body, created_at, run_id, edited_at, deleted_at, client_json, moderation_status, origin FROM annotation_comments WHERE thread_id = ? ORDER BY created_at ASC, id ASC",
+      "SELECT id, author, body, created_at, run_id, edited_at, deleted_at, client_json, moderation_status, origin FROM annotation_comments WHERE thread_id = ? ORDER BY created_at ASC, CASE WHEN id = thread_id THEN 0 ELSE 1 END, id ASC",
       [threadId],
     ) as Array<Omit<CommentRow, "thread_id">>;
   return rows.map((r) => {
@@ -92,9 +96,13 @@ async function loadComments(threadId: string, viaView = false): Promise<Annotati
 
 async function rowToThread(row: ThreadRow, viaView = false): Promise<AnnotationThread> {
   let anchor: AnnotationAnchor | null = null;
+  let offsets: AnnotationThread["offsets"];
   if (row.anchor_json) {
     try {
-      anchor = JSON.parse(row.anchor_json) as AnnotationAnchor;
+      const { start, end, ...stored } = JSON.parse(row.anchor_json) as AnnotationAnchor & { start?: unknown; end?: unknown };
+      // Offsets with no quote can't be placed: a whole-document comment.
+      anchor = stored.quote ? stored : null;
+      if (typeof start === "number" && typeof end === "number") offsets = { start, end };
     } catch {
       anchor = null;
     }
@@ -105,6 +113,7 @@ async function rowToThread(row: ThreadRow, viaView = false): Promise<AnnotationT
     nodeId: row.node_id,
     snapshotVersion: row.snapshot_version,
     anchor,
+    ...(offsets ? { offsets } : {}),
     status: row.status,
     createdBy: row.created_by,
     createdAt: row.created_at,
@@ -160,11 +169,12 @@ export async function countThreadsByNode(
 }
 
 /** `viaView`: show each comment's `client.via_view` — for nest members only
- *  (callers decide; off by default). */
+ *  (callers decide; off by default). `viewerUserId`: attach each comment's
+ *  reactions as that person sees them (po-1223). */
 export async function listThreads(
   nestId: string,
   nodeId: string,
-  opts: { viaView?: boolean } = {},
+  opts: { viaView?: boolean; viewerUserId?: string } = {},
 ): Promise<AnnotationThread[]> {
   const rows = await getDb()
     .all(
@@ -172,6 +182,19 @@ export async function listThreads(
       [nestId, nodeId],
     ) as ThreadRow[];
   const threads = await Promise.all(rows.map((r) => rowToThread(r, !!opts.viaView)));
+  // Attach reactions in one batched query when a viewer is known (po-1223).
+  // Not for a public reader: the Stream hides reactions from them too.
+  if (opts.viewerUserId && threads.length > 0 && !(await isPublicReader(nestId, opts.viewerUserId))) {
+    const commentIds = threads.flatMap((t) => t.comments.map((c) => c.id));
+    if (commentIds.length > 0) {
+      const byComment = await reactionsFor(opts.viewerUserId, commentIds);
+      for (const t of threads) {
+        for (const c of t.comments) {
+          c.reactions = c.deleted ? [] : byComment.get(c.id) ?? [];
+        }
+      }
+    }
+  }
   // A channel keeps a deleted message's place; on a document it is gone, and a
   // thread with nothing left goes with it.
   if (nodeId.startsWith("nodes/conversations/") || (await isChannelNode(nestId, nodeId))) return threads;
@@ -261,6 +284,7 @@ export async function addComment(
   body: string,
   /** See createThread. */
   client?: ClientMetadata,
+  commentId: string = uuid(),
   origin: CommentOrigin = "member",
 ): Promise<AnnotationThread> {
   const trimmed = (body ?? "").trim();
@@ -275,7 +299,7 @@ export async function addComment(
     await tx.run(
       `INSERT INTO annotation_comments (id, thread_id, author, body, created_at, client_json, origin, moderation_status)
        VALUES (?, ?, ?, ?, ${nowMsExpr(db)}, ?, ?, ?)`,
-      [uuid(), threadId, authorEmail, trimmed, serializeClient(client), origin, moderationStatus],
+      [commentId, threadId, authorEmail, trimmed, serializeClient(client), origin, moderationStatus],
     );
     // Only an approved reply reopens a resolved thread — a pending public
     // comment waiting for moderation must not alter thread state yet.

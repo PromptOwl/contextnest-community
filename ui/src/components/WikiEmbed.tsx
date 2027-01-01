@@ -42,6 +42,9 @@ export interface EmbedScope {
   openLink: (target: string) => void;
   /** May this reader tick the tasks the page links (write access here)? */
   canEditTasks: boolean;
+  /** Writes anywhere in the nest, so reads all of it: a link that names nothing
+   *  is broken for them. For anyone else it may be an item they can't open. */
+  readsAll: boolean;
 }
 
 export const EmbedScopeContext = createContext<EmbedScope | null>(null);

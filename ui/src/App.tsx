@@ -316,13 +316,14 @@ export default function App() {
     docStreamEnabled,
     agentStreamEnabled,
     surfacesEnabled,
+    sharedDeployment,
     emailConfigured,
     loading,
     error,
     logout,
   } = useAuth();
   // What gates an app page (meta.visible). Superadmin is never open mode.
-  const pageCaps = { isAdmin, isSuperadmin: isAdmin && authMode !== "open", mcpOauthEnabled, docStreamEnabled, surfacesEnabled };
+  const pageCaps = { isAdmin, isSuperadmin: isAdmin && authMode !== "open", mcpOauthEnabled, docStreamEnabled, surfacesEnabled, sharedDeployment };
   const [view, setViewNow] = useState<View>(() => ({
     page: "dashboard",
     // /my-work, /teammates, … open straight onto their page.
@@ -1870,8 +1871,9 @@ export default function App() {
                 />
                 <span className="font-semibold">ContextNest</span>
                 {/* po-1758: a narrow bar has no room for the badge beside the
-                    search box, so it goes rather than sit under it. */}
-                <Badge variant="secondary" className={`text-[10px] px-1.5 py-0${withSidebar ? " bar-max-md:hidden" : ""}`}>
+                    search box, so it goes rather than sit under it. 77rem, not
+                    lg: New document gains its label at lg, and Linux fonts run wider. */}
+                <Badge variant="secondary" className={`shrink-0 text-[10px] px-1.5 py-0${withSidebar ? " [@container_topbar_(max-width:76.99rem)]:hidden" : ""}`}>
                   Community
                 </Badge>
               </>
@@ -1911,7 +1913,7 @@ export default function App() {
                   ? "Search nests and documents (⌘K)"
                   : "Search this nest (⌘K)"
               }
-              className={`flex shrink-0 items-center gap-2 h-9 w-9 justify-center ${withSidebar ? "bar-sm:w-44 bar-2xl:w-64 bar-sm:justify-start bar-sm:pl-3 bar-sm:pr-2" : "sm:w-44 lg:w-52 2xl:w-64 sm:justify-start sm:pl-3 sm:pr-2"} rounded-md border border-input bg-background text-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground transition-colors`}
+              className={`flex shrink-0 items-center gap-2 h-9 w-9 justify-center ${withSidebar ? "bar-sm:w-36 bar-xl:w-44 bar-2xl:w-64 bar-sm:justify-start bar-sm:pl-3 bar-sm:pr-2" : "sm:w-44 lg:w-52 2xl:w-64 sm:justify-start sm:pl-3 sm:pr-2"} rounded-md border border-input bg-background text-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground transition-colors`}
               aria-label="Search"
               data-testid="global-search-trigger"
             >

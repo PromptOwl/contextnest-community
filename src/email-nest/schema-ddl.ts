@@ -183,6 +183,9 @@ export function emailNestR2Data(nowIso: string): Array<{ sql: string; params: un
   ];
 }
 
+/** The service desk's tables (migration 131): purged with their nest. */
+export const SERVICE_DESK_TABLES = ["service_request_assets", "service_request_messages", "service_requests", "service_desk_held", "service_desks"];
+
 /**
  * The email rows that go with a deleted nest or person (SF-4): inbound
  * questions and answers, reply addresses, email choices, and the gate's
@@ -193,8 +196,106 @@ export async function purgeEmailRows(
   of: { nestId: string } | { userId: string },
 ): Promise<void> {
   if ("nestId" in of) {
-    for (const t of ["nest_email_log", "nest_email_addresses", "email_prefs"]) await tx.run(`DELETE FROM ${t} WHERE nest_id = ?`, [of.nestId]);
+    for (const t of ["nest_email_log", "nest_email_addresses", "email_prefs", ...SERVICE_DESK_TABLES]) await tx.run(`DELETE FROM ${t} WHERE nest_id = ?`, [of.nestId]);
     return;
   }
   for (const t of ["nest_email_log", "nest_email_addresses", "email_prefs", "email_batches", "email_days"]) await tx.run(`DELETE FROM ${t} WHERE user_id = ?`, [of.userId]);
+}
+
+/**
+ * Migration 131 (Service desk back end). Shared by SQLite and Postgres:
+ * every statement is IF NOT EXISTS and portable. The request itself is a task
+ * node (`nodes/requests/sr-<n>`) on the "Service requests" board; these
+ * tables hold what the node doesn't: the mail side.
+ *
+ * - service_desks: one row per nest that has turned the desk on (or set it
+ *   up): the intake address (`help@<intake_slug>.<domain>`, the slug unique
+ *   server-wide), who may email it, whether email text is stored (D1), the
+ *   auto-acknowledgement, the two response targets, and the board it made.
+ * - service_requests: SR-<n> → its node, requester, subject, and the SLA
+ *   clock (kind first|next, due, minutes left while paused).
+ * - service_request_messages: the thread — customer mail, the
+ *   acknowledgement, team replies, internal notes, and events. The mail's
+ *   Message-ID is what a later reply threads on. `body` is null when the
+ *   nest doesn't store email text.
+ * - service_desk_held: mail from a sender outside the domain list, or that
+ *   failed DMARC: never a request until a person accepts it, never dropped
+ *   silently.
+ */
+export function serviceDeskDdl(): string {
+  return `
+    CREATE TABLE IF NOT EXISTS service_desks (
+      nest_id TEXT PRIMARY KEY REFERENCES nests(id) ON DELETE CASCADE,
+      enabled INTEGER NOT NULL DEFAULT 0,
+      intake_slug TEXT NOT NULL,
+      senders TEXT NOT NULL DEFAULT 'any',
+      domains_json TEXT NOT NULL DEFAULT '[]',
+      store_text INTEGER NOT NULL DEFAULT 1,
+      auto_ack INTEGER NOT NULL DEFAULT 1,
+      first_reply_minutes INTEGER NOT NULL DEFAULT 240,
+      next_reply_minutes INTEGER NOT NULL DEFAULT 540,
+      board_id TEXT,
+      updated_by TEXT,
+      updated_at TEXT NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_service_desks_slug ON service_desks(intake_slug);
+    CREATE TABLE IF NOT EXISTS service_requests (
+      nest_id TEXT NOT NULL REFERENCES nests(id) ON DELETE CASCADE,
+      number INTEGER NOT NULL,
+      node_id TEXT NOT NULL,
+      requester_email TEXT NOT NULL,
+      requester_name TEXT,
+      subject TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      first_reply_at TEXT,
+      last_customer_at TEXT,
+      sla_kind TEXT,
+      sla_due_at TEXT,
+      sla_paused_minutes INTEGER,
+      PRIMARY KEY (nest_id, number)
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_service_requests_node ON service_requests(nest_id, node_id);
+    CREATE TABLE IF NOT EXISTS service_request_messages (
+      id TEXT PRIMARY KEY,
+      nest_id TEXT NOT NULL REFERENCES nests(id) ON DELETE CASCADE,
+      number INTEGER NOT NULL,
+      kind TEXT NOT NULL,
+      author TEXT,
+      body TEXT,
+      meta_json TEXT,
+      message_id TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_sr_messages_thread ON service_request_messages(nest_id, number, created_at);
+    CREATE INDEX IF NOT EXISTS idx_sr_messages_mid ON service_request_messages(nest_id, message_id);
+    CREATE TABLE IF NOT EXISTS service_desk_held (
+      id TEXT PRIMARY KEY,
+      nest_id TEXT NOT NULL REFERENCES nests(id) ON DELETE CASCADE,
+      from_email TEXT NOT NULL,
+      from_name TEXT,
+      subject TEXT,
+      body TEXT,
+      meta_json TEXT,
+      message_id TEXT,
+      refs TEXT,
+      reason TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'held',
+      request_number INTEGER,
+      decided_by TEXT,
+      decided_at TEXT,
+      received_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_service_desk_held_nest ON service_desk_held(nest_id, status, received_at);
+    -- Images kept from a request's email: served only to people added to the nest.
+    CREATE TABLE IF NOT EXISTS service_request_assets (
+      nest_id TEXT NOT NULL REFERENCES nests(id) ON DELETE CASCADE,
+      asset_name TEXT NOT NULL,
+      number INTEGER NOT NULL,
+      PRIMARY KEY (nest_id, asset_name)
+    );
+    -- One held row per message: a redelivered mail is not held twice.
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_service_desk_held_mid ON service_desk_held(nest_id, message_id);
+    CREATE INDEX IF NOT EXISTS idx_service_desk_held_sender ON service_desk_held(nest_id, from_email, received_at);
+  `;
 }

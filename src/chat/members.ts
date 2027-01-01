@@ -24,6 +24,7 @@
  *                    whoever had joined.
  */
 import { config, isEmailish } from "../config.js";
+import { billingConfirmed } from "../auth/seats.js";
 import { resolveNestAccess } from "../shared/access.js";
 import { canCreateInNest } from "../governance/stewardship-service.js";
 import { normalizeTag } from "../governance/tag-index-service.js";
@@ -68,7 +69,9 @@ export interface ChannelMembers {
 /** On create: the creator joins their channel (a read share on the node). The
  *  #private tag itself is written with the node (channel-service). */
 export async function recordChannelCreator(nestId: string, nodeId: string, creator: { userId: string; userEmail: string }): Promise<void> {
-  await addPersonMember(nestId, nodeId, { email: creator.userEmail, userId: creator.userId }, creator.userEmail);
+  // Creating your own nest never asks, and its plan check already ran: an ask
+  // here would refuse a channel that is already made (PO-1868).
+  await billingConfirmed.run(true, () => addPersonMember(nestId, nodeId, { email: creator.userEmail, userId: creator.userId }, creator.userEmail));
 }
 
 async function isNestAdmin(nestId: string, userId: string): Promise<boolean> {

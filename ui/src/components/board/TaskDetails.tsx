@@ -36,6 +36,7 @@ export function TaskDetails({
   tags,
   priority,
   due,
+  completedAt,
   canEdit,
   onSaved,
   onChange,
@@ -47,6 +48,8 @@ export function TaskDetails({
   tags: string[];
   priority?: string;
   due?: string;
+  /** When the task was completed, from the task itself. */
+  completedAt?: string;
   canEdit: boolean;
   onSaved?: (node: any) => void;
   /** Draft mode: receive the pick instead of saving it. */
@@ -54,16 +57,11 @@ export function TaskDetails({
 }) {
   const settings = useNestSettings(nestId);
   const rules = (settings.data as any)?.task_rules as api.TaskRules | undefined;
-  const meta = useQuery(reads.nodesMeta(nestId));
+  const census = useQuery(reads.census(nestId));
   const levels = usePriorityLevels();
   const ns = stageNamespace(rules);
   const stage = currentStage(tags, ns);
-  const options = stageOptions(
-    rules,
-    (meta.data?.nodes ?? []).map((n: any) => (n.tags ?? []) as string[]),
-    ns,
-    stage,
-  );
+  const options = stageOptions(rules, [census.data?.tagNames ?? []], ns, stage);
   const [prio, setPrio] = useState(priority ?? "");
   const [dueVal, setDueVal] = useState(due ?? "");
   useEffect(() => setPrio(priority ?? ""), [priority]);
@@ -87,9 +85,7 @@ export function TaskDetails({
   const ticket = ticketOf(tags);
   // Overdue as the Board card shows it: not once the task is done.
   const doneTags = ((settings.data as any)?.done_tags ?? ["done"]) as string[];
-  const completed =
-    isTaskDone(nodeId, tags, doneTags) ||
-    !!(meta.data?.nodes ?? []).find((n: any) => n.id === nodeId)?.completed_at;
+  const completed = isTaskDone(nodeId, tags, doneTags) || !!completedAt;
   const overdue = !completed && isPickedDue(dueVal) && dueState(dueVal, localToday()) === "overdue";
   return (
     <section className="flex flex-wrap items-center gap-x-5 gap-y-2" data-testid="task-details" aria-label="Task details">

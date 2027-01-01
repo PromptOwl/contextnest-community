@@ -358,8 +358,8 @@ function HootieModelField({
         reloadKey={reloadKey}
         hint={(n) =>
           n
-            ? `The model Hootie answers with — ${n} available on this server.`
-            : "The model Hootie answers with. The list of available models couldn't be loaded, so type its name (through a gateway, the gateway's name for it)."
+            ? `Select the model Hootie uses to respond. ${n === 1 ? "1 model is" : `${n} models are`} available on this server.`
+            : "Enter the model Hootie uses to respond. The list of available models couldn't be loaded, so type its name (through a gateway, use the gateway's name for it)."
         }
       />
     </div>

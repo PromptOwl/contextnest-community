@@ -18,7 +18,8 @@ function bareSlug(s: string): string {
 
 /** The node a wiki-link target resolves to, or null. An exact id always wins:
  *  ticks and in-place edits write to what this returns. A path that no longer
- *  exists (its document moved) follows the slug only when one node has it. */
+ *  exists (its document moved) follows the slug only when one node has it.
+ *  `Doc#Section` falls back to Doc; "C# guide" is a title, not a section. */
 export function resolveWikiTarget<T extends Pick<PreviewNode, "id" | "title">>(
   nodes: T[],
   target: string,
@@ -30,7 +31,10 @@ export function resolveWikiTarget<T extends Pick<PreviewNode, "id" | "title">>(
   if (exact) return exact;
   const slug = bareSlug(lower);
   const bySlug = nodes.filter((n) => bareSlug(n.id).toLowerCase() === slug);
-  return bySlug.length === 1 || slug === lower ? (bySlug[0] ?? null) : null;
+  const hit = bySlug.length === 1 || slug === lower ? bySlug[0] : undefined;
+  if (hit) return hit;
+  const section = /^([^#]*[^#\s])#[^#\s]/.exec(lower);
+  return section ? resolveWikiTarget(nodes, section[1]) : null;
 }
 
 export type WikiLinkAction =

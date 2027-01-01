@@ -24,6 +24,7 @@ import {
   threadsForCaller,
 } from "./public-comments.js";
 import { deleteComment, editComment } from "./comment-edits.js";
+import { addDocumentCommentReaction, removeDocumentCommentReaction } from "../channels/reactions.js";
 import { ARTIFACT_NODE_TYPE, type AnnotationAnchor } from "./types.js";
 import { isArchivedForCaller } from "../nodes/service.js";
 import { requestBaseUrl } from "../shared/base-url.js";
@@ -182,6 +183,7 @@ export async function handleAnnotationReply(
     userEmail,
     input.body,
     messageClient(attributeRequest(c, input.client), input.client, c.get("apiKeyLabel")),
+    undefined,
     origin,
   );
   // @mentions in the reply; on a document also everyone already in the
@@ -273,6 +275,31 @@ annotationRoutes.post("/:nodeId{.+}/annotations/:threadId/comments/:commentId/mo
   await syncAnnotationsNode(nestId, nodeId, userEmail);
   return c.json({ thread });
 });
+
+// POST /nests/:nestId/nodes/:nodeId/annotations/:threadId/comments/:commentId/reactions
+// POST /nests/:nestId/nodes/:nodeId/annotations/:threadId/comments/:commentId/reactions/remove
+// React or unreact on a document annotation comment (po-1223, AC-RX-01).
+// POST (not DELETE) so commenting/reacting stays at read tier like edit/delete.
+// Someone who can't open the document gets 404, so a stranger can't tell it exists; an
+// org or public reader gets 403. A chat message is 404: channels have their own route.
+for (const [path, act] of [
+  ["reactions", addDocumentCommentReaction],
+  ["reactions/remove", removeDocumentCommentReaction],
+] as const) {
+  annotationRoutes.post(`/:nodeId{.+}/annotations/:threadId/comments/:commentId/${path}`, async (c) => {
+    const userId = c.get("userId");
+    const input = await c.req
+      .json<{ emoji?: unknown; client?: unknown }>()
+      .catch((): { emoji?: unknown; client?: unknown } => ({}));
+    const caller = {
+      nestId: c.req.param("nestId")!,
+      userId,
+      userEmail: await resolveCallerEmail(userId),
+      client: messageClient(attributeRequest(c, input.client), input.client, c.get("apiKeyLabel")),
+    };
+    return c.json(await act(caller, getNodeId(c), c.req.param("threadId")!, c.req.param("commentId")!, input.emoji));
+  });
+}
 
 // POST /nests/:nestId/nodes/:nodeId/annotations/:threadId/resolve
 annotationRoutes.post("/:nodeId{.+}/annotations/:threadId/resolve", async (c) => {

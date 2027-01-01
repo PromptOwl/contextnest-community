@@ -56,6 +56,7 @@ beforeAll(async () => {
   process.env.EXPERIMENTAL_DOC_STREAM = "true";
   // context_ask_nest is offered whenever Hootie is on (Email a nest §5.8).
   process.env.HOOTIE_ENABLED = "true";
+  process.env.SERVICE_DESK_ENABLED = "true";
   env = setupTestEnv();
   app = await createTestApp("key");
   const owner = await registerUser(app, "owner@metadata.test", "Owner");
@@ -77,6 +78,7 @@ afterAll(async () => {
   delete process.env.EXPERIMENTAL_AGENT_STREAM;
   delete process.env.EXPERIMENTAL_DOC_STREAM;
   delete process.env.HOOTIE_ENABLED;
+  delete process.env.SERVICE_DESK_ENABLED;
   await env.cleanup();
 });
 
@@ -133,7 +135,9 @@ describe("every listed tool", () => {
 
 describe("confirm_billing", () => {
   // Written out, not read from the source, so widening the set is a decision.
-  const CAN_RAISE_A_BILL = ["context_assign_steward", "context_grant", "context_resolve_access_request", "context_share_nest", "context_nest_teams"];
+  // context_set_visibility: public -> private makes readers paid seats (PO-1868).
+  // context_channel_members: an invite to a channel with its own nest, under a public parent (PO-1868 EX-Q7).
+  const CAN_RAISE_A_BILL = ["context_assign_steward", "context_channel_members", "context_grant", "context_resolve_access_request", "context_share_nest", "context_nest_teams", "context_set_visibility"];
 
   it("is offered only on the tools that can raise what someone is billed", async () => {
     for (const [label, path, key] of endpoints()) {

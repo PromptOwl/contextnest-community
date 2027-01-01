@@ -87,6 +87,7 @@ import {
   addComment,
   createThread,
   getThread,
+  listThreads,
   setThreadStatus,
   syncAnnotationsNode,
 } from "../annotations/service.js";
@@ -101,7 +102,8 @@ import { config } from "../config.js";
 import {
   createNode,
   updateNode,
-  constructOfRaw,
+  metadataOfRaw,
+  runnableKeys,
   storedConstruct,
   deleteNode,
   deleteFolder,
@@ -134,7 +136,7 @@ import {
 } from "../nodes/custom-fields.js";
 import { readIndexedNodes } from "../nodes/node-index.js";
 import { AppError, BillingConfirmError, PlanLimitError, VersionConflictError } from "../shared/errors.js";
-import { billingConfirmed, confirmBillingToolField, BILLING_CONFIRM_TOOLS } from "../auth/seats.js";
+import { billingConfirmed, confirmBillingToolField, planLimitText, BILLING_CONFIRM_TOOLS } from "../auth/seats.js";
 import { withNodeWriteLock, nodeWriteKey } from "../shared/node-write-lock.js";
 import {
   parseTaskFieldsFilter,
@@ -172,6 +174,7 @@ import { isMyWorkTool, runMyWorkTool } from "./my-work-tools.js";
 import { isStreamTool, runStreamTool } from "./stream-tools.js";
 import { OPENS_ON_TOOL, runOpensOnTool } from "./opens-on-tool.js";
 import { EMAIL_SETTINGS_TOOL, NEST_EMAIL_TOOL, runEmailSettingsTool, runNestEmailTool } from "./nest-email-tool.js";
+import { isServiceDeskTool, runServiceDeskTool } from "./service-desk-tools.js";
 import { isNestStreamTool, runNestStreamTool } from "./nest-stream-tool.js";
 import { NEST_SETUP_TOOL, runNestSetupTool } from "./nest-setup-tool.js";
 import { MEMORY_RULE_TOOL_NAMES, runMemoryTool as runMemoryRulesTool } from "./memory-rules-tool.js";
@@ -285,6 +288,8 @@ export function toolError(
     | "VAULT_BUSY"
     | "PENDING_CONFIRMATION"
     | "BILLING_CONFIRMATION_REQUIRED"
+    // PromptOwl's gateway is out of the owner's credits (PO-1865); community-only, like the billing code.
+    | "OUT_OF_CREDITS"
     | "PLAN_LIMIT"
     | "INTERNAL",
   /** Extra machine-readable fields beside {code, message} — e.g. the access
@@ -562,6 +567,11 @@ export const MCP_READ_TOOLS = new Set<string>([
   // Email a nest: reading your own email settings (setting them refuses a read key).
   "context_nest_email",
   "context_email_settings",
+  // Service desk: the reads (settings refuses a change to a read key itself).
+  "context_service_desk_list",
+  "context_service_desk_get",
+  "context_service_desk_held_list",
+  "context_service_desk_settings",
   // per-nest read tools
   "context_init",
   "context_instructions_history",
@@ -2355,14 +2365,14 @@ export async function handleToolCall(
     // REST's 402 plan_limit: its own code, so an agent can tell a full plan from bad input (po-1885).
     if (err instanceof PlanLimitError) {
       status = 402;
-      return toolError(err.message, "PLAN_LIMIT", { limit: err.limit, max: err.max });
+      return toolError(await planLimitText(err, attributed.userId), "PLAN_LIMIT", { limit: err.limit, max: err.max });
     }
     if (err instanceof BillingConfirmError) {
       status = 409;
       // Same words as Settings → License and the UI dialog.
       const label: Record<string, string> = { viewer: "viewer", user: "seat" };
       const who = err.changes
-        .map((c) => `${c.email ?? "a new person"} (${label[c.from]} → ${label[c.to]})`)
+        .map((c) => `${c.everyone ? "everyone else on this server" : (c.email ?? "a new person")} (${label[c.from]} → ${label[c.to]})`)
         .join(", ");
       return toolError(
         `This gives ${who} a billed role (each person is billed once, at their highest role, so someone who already holds it is not billed again). Ask the user to confirm, then call this tool again with confirm_billing: true.`,
@@ -3479,8 +3489,9 @@ async function runTool(
       const served = await servedBodyFor(ctx, node);
       let body = served?.raw ?? null;
       const draftBody = served?.draft ? body : null;
-      // `whole`: the approved version's raw file is served, so its block is too.
-      const construct = served?.whole ? constructOfRaw(node.id, served.raw) : storedConstruct(node.frontmatter.metadata);
+      // `whole`: the approved version's raw file is served, so its keys are too.
+      const servedMetadata = served?.whole ? metadataOfRaw(node.id, served.raw) : node.frontmatter.metadata;
+      const construct = storedConstruct(servedMetadata);
       // Board fields describe the task as it stands now, not a body version —
       // tasks skip review, so the live frontmatter is the answer.
       const fields = settableTaskFields(node.frontmatter.metadata);
@@ -3542,6 +3553,7 @@ async function runTool(
         },
         fieldDefs,
       );
+      const metadata = { ...(fieldValues ? { fields: fieldValues } : {}), ...runnableKeys(node.frontmatter.type, servedMetadata) };
       const webUrl = documentWebUrl(ctx.baseUrl, nestId, node.id);
       // A view's app files (PO-1653): the table and page its blocks bind, so
       // an agent can read and edit an app file by file. Prose only, like the
@@ -3571,7 +3583,6 @@ async function runTool(
         // an app and how it opens; the author sets it with the view:app tag.
         node.frontmatter.type === "view" ? viewAppLine(viewAppInfo(node.frontmatter.view, node.frontmatter.tags)) : null,
         appFilesLine,
-        // Prose only, for the same reason (PO-2043).
         construct ? `**Construct (metadata.construct):** ${JSON.stringify(construct)}` : null,
         taskFieldLines(fields),
         ...describeFields(fieldValues, fieldDefs).map((l) => `**${l.replace(": ", ":** ")}`),
@@ -3587,10 +3598,11 @@ async function runTool(
       // Open the links in place (PO-1855): the same answer as the page's embeds.
       const linked = args.include_links === true ? await linkedNodes(nestId, body, ctx, linkedReader(ctx)) : null;
       // A link to what the caller can't open says so, never its label.
-      if (linked?.hidden.size) body = maskUnopenableLinks(body, (t) => !linked.hidden.has(t));
+      const mask = (s: string) => (linked?.hidden.size ? maskUnopenableLinks(s, (t) => !linked.hidden.has(t)) : s);
+      body = mask(body);
       return {
         text: `${meta}\n\n---\n\n${body || "(no content)"}${summaries && `\n\n---\n\n${summaries}`}${linked ? `\n\n---\n\n${linkedNodesProse(linked)}` : ""}`,
-        // `body` is the gated one, not node.body — under stewardship that is
+        // `body` is the served one, not node.body — under stewardship that is
         // the APPROVED snapshot, which can be older than the live draft this
         // frontmatter came from. So the payload carries only the fields the
         // prose above already reports, none of which claim to describe a
@@ -3607,10 +3619,13 @@ async function runTool(
             type: node.frontmatter.type || "document",
             tags: node.frontmatter.tags,
             // Custom field values, where they are stored (metadata.fields),
-            // plus computed ones. The catalog's frontmatter carries metadata.
-            ...(fieldValues ? { metadata: { fields: fieldValues } } : {}),
+            // plus computed ones, and an agent or skill's keys from the version
+            // served. The catalog's frontmatter carries metadata.
+            ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
           },
-          body,
+          // The body alone: the text above carries an approved version's whole
+          // stored file, and `ctx pull` writes this one into a document.
+          body: mask(served!.body),
           ...fields,
           ...(hasRelations
             ? {
@@ -4041,6 +4056,8 @@ async function runTool(
         // title — otherwise the refusal confirms what the caller guessed.
         return notFound();
       }
+      // Archived for this caller: not found, as in context_comments.
+      if (await isArchivedForCaller(nestId, node.id, userEmail)) return notFound();
       // A channel or a conversation while the nest's chat is off (C2): not found, as on REST.
       if ((isChannelDoc(node) || isConversationDoc(node)) && !(await nestChatEnabled(nestId))) return notFound();
       const label = node.frontmatter.title || node.id;
@@ -5717,7 +5734,7 @@ async function runTool(
         const known = (await getDb().get("SELECT id FROM users WHERE LOWER(email) = ?", [e])) as
           | { id: string }
           | undefined;
-        if (!known) await assertCanGrant([{ userId: null, next: permissionClass(role), email: e }]);
+        if (!known) await assertCanGrant([{ userId: null, next: permissionClass(role), email: e, nestId: ctx.nestId }]);
         const { findOrCreateInvitedUser } = await import("../auth/invited-user.js");
         const row = await findOrCreateInvitedUser(e, { invitedBy: ctx.userEmail });
         await createGrant({
@@ -5819,6 +5836,10 @@ async function runTool(
       // A person's own nest-email switch (Email a nest): always registered.
       if (toolName === NEST_EMAIL_TOOL) {
         return runNestEmailTool(args, ctx);
+      }
+      // Service desk: registered while SERVICE_DESK_ENABLED is on (mcp/routes.ts).
+      if (isServiceDeskTool(toolName) && config.SERVICE_DESK_ENABLED) {
+        return runServiceDeskTool(toolName, args, ctx);
       }
       if (toolName === EMAIL_SETTINGS_TOOL) {
         return runEmailSettingsTool(args, { userId: ctx.userId, capability: ctx.capability, onlyNestId: ctx.nestId, perNest: true, keyScoped: ctx.crossNest === false });

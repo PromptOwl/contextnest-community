@@ -189,7 +189,7 @@ grantRoutes.post("/", async (c) => {
   });
   // Confirm a billed grant before minting an invited user, so an unconfirmed
   // share leaves no placeholder (and sends no invite email) behind.
-  if (!known) await assertCanGrant([{ userId: null, next: permissionClass(role), email }]);
+  if (!known) await assertCanGrant([{ userId: null, next: permissionClass(role), email, nestId }]);
   const userId = known?.id ?? (await resolveGrantee(body.email));
   const grant = await createGrant({
     nestId,

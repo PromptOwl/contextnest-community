@@ -33,6 +33,7 @@ import { track } from "../surfaces/services/work.js";
 import { confirmSubscription, verifySns } from "./sns.js";
 import { handleInbound, INBOUND_MAX_BYTES } from "./inbound.js";
 import { REPLY_SECRET_MIN_BYTES } from "./replies.js";
+import { serviceDeskConfigured } from "./service-desk.js";
 
 export const BAD_LINK = "This link isn't valid. Change nest emails from the Connect panel in the nest.";
 
@@ -115,7 +116,9 @@ async function readCapped(req: Request, max: number): Promise<Uint8Array | null>
 
 emailPublicRoutes.post("/inbound/sns", async (c) => {
   // Off, or its MAC key too short to trust (N-10): the route doesn't exist.
-  if (!config.EMAIL_NEST_REPLIES || Buffer.byteLength(config.EMAIL_REPLY_SECRET, "utf8") < REPLY_SECRET_MIN_BYTES) return c.json({ error: "Not found" }, 404);
+  // The service desk rides the same route (its own switch, no reply secret).
+  const replies = config.EMAIL_NEST_REPLIES && Buffer.byteLength(config.EMAIL_REPLY_SECRET, "utf8") >= REPLY_SECRET_MIN_BYTES;
+  if (!replies && !serviceDeskConfigured()) return c.json({ error: "Not found" }, 404);
   if (!tryConsume(`sns-in:ip:${clientIp(c)}`, INBOUND_IP_LIMIT)) return c.json({ error: "Too many requests" }, 429);
   // SF-1. SNS always declares its length: a streamed (chunked) body is refused unread.
   const declaredHeader = c.req.header("content-length");

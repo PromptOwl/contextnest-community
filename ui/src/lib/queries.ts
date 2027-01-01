@@ -17,6 +17,7 @@ import * as api from "./api";
 import { channelPollInterval } from "./channels";
 import { sharedRead } from "./shared-read";
 import { stageLabel, stageStyle } from "./task-details";
+import { localToday } from "./board-tasks";
 import { channelRedirectTarget } from "./view-history";
 import {
   channelNameOfDoc,
@@ -62,6 +63,8 @@ export const keys = {
   // loaded folder levels with it — see the invalidation table below.
   folderNodes: (nestId: string, folder: string) =>
     [...keys.nodes(nestId), "folder", folder] as const,
+  folderTitles: (nestId: string, folder: string) =>
+    [...keys.nodes(nestId), "folder-titles", folder] as const,
   // Nest-wide, metadata only (no body) — the Board's read. Under keys.nodes so
   // every write that drops the listing drops this with it, same as folderNodes.
   nodesMeta: (nestId: string, approvedOnly = false) =>
@@ -127,9 +130,6 @@ export const keys = {
   commentCounts: (nestId: string) =>
     [...keys.nest(nestId), "comment-counts"] as const,
   overview: (nestId: string) => [...keys.nest(nestId), "overview"] as const,
-  // Derived from the same /overview response, but a separate entry because it
-  // caches the extracted tag list rather than the raw payload.
-  tags: (nestId: string) => [...keys.nest(nestId), "tags"] as const,
   graph: (nestId: string) => [...keys.nest(nestId), "graph"] as const,
   edgeTypes: (nestId: string) => [...keys.nest(nestId), "edge-types"] as const,
   edges: (nestId: string) => [...keys.nest(nestId), "edges"] as const,
@@ -173,8 +173,6 @@ export const keys = {
     [...keys.node(nestId, nodeId), "annotations"] as const,
   nodePendingEdit: (nestId: string, nodeId: string) =>
     [...keys.node(nestId, nodeId), "external-edit"] as const,
-  nodeComments: (nestId: string, nodeId: string, status: string) =>
-    [...keys.node(nestId, nodeId), "comments", status] as const,
   nodeActivity: (nestId: string, nodeId: string, limit: number) =>
     [...keys.node(nestId, nodeId), "activity", limit] as const,
 
@@ -214,6 +212,8 @@ export const keys = {
   myWork: (limit?: number, offset?: number, mentionsOffset?: number, doneTasks?: boolean) =>
     [...keys.myWorkAll(), limit ?? null, offset ?? null, mentionsOffset ?? null, doneTasks ?? null] as const,
   readerComments: () => [...keys.myWorkAll(), "reader-comments"] as const,
+  /** The badge's totals (PO-2078); under myWorkAll, so every My Work signal re-reads it. */
+  myWorkCount: () => [...keys.myWorkAll(), "count"] as const,
   /** Every My Drafts read (Drafts and Sent back); re-read on a work event. */
   myDraftsAll: () => [...keys.me, "drafts"] as const,
   myDrafts: (limit?: number, offset?: number, q?: string, sort?: string) =>
@@ -651,6 +651,10 @@ export function invalidateForPath(qc: QueryClient, path: string): void {
     drop(keys.license);
     return;
   }
+  // The "I'm here" beacon changes no cached read (PO-2078).
+  if (path === "/me/seen") return;
+  // Nor do the email settings: no cached read holds them (po-1998).
+  if (path === "/me/email-settings") return;
   if (path.startsWith("/me")) {
     drop(keys.me);
   }
@@ -746,30 +750,23 @@ export async function asDocumentGraph<G extends Parameters<typeof withoutChannel
   return (await hidesChannelDocs(nestId)) ? withoutChannelsInGraph(graph) : graph;
 }
 
+/** A tag count map as sorted names without the `#`. */
+const tagNamesOf = (tags: Record<string, number> = {}): string[] =>
+  Object.keys(tags)
+    .map((t) => t.replace(/^#+/, ""))
+    .filter(Boolean)
+    .sort((a, b) => a.localeCompare(b));
+
+/** How many documents "Recently edited" shows. */
+const RECENT_SHOWN = 5;
+
 /**
- * The census without the nest's channel nodes. "Recently edited" is a short
- * list cut on the server, so when a channel is taken out of it the next most
- * recent documents are read from the nest's metadata to fill the gap.
+ * The census without the nest's channel nodes. The server sends the newest
+ * documents next to any newer channels, so the list is full once they are out.
  */
 async function asDocumentCensus(nestId: string, res: { census: api.NestCensus }): Promise<{ census: api.NestCensus }> {
-  const channels = await hiddenChannelDocs(nestId);
-  if (channels.length === 0) return res;
-  const census = withoutChannelsInCensus(res.census, channels);
-  const missing = res.census.recent.length - census.recent.length;
-  if (missing <= 0 || !activeClient) return { ...res, census };
-  try {
-    const have = new Set(census.recent.map((r) => r.id));
-    const { nodes } = await activeClient.fetchQuery(reads.nodesMeta(nestId));
-    const more = (nodes as any[])
-      .filter((n) => !have.has(n.id) && n.updated_at)
-      .sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)))
-      .slice(0, missing)
-      .map((n) => ({ id: n.id, title: n.title, type: n.type, updated_at: n.updated_at }));
-    const recent = [...census.recent, ...more].sort((a, b) => String(b.updated_at ?? "").localeCompare(String(a.updated_at ?? "")));
-    return { ...res, census: { ...census, recent } };
-  } catch {
-    return { ...res, census };
-  }
+  const census = withoutChannelsInCensus(res.census, await hiddenChannelDocs(nestId));
+  return { ...res, census: { ...census, recent: census.recent.slice(0, RECENT_SHOWN) } };
 }
 
 /** Cross-nest search hits without the channel nodes of nests the caller is on. */
@@ -878,6 +875,19 @@ export const reads = {
       queryFn: async () => asDocumentListing(nestId, await api.listFolderNodes(nestId, folder)),
       staleTime: STALE.listing,
     }),
+  // One folder level as the sidebar tree draws it on a document page: the short
+  // list (po-1998). Starts from the nest page's full rows when they are loaded;
+  // rows that are old, or that a write made out of date, are read again.
+  folderTitles: (nestId: string, folder: string) => {
+    const loaded = () => activeClient?.getQueryState<{ count: number; nodes: any[] }>(keys.folderNodes(nestId, folder));
+    return queryOptions({
+      queryKey: keys.folderTitles(nestId, folder),
+      queryFn: async () => asDocumentListing(nestId, await api.listFolderTitles(nestId, folder)),
+      staleTime: STALE.listing,
+      initialData: () => loaded()?.data,
+      initialDataUpdatedAt: () => (loaded()?.isInvalidated ? 0 : loaded()?.dataUpdatedAt),
+    });
+  },
   // Nest-wide, body-free listing (DB index, no vault crawl) — for a dimension
   // board that buckets every node by tag/folder/status and never reads a body.
   nodesMeta: (nestId: string, approvedOnly = false) =>
@@ -912,8 +922,13 @@ export const reads = {
     queryOptions({
       queryKey: keys.census(nestId),
       // null for a grant-only caller: the census is the WHOLE nest's shape.
-      queryFn: async (): Promise<{ census: api.NestCensus | null }> =>
-        (await isGrantOnly(nestId)) ? { census: null } : asDocumentCensus(nestId, await api.getNestCensus(nestId)),
+      // `tagNames` is every tag in use, for the tag pickers. It is taken before
+      // the channels are left out, so a tag only a channel carries is offered.
+      queryFn: async (): Promise<{ census: api.NestCensus | null; tagNames: string[] }> => {
+        if (await isGrantOnly(nestId)) return { census: null, tagNames: [] };
+        const res = await api.getNestCensus(nestId);
+        return { ...(await asDocumentCensus(nestId, res)), tagNames: tagNamesOf(res.census?.tags) };
+      },
       staleTime: STALE.listing,
     }),
   stewards: (nestId: string) =>
@@ -1040,13 +1055,6 @@ export const reads = {
       queryKey: keys.globalSearch(query, limit),
       queryFn: async () => asDocumentHits(await api.searchAllNests(query, limit)),
       staleTime: STALE.listing,
-    }),
-  // Tag vocabulary — reference data, and the steward picker reopens often.
-  tags: (nestId: string) =>
-    queryOptions({
-      queryKey: keys.tags(nestId),
-      queryFn: () => api.listTags(nestId),
-      staleTime: STALE.reference,
     }),
   graph: (nestId: string) =>
     queryOptions({
@@ -1209,16 +1217,6 @@ export const reads = {
       queryFn: () => api.getNodePendingExternalEdit(nestId, nodeId),
       staleTime: STALE.governance,
     }),
-  nodeComments: (
-    nestId: string,
-    nodeId: string,
-    status?: "open" | "resolved",
-  ) =>
-    queryOptions({
-      queryKey: keys.nodeComments(nestId, nodeId, status ?? "all"),
-      queryFn: () => api.getNodeComments(nestId, nodeId, status),
-      staleTime: STALE.governance,
-    }),
   nodeActivity: (nestId: string, nodeId: string, limit = 100) =>
     queryOptions({
       queryKey: keys.nodeActivity(nestId, nodeId, limit),
@@ -1376,7 +1374,8 @@ export const reads = {
   myWork: (opts?: { limit?: number; offset?: number; mentionsOffset?: number; doneTasks?: boolean }) =>
     queryOptions({
       queryKey: keys.myWork(opts?.limit, opts?.offset, opts?.mentionsOffset, opts?.doneTasks),
-      queryFn: () => api.getMyWork(opts),
+      // The signal: a re-read that replaces this one aborts it, server too (PO-2078).
+      queryFn: ({ signal }) => api.getMyWork(opts, signal),
       staleTime: STALE.governance,
       // No timer of its own: lib/work-events.ts says when to re-read it
       // (a /me/events signal, a stream open, the one slow fallback; PO-1681).
@@ -1387,6 +1386,18 @@ export const reads = {
       queryKey: keys.readerComments(),
       queryFn: () => api.listPendingReaderComments(),
       staleTime: STALE.governance,
+      refetchOnWindowFocus: "always",
+    }),
+  /** What the header ribbon, the rail badge and the preview count: one read
+   *  of the totals, never the lists (PO-2078). */
+  myWorkCount: () =>
+    queryOptions({
+      queryKey: keys.myWorkCount(),
+      // The day is read at each fetch, so the 90 s re-read (lib/work-events.ts)
+      // moves a tab left open past midnight onto the new day's overdue count.
+      queryFn: ({ signal }) => api.getMyWorkCount(localToday(), signal),
+      staleTime: STALE.governance,
+      refetchOnWindowFocus: "always",
     }),
   myDrafts: (opts?: {
     limit?: number;

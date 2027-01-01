@@ -145,6 +145,10 @@ export async function createPublish(params: {
   // route and the id arrives in the body), so validate containment here — the
   // engine's document read does no path check of its own.
   assertSafeNodeId(nodeId);
+  {
+    const desk = await import("../email-nest/service-desk.js");
+    if (await desk.isRequestNode(nestId, nodeId)) throw new ValidationError(desk.SD_NO_PUBLIC_LINK);
+  }
   if (mode === "code" && !params.code?.trim()) {
     throw new ValidationError("code is required for a code-gated publish");
   }

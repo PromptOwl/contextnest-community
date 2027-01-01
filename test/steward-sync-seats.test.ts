@@ -76,6 +76,8 @@ beforeAll(async () => {
   asker = await registerUser(app, "asker@co.com");
   const n = await req("POST", "/nests", { name: "Alice" }, alice, true); // seat 2
   nestId = n.data.id ?? n.data.nest?.id;
+  // PO-1868: on a private nest every role is a seat; viewers are free on a public one.
+  expect((await req("PATCH", `/nests/${nestId}/visibility`, { visibility: "public", acknowledge_public: true }, alice)).status).toBe(200);
   // Seats 3-10: eight editors on Alice's nest.
   const { getDb } = await import("../src/db/client.js");
   for (let i = 0; i < 8; i++) {

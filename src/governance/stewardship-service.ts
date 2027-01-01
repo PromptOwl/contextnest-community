@@ -11,6 +11,7 @@ import { isSuperAdmin } from "./access-service.js";
 import { ConflictError, ValidationError } from "../shared/errors.js";
 import { buildTitleMap } from "./title-resolver.js";
 import { resolveNestAccess, resolveNestPermission } from "../shared/access.js";
+import { requestAccessCache } from "../shared/request-cache.js";
 import { resolveTeamRolesForUser } from "./teams-service.js";
 import { nestAllowsSelfApprove } from "../nests/service.js";
 import { personalNestRefusal, surfacesPersonalOwner, type PersonalNestOwner } from "../surfaces/draft-visibility.js";
@@ -172,7 +173,7 @@ export async function updateSteward(id: string, update: StewardUpdate): Promise<
       current.user_email,
     ])) as { id: string } | undefined;
     await assertCanGrant([
-      { userId: u?.id, next: stewardClass(role), email: current.user_email, from: stewardClass(current.role) },
+      { userId: u?.id, next: stewardClass(role), email: current.user_email, from: stewardClass(current.role), nestId: current.nest_id },
     ]);
   }
 
@@ -379,7 +380,7 @@ export async function createStewardRecord(params: {
       "SELECT id FROM users WHERE LOWER(email) = LOWER(?)",
       [email],
     ) as { id: string } | undefined;
-    await assertCanGrant([{ userId: userRow?.id, next: stewardClass(user.role ?? "reviewer"), email }]);
+    await assertCanGrant([{ userId: userRow?.id, next: stewardClass(user.role ?? "reviewer"), email, nestId: params.nestId }]);
 
     // Mint an invited placeholder for an unregistered email — mirrors the
     // collaborator/grant/MCP provisioning paths. This gives the steward a real
@@ -630,12 +631,20 @@ async function resolve(nestId: string, nodeId: string): Promise<ResolveResult> {
 // effective-role array. See roles.ts for the vocabulary and capability map.
 
 async function userIdForEmail(email: string): Promise<string | undefined> {
-  const db = getDb();
-  const row = await db.get(
-    "SELECT id FROM users WHERE LOWER(email) = LOWER(?)",
-    [email],
-  ) as { id: string } | undefined;
-  return row?.id;
+  // Once per request (PO-2078): role checks across many nests ask the same
+  // address each time. The memo drops on any write (request-cache.ts).
+  const memo = requestAccessCache();
+  const key = `user-id\u0000${email.toLowerCase()}`;
+  const hit = memo?.get(key) as Promise<string | undefined> | undefined;
+  if (hit) return hit;
+  const fresh = (async () => {
+    const row = (await getDb().get("SELECT id FROM users WHERE LOWER(email) = LOWER(?)", [email])) as { id: string } | undefined;
+    return row?.id;
+  })();
+  memo?.set(key, fresh);
+  // A failed lookup is not remembered.
+  fresh.catch(() => { if (memo?.get(key) === fresh) memo.delete(key); });
+  return fresh;
 }
 
 /** Distinct active steward roles a user holds anywhere on the nest. */
@@ -725,16 +734,14 @@ export async function resolveNestWideRoles(
   // A sealed personal nest gives a server admin nothing (Misha, 2026-11-01).
   if (isSuperAdmin(userEmail) && !(await sealedAgainstEmail(nestId, userEmail))) roles.add("admin");
 
-  const owner = await getNestOwnerEmail(nestId);
-  if (owner && owner.toLowerCase() === userEmail.toLowerCase()) {
-    roles.add("owner");
-  }
-
-  // resolveNestPermission also yields the public-visibility 'read' fallback,
-  // so public readers resolve to viewer.
+  // The access row (memoised per request) answers ownership too, so no
+  // separate owner lookup per nest (PO-2078). It also yields the
+  // public-visibility 'read' fallback, so public readers resolve to viewer.
   const userId = await userIdForEmail(userEmail);
   if (userId) {
-    const collabRole = collabPermToRole(await resolveNestPermission(nestId, userId));
+    const access = await resolveNestAccess(nestId, userId);
+    if (access.ownerId === userId) roles.add("owner");
+    const collabRole = collabPermToRole(access.permission);
     if (collabRole) roles.add(collabRole);
 
     // Team roles are added raw, NOT flattened through collabPermToRole, which
@@ -1249,14 +1256,16 @@ export async function syncFromConfig(
   const db = getDb();
   let count = 0;
 
-  // Seat check before anything changes (po-1807): a refused sync leaves the roster as it was.
-  // `from` is the person's current steward level here, so re-syncing the same file raises nothing.
+  // PO-1864, po-1807: a steward from the file is a grant like any other. Ask to
+  // confirm a seat and refuse past the plan before anything changes, so a refused
+  // sync leaves the roster as it was. `from` is the person's current steward level
+  // here (unset when they are not on the roster), so re-syncing a file raises nothing.
   const current = (await db.all(
     "SELECT LOWER(user_email) AS email, role FROM stewards WHERE nest_id = ? AND is_active = 1",
     [nestId],
   )) as Array<{ email: string; role: string }>;
   const held = new Map<string, BillingClass>();
-  for (const r of current) if (stewardClass(r.role) === "user") held.set(r.email, "user");
+  for (const r of current) if (held.get(r.email) !== "user") held.set(r.email, stewardClass(r.role));
   const all = [
     ...(config.nest ?? []),
     ...Object.values(config.tags ?? {}).flat(),
@@ -1267,7 +1276,7 @@ export async function syncFromConfig(
     const email = entry.email.toLowerCase();
     const u = (await db.get("SELECT id FROM users WHERE LOWER(email) = ?", [email])) as { id: string } | undefined;
     const raw = (entry.role || "reviewer") as string;
-    changes.push({ userId: u?.id, email, next: stewardClass(raw === "admin" ? "reviewer" : raw), from: held.get(email) ?? "viewer" });
+    changes.push({ userId: u?.id, email, next: stewardClass(raw === "admin" ? "reviewer" : raw), from: held.get(email), nestId });
   }
   await assertCanGrant(changes);
 
