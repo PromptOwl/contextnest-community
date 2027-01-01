@@ -26,8 +26,8 @@ export class OutOfCreditsError extends Error {
   readonly code = "out_of_credits";
   /** Payment Required: every status-based classifier reads it as a model failure. */
   readonly status = 402;
-  constructor(cause?: unknown) {
-    super(OUT_OF_CREDITS_NEUTRAL, { cause });
+  constructor(cause?: unknown, readonly hostedTeam = false) {
+    super(hostedTeam ? "Your Team has used its monthly AI credits. Try again after the next reset." : OUT_OF_CREDITS_NEUTRAL, { cause });
     this.name = "OutOfCreditsError";
   }
 }
@@ -66,12 +66,13 @@ export function recheckCredits(): Promise<void> {
 }
 
 /** What the person who asked is told: the same body on SSE, REST (402) and MCP. */
-export async function outOfCreditsBody(userId: string | null | undefined): Promise<{
+export async function outOfCreditsBody(userId: string | null | undefined, refusal?: OutOfCreditsError): Promise<{
   code: "out_of_credits";
   error: string;
   top_up_url?: string;
   auto_top_up_url?: string;
 }> {
+  if (refusal?.hostedTeam) return { code: refusal.code, error: refusal.message };
   if (!(await canSeeLicenseDetail(userId))) return { code: "out_of_credits", error: OUT_OF_CREDITS_NEUTRAL };
   // A server admin who is not the owner gets the facts and who can pay, with no link.
   if (!(await isLicenseOwnerUser(userId))) return { code: "out_of_credits", error: outOfCreditsNotOwner(getLicenseOwnerEmail()) };

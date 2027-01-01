@@ -29,7 +29,8 @@ hostedSubscriptionRoutes.use("*", async (c, next) => {
 
 hostedSubscriptionRoutes.get("/", async (c) => {
   const user = await caller(c);
-  const sub = await fetchHostedSubscription(user.email);
+  const sub = await fetchHostedSubscription(user.email, true);
+  c.header("Cache-Control", "no-store");
   await syncHostedRoster(sub);
   return c.json(await withHostedSeatUsage(sub));
 });

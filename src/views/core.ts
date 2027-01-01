@@ -131,6 +131,7 @@ export type TableRows = { columns: string[]; rows: Record<string, unknown>[] };
 
 /** What a `summary` block asks for: `ids` readable by the viewer, sorted. */
 export interface SummaryInput {
+  userId?: string;
   ids: string[];
   style: "brief" | "detailed";
   maxNodes: number;
@@ -536,6 +537,7 @@ async function resolveOne(
       try {
         const nodes = await selectVisible(deps, nestId, opts.select, p);
         const out = await deps.summarize(nestId, {
+          userId: p[0]?.userId,
           // Sorted, so "the first max_nodes" is the same set on every render.
           ids: nodes.map((n) => n.id).sort(),
           style: opts.style === "detailed" ? "detailed" : "brief",

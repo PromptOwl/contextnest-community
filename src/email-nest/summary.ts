@@ -176,7 +176,7 @@ async function modelSummary(params: { nestId: string; nestName: string; descript
     import("../hootie/system-nest.js"),
     import("../hootie/turn.js"),
   ]);
-  const hr = await hootieRoute();
+  const hr = await hootieRoute(params.userId);
   if (!hr) return null;
   // Reserved before the round (insert, then count), so concurrent sends can't pass the day's limit.
   const roundId = await reserveSummaryRound({ userId: params.userId, nestId: params.nestId, limit: SUMMARY_ROUNDS_PER_DAY });

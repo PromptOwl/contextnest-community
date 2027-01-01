@@ -15,6 +15,7 @@
  * included. A proposal it got rejected is also withdrawn here — its draft is
  * discarded so the document's working copy is the approved text again.
  */
+import { teamCredential } from "../shared/team-credential.js";
 import { v4 as uuid } from "uuid";
 import type Anthropic from "@anthropic-ai/sdk";
 import { getDb } from "../db/client.js";
@@ -312,7 +313,7 @@ async function executeRun(runId: string, credentialOverride?: ModelCredential | 
   // The stored env, not the run bundle's: the bundle already carries a
   // resolved key, and resolving again would read a gateway key as an own one.
   const env = await storedEnvValues(nestId);
-  const credential = credentialOverride !== undefined ? credentialOverride : resolveModelCredential(env);
+  const credential = credentialOverride !== undefined ? credentialOverride : await teamCredential({ userId: owner.userId }) ?? resolveModelCredential(env);
   if (!credential) {
     await skip(noModelKeyReason(hasEntitlement("byok")));
     return;

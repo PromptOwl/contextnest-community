@@ -25,6 +25,7 @@ import { fromAddress, sendEmailToRecipient } from "../notify/email.js";
 import { docLink } from "../governance/title-resolver.js";
 import { canOpenNode } from "../governance/mention-notify.js";
 import { isNestMember } from "../channels/channel-service.js";
+import { teamCredential } from "../shared/team-credential.js";
 import { resolveModelCredential } from "../shared/model-credential.js";
 import { effectiveHootieBrand } from "../hootie/brand.js";
 import { AccessLostError } from "../hootie/agent.js";
@@ -261,7 +262,7 @@ async function decide(ses: SesReceipt, log: InboundLog): Promise<void> {
   // m. The feature, Hootie, and the nest's switch.
   if (!config.EMAIL_NEST_REPLIES || !config.HOOTIE_ENABLED || !nest.emailReplies) return refuse(ctx, "off");
   // n. A model.
-  if (!resolveModelCredential()) return log.finish("no_model");
+  if (!resolveModelCredential() && !(await teamCredential({ userId: owner.id }).catch(() => null))) return log.finish("no_model");
   // Every link in an answer comes from PUBLIC_BASE_URL: without it nothing can be sent, so spend nothing (N-2).
   if (!base) return log.finish("failed", "no_base_url");
   await getDb().run("UPDATE nest_email_addresses SET last_used_at = ? WHERE id = ?", [now(), addr.id]);

@@ -266,7 +266,7 @@ describe("summary resolution", () => {
   it("hands the generator only what the reader can see, sorted", async () => {
     const summarize = vi.fn(async () => ({ ok: true as const, text: "t", refs: ["a@1", "z@1"], truncated: false }));
     const [b] = await resolveBlocks(layout, "n", [viewer], deps(summarize));
-    expect(summarize).toHaveBeenCalledWith("n", { ids: ["a", "z"], style: "brief", maxNodes: 25 });
+    expect(summarize).toHaveBeenCalledWith("n", { userId: viewer.userId, ids: ["a", "z"], style: "brief", maxNodes: 25 });
     expect(b).toMatchObject({ kind: "summary", ok: true, generated: true, refs: ["a@1", "z@1"], sources: ["a", "z"] });
   });
 

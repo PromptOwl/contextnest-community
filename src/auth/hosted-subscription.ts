@@ -56,8 +56,8 @@ async function promptOwl(path: string, init?: RequestInit): Promise<HostedSubscr
   return data;
 }
 
-export async function fetchHostedSubscription(email: string): Promise<HostedSubscription> {
-  return promptOwl(`/api/community/hosted-subscription?email=${encodeURIComponent(email)}`);
+export async function fetchHostedSubscription(email: string, includeCredits = false): Promise<HostedSubscription> {
+  return promptOwl(`/api/community/hosted-subscription?email=${encodeURIComponent(email)}${includeCredits ? "&credits=1" : ""}`);
 }
 
 export async function addHostedMember(ownerEmail: string, email: string): Promise<HostedSubscription> {
