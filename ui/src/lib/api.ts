@@ -114,14 +114,8 @@ async function request<T = any>(
     // A role change that raises someone's billed class: one listener
     // (BillingConfirmHost) asks, and a yes resends with the confirm header.
     if (res.status === 409 && data.code === "billing_confirm" && !headers["X-Confirm-Billing"] && typeof window !== "undefined") {
-      const ok = await new Promise<boolean>((resolve) => {
-        const changes = ((data.changes ?? []) as BillingChange[]).map((c) => ({ ...c, name: (c.email && names?.[c.email.toLowerCase()]) || undefined }));
-        const ev = new CustomEvent<BillingConfirmRequest>(BILLING_CONFIRM_EVENT, {
-          detail: { changes, resolve },
-          cancelable: true,
-        });
-        if (window.dispatchEvent(ev)) resolve(false); // no host mounted
-      });
+      const changes = ((data.changes ?? []) as BillingChange[]).map((c) => ({ ...c, name: (c.email && names?.[c.email.toLowerCase()]) || undefined }));
+      const ok = await confirmBilling({ changes });
       if (ok) return request<T>(path, { ...options, names, headers: { ...headers, "X-Confirm-Billing": "true" } });
       data.error = "Cancelled. Nothing was saved and no one's billing changed.";
     }
@@ -234,9 +228,19 @@ export interface BillingChange {
 }
 export interface BillingConfirmRequest {
   changes: BillingChange[];
+  teamInvite?: { email: string; permission: string; teamName?: string };
   resolve: (confirmed: boolean) => void;
 }
 export const BILLING_CONFIRM_EVENT = "billing:confirm";
+
+function confirmBilling(details: Omit<BillingConfirmRequest, "resolve">) {
+  return new Promise<boolean>((resolve) => {
+    const event = new CustomEvent<BillingConfirmRequest>(BILLING_CONFIRM_EVENT, {
+      detail: { ...details, resolve }, cancelable: true,
+    });
+    if (window.dispatchEvent(event)) resolve(false);
+  });
+}
 
 export interface ApiError extends Error {
   status?: number;
@@ -385,6 +389,14 @@ export async function getHealth() {
     suspended_reason?: string;
   }>("/health");
 }
+
+export async function getHostedSubscriptionUsage() {
+  return request<{
+    seats_used: number;
+    seats_allowed: number;
+  }>("/hosted-subscription/usage");
+}
+
 
 export type SignInGate = "open" | "admin-only" | "disabled";
 export type ManualSignIn = "open" | "invite-only" | "disabled";
@@ -4742,21 +4754,47 @@ export async function suggestPeople(q = "", forMention = false) {
   }>(`/people/suggest${query}`);
 }
 
-export async function addCollaborator(
-  nestId: string,
-  /** welcome_email / note: the welcome email for someone new (Email a nest). */
-  data: { email?: string; user_id?: string; permission: string; welcome_email?: boolean; note?: string },
+async function invitePerson<T>(
+  path: string,
+  data: { email?: string; user_id?: string } & ({ permission: string } | { role: TeamRole }),
+  teamName?: string,
   names?: Record<string, string>,
 ) {
-  return tracked(
-    request<{ collaborator: unknown; email?: string }>(`/nests/${nestId}/collaborators`, {
+  const send = (confirmed = false) =>
+    request<T>(path, {
       method: "POST",
       body: JSON.stringify(data),
       names,
-    }),
-    "collaborator_added",
-    { permission: data.permission },
+      headers: confirmed ? { "X-Confirm-Billing": "true" } : undefined,
+    });
+  return send().catch(async (err: ApiError) => {
+    const email = data.email?.trim().toLowerCase();
+    if (!email || data.user_id || typeof window === "undefined" || err.status !== 409 ||
+        err.body?.code !== "team_membership_required" || err.body.canManageSubscription !== true) throw err;
+    const teamInvite = "role" in data
+      ? { email, permission: data.role, teamName: teamName || "this Team" }
+      : { email, permission: data.permission };
+    const ok = await confirmBilling({ changes: [], teamInvite });
+    if (!ok) throw new Error("Cancelled. No membership or access was added.");
+    const sub = await addHostedSubscriptionMember(email, true);
+    if (!sub.members.includes(email)) throw new Error("Team membership was not confirmed. The invite was not sent.");
+    try {
+      return await send(true);
+    } catch (error) {
+      throw new Error(`${email} is on your Hosted Team, but the invite to ${teamName || "this Nest"} failed. ${error instanceof Error ? error.message : "Retry the invite."}`);
+    }
+  });
+}
+
+export async function addCollaborator(
+  nestId: string,
+  data: { email?: string; user_id?: string; permission: string; welcome_email?: boolean; note?: string },
+  names?: Record<string, string>,
+) {
+  const invite = invitePerson<{ collaborator: unknown; email?: string }>(
+    `/nests/${nestId}/collaborators`, data, undefined, names,
   );
+  return tracked(invite, "collaborator_added", { permission: data.permission });
 }
 
 export async function updateCollaborator(
@@ -4889,11 +4927,9 @@ export async function deleteTeam(teamId: string) {
 export async function addTeamMember(
   teamId: string,
   data: { email?: string; user_id?: string; role: TeamRole },
+  teamName?: string,
 ) {
-  return request<{ team: Team }>(`/teams/${teamId}/members`, {
-    method: "POST",
-    body: JSON.stringify(data),
-  });
+  return invitePerson<{ team: Team }>(`/teams/${teamId}/members`, data, teamName);
 }
 
 export async function updateTeamMemberRole(
@@ -7295,6 +7331,7 @@ export const decideForgetDigest = (nestId: string, requestId: string, approveLin
 export const askMemoryAccess = (nestId: string) => request<{ asked: boolean; owner_name: string | null; text: string }>(memoryPath(nestId, "/ask-access"), { method: "POST", body: "{}" });
 
 export type HostedSubscription = {
+  teamEndsAt?: string;
   canBuyTeam?: boolean;
   plan: "free" | "team";
   ownerEmail: string;
@@ -7305,8 +7342,11 @@ export type HostedSubscription = {
 };
 
 export const getHostedSubscription = () => request<HostedSubscription>("/hosted-subscription");
-export const addHostedSubscriptionMember = (email: string) =>
-  request<HostedSubscription>("/hosted-subscription/members", { method: "POST", body: JSON.stringify({ email }) });
+export const addHostedSubscriptionMember = (email: string, confirmed = false) =>
+  request<HostedSubscription>("/hosted-subscription/members", {
+    method: "POST", body: JSON.stringify({ email }),
+    headers: confirmed ? { "X-Confirm-Billing": "true" } : undefined,
+  });
 export const removeHostedSubscriptionMember = (email: string) =>
   request<HostedSubscription>("/hosted-subscription/members", { method: "DELETE", body: JSON.stringify({ email }) });
 

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { addCollaborator, BILLING_CONFIRM_EVENT, type BillingConfirmRequest } from "./api";
+import { addCollaborator, addTeamMember, BILLING_CONFIRM_EVENT, type BillingConfirmRequest } from "./api";
 import { BILLING_CLASS_LABEL } from "../components/BillingConfirmDialog";
 
 // CU-wdqcq04t06 — a role change that raises someone's billed class asks first:
@@ -49,6 +49,58 @@ describe("billing confirm on a raise", () => {
     const { fetchMock } = stub(null);
     await expect(addCollaborator("n1", { email: "rita@x.com", permission: "write" })).rejects.toThrow();
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Hosted Team invite confirmation", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const invite = { email: "rita@x.com", permission: "write", welcome_email: true, note: "Welcome" };
+  const required = (canManageSubscription = true) => Response.json(
+    { code: "team_membership_required", canManageSubscription, error: "Team membership required" }, { status: 409 },
+  );
+
+  it("confirms once, adds the member and resends the original Nest invite", async () => {
+    const { fetchMock, seen } = stub(true);
+    fetchMock.mockResolvedValueOnce(required()).mockResolvedValueOnce(Response.json({ members: [invite.email] }));
+    await addCollaborator("n1", invite);
+    expect(seen).toHaveLength(1);
+    expect(seen[0].teamInvite).toEqual({ email: invite.email, permission: invite.permission });
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([
+      expect.stringMatching(/nests\/n1\/collaborators$/),
+      expect.stringMatching(/hosted-subscription\/members$/),
+      expect.stringMatching(/nests\/n1\/collaborators$/),
+    ]);
+    expect(JSON.parse(String(fetchMock.mock.calls[2][1].body))).toEqual(invite);
+  });
+
+  it("adds to Hosted Team before adding to the selected Team with the chosen role", async () => {
+    const { fetchMock, seen } = stub(true);
+    const member = { email: invite.email, role: "viewer" as const };
+    fetchMock.mockResolvedValueOnce(required())
+      .mockResolvedValueOnce(Response.json({ members: [invite.email] }))
+      .mockResolvedValueOnce(Response.json({ team: { id: "g1", name: "Design", owner_id: "me", members: [] } }));
+    await addTeamMember("g1", member, "Design");
+    expect(seen).toHaveLength(1);
+    expect(seen[0].teamInvite).toEqual({ email: member.email, permission: "viewer", teamName: "Design" });
+    expect(fetchMock.mock.calls[1][0]).toMatch(/hosted-subscription\/members$/);
+    expect(fetchMock.mock.calls[2][0]).toMatch(/teams\/g1\/members$/);
+    expect(JSON.parse(String(fetchMock.mock.calls[2][1].body))).toEqual(member);
+  });
+
+  it("does not add a member on cancel or offer the action to a non-owner", async () => {
+    const { fetchMock, seen } = stub(false);
+    fetchMock.mockResolvedValueOnce(required()).mockResolvedValueOnce(required(false));
+    await expect(addCollaborator("n1", invite)).rejects.toThrow(/Cancelled/);
+    await expect(addCollaborator("n1", invite)).rejects.toThrow(/Team membership required/);
+    expect(seen).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops when the last seat is taken before confirmation", async () => {
+    const { fetchMock } = stub(true);
+    fetchMock.mockResolvedValueOnce(required()).mockResolvedValueOnce(Response.json({ error: "Full" }, { status: 400 }));
+    await expect(addCollaborator("n1", invite)).rejects.toThrow("Full");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });
 

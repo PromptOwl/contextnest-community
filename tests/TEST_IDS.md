@@ -4,6 +4,12 @@ All interactive UI elements used by Playwright tests carry `data-testid` attribu
 
 Add a row here whenever you add a `data-testid` to the UI.
 
+## Hosted subscription (`ui/src/pages/app/subscription/page.tsx`)
+
+| Test ID | Element |
+|---|---|
+| `hosted-subscription-end-date` | Scheduled Team end date and Free plan seat allowance |
+
 ## Login (`ui/src/components/Login.tsx`)
 
 | Test ID | Element |

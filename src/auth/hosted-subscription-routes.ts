@@ -8,6 +8,7 @@ import {
   fetchHostedSubscription,
   removeHostedMember,
   syncHostedRoster,
+  withHostedSeatUsage,
 } from "./hosted-subscription.js";
 
 export const hostedSubscriptionRoutes = new Hono<AuthEnv>();
@@ -30,7 +31,7 @@ hostedSubscriptionRoutes.get("/", async (c) => {
   const user = await caller(c);
   const sub = await fetchHostedSubscription(user.email);
   await syncHostedRoster(sub);
-  return c.json(sub);
+  return c.json(await withHostedSeatUsage(sub));
 });
 
 hostedSubscriptionRoutes.post("/members", async (c) => {
@@ -39,7 +40,16 @@ hostedSubscriptionRoutes.post("/members", async (c) => {
   if (!body.email) throw new ValidationError("email is required");
   const sub = await addHostedMember(user.email, body.email);
   await syncHostedRoster(sub);
-  return c.json(sub);
+  return c.json(await withHostedSeatUsage(sub));
+});
+
+hostedSubscriptionRoutes.get("/usage", async (c) => {
+  const user = await caller(c);
+  const sub = await withHostedSeatUsage(await fetchHostedSubscription(user.email));
+  return c.json({
+    seats_used: sub.seatsUsed,
+    seats_allowed: sub.seatsAllowed,
+  });
 });
 
 hostedSubscriptionRoutes.delete("/members", async (c) => {
@@ -48,5 +58,5 @@ hostedSubscriptionRoutes.delete("/members", async (c) => {
   if (!body.email) throw new ValidationError("email is required");
   const sub = await removeHostedMember(user.email, body.email);
   await syncHostedRoster(sub);
-  return c.json(sub);
+  return c.json(await withHostedSeatUsage(sub));
 });

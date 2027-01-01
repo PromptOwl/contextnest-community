@@ -6,14 +6,9 @@ import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import * as api from "../../../lib/api";
 
-type HostedSubscription = {
-  plan: "free" | "team";
-  ownerEmail: string;
-  seatsAllowed: number;
-  seatsUsed: number;
-  members: string[];
-  canManage: boolean;
-  canBuyTeam?: boolean;
+type Usage = {
+  seats_used: number;
+  seats_allowed: number;
 };
 
 async function promptOwlOrigin(): Promise<string | null> {
@@ -27,7 +22,8 @@ async function promptOwlOrigin(): Promise<string | null> {
 }
 
 export default function SubscriptionPage() {
-  const [sub, setSub] = useState<HostedSubscription | null>(null);
+  const [sub, setSub] = useState<api.HostedSubscription | null>(null);
+  const [usage, setUsage] = useState<Usage | null>(null);
   const [email, setEmail] = useState("");
   const [addError, setAddError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -35,7 +31,12 @@ export default function SubscriptionPage() {
 
   const load = async () => {
     try {
-      setSub(await api.getHostedSubscription());
+      const [subscription, usageData] = await Promise.all([
+        api.getHostedSubscription(),
+        api.getHostedSubscriptionUsage(),
+      ]);
+      setSub(subscription);
+      setUsage(usageData);
     } catch (err: any) {
       toast.error(err?.message || "Could not load the subscription.");
     }
@@ -58,6 +59,7 @@ export default function SubscriptionPage() {
       }
       setSub(updated);
       setEmail("");
+      void load(); // refresh usage
     } catch (err: any) {
       setAddError(err?.message || "Could not add that person.");
     } finally {
@@ -69,6 +71,7 @@ export default function SubscriptionPage() {
     setBusy(true);
     try {
       setSub(await api.removeHostedSubscriptionMember(member));
+      void load();
     } catch (err: any) {
       toast.error(err?.message || "Could not remove that person.");
     } finally {
@@ -85,6 +88,30 @@ export default function SubscriptionPage() {
   return (
     <div className="space-y-6" data-testid="hosted-subscription-page">
       <PageTitle title="Subscription" description="What this hosted account bought, and who can use it." />
+
+      {/* Usage block per PDF spec §2.2 and engineering plan Area 2 */}
+      {usage && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Seat usage</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div>
+              <div className="flex justify-between text-sm mb-1">
+                <span>Seats: {usage.seats_used} / {usage.seats_allowed}</span>
+                <span>{usage.seats_allowed > 0 ? Math.min(Math.round((usage.seats_used / usage.seats_allowed) * 100), 100) : 0}%</span>
+              </div>
+              <div className="h-2 w-full rounded bg-muted">
+                <div
+                  className="h-2 rounded bg-primary transition-all"
+                  style={{ width: `${usage.seats_allowed > 0 ? Math.min(Math.round((usage.seats_used / usage.seats_allowed) * 100), 100) : 0}%` }}
+                />
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
       <Card>
         <CardHeader>
           <CardTitle className="text-base">
@@ -92,13 +119,20 @@ export default function SubscriptionPage() {
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
+          {sub.plan === "team" && sub.teamEndsAt && (
+            <p role="status" className="text-sm" data-testid="hosted-subscription-end-date">
+              Team ends on <time dateTime={sub.teamEndsAt}>{new Date(sub.teamEndsAt).toLocaleDateString(undefined, { dateStyle: "long" })}</time>.
+              {" "}Existing access stays in place. The Free plan allows 10 seats.
+            </p>
+          )}
           {sub.plan === "free" ? (
             <p className="text-sm text-muted-foreground">
               Free hosted accounts can have up to {sub.seatsAllowed} users. Buy Team on PromptOwl to add more people.
             </p>
           ) : (
             <p className="text-sm text-muted-foreground">
-              You bought {sub.seatsAllowed} Team seats. Add people here, then share a nest with the Hosted Team.
+              Each person counts once across your Hosted Team, custom Teams and eligible Nest access.
+              The list below shows only your Hosted Team.
             </p>
           )}
           <ul className="space-y-2" data-testid="hosted-subscription-members">
@@ -113,9 +147,14 @@ export default function SubscriptionPage() {
               </li>
             ))}
           </ul>
-          {sub.canManage && sub.plan === "team" && sub.seatsUsed >= sub.seatsAllowed ? (
-            <p role="status" className="text-sm">All Team seats are in use. Add a new seat to invite another person.</p>
-          ) : sub.canManage && sub.plan === "team" ? (
+          {sub.canManage && sub.plan === "team" && sub.seatsUsed >= sub.seatsAllowed && (
+            <p role="status" className="text-sm">
+              All Team seats are in use. {sub.members.length < sub.seatsAllowed
+                ? "You can still add someone who already occupies a seat through a custom Team or Nest."
+                : "Add a new seat to invite another person."}
+            </p>
+          )}
+          {sub.canManage && sub.plan === "team" && sub.members.length < sub.seatsAllowed && (
             <div className="flex gap-2">
               <Input
                 value={email}
@@ -128,7 +167,7 @@ export default function SubscriptionPage() {
                 Add
               </Button>
             </div>
-          ) : null}
+          )}
           {addError && <p role="alert" className="text-sm text-destructive">{addError}</p>}
           {sub.canManage && sub.plan === "free" && sub.canBuyTeam && buyHref ? (
             <a href={buyHref}>

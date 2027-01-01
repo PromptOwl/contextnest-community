@@ -7,7 +7,9 @@ import { teamRoleToPermission } from "../governance/roles.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { z } from "zod";
 import { ANON_USER_ID } from "../shared/constants.js";
-import { BillingConfirmError, PlanLimitError } from "../shared/errors.js";
+import { BillingConfirmError, ConflictError, PlanLimitError } from "../shared/errors.js";
+import { config } from "../config.js";
+import type { PostgresAdapter } from "../db/adapter.postgres.js";
 import { storedSystemNestId } from "../nests/system-nest-guard.js";
 import type { NestVisibility } from "../shared/types.js";
 
@@ -19,37 +21,80 @@ export const billingConfirmed = new AsyncLocalStorage<boolean>();
  * Two grants at the last seat must not both pass the check, so the first
  * grant that raises a seat takes one process-wide lock and holds it until its
  * request ends, after the write.
- * ponytail: one lock per process; a multi-instance Postgres deployment needs
- * an advisory lock. A holder that hangs frees the queue after 15 s.
+ * Hosted Postgres grants also hold a shared advisory lock so a reduction
+ * on another instance can detect grants made against the old capacity.
  */
 let seatQueue: Promise<void> = Promise.resolve();
-const seatSlot = new AsyncLocalStorage<{ release?: () => void; done?: boolean }>();
+type SeatSlot = { release?: () => void; unlock?: () => Promise<void>; done?: boolean };
+const seatSlot = new AsyncLocalStorage<SeatSlot>();
 
 /** Run one request with a slot for the seat lock; the end of the request frees it. */
 export async function withSeatLock<T>(fn: () => Promise<T>): Promise<T> {
-  const slot: { release?: () => void; done?: boolean } = {};
+  const slot: SeatSlot = {};
   try {
     return await seatSlot.run(slot, fn);
   } finally {
     slot.done = true;
-    slot.release?.();
+    try {
+      await slot.unlock?.();
+    } finally {
+      slot.release?.();
+    }
   }
 }
 
-async function takeSeatLock(): Promise<void> {
+export async function takeSeatLock(verification = false): Promise<void> {
   const slot = seatSlot.getStore();
   // Not a request, this request holds it already, or work that outlived its request
   // (a Slack event handled after the ack): nobody would release it.
   // ponytail: such late work runs unlocked; give it its own withSeatLock if it races.
-  if (!slot || slot.release || slot.done) return;
+  if (!slot || slot.done) {
+    if (verification) throw new ConflictError("Seat verification requires a request lock.");
+    return;
+  }
+  if (slot.release) return;
   let release!: () => void;
   const mine = new Promise<void>((r) => (release = r));
   const before = seatQueue;
   seatQueue = before.then(() => mine);
   slot.release = release;
   let timer: NodeJS.Timeout | undefined;
-  await Promise.race([before, new Promise<void>((r) => (timer = setTimeout(r, 15_000)))]);
-  clearTimeout(timer);
+  const busy = () => new ConflictError("A seat change is in progress. Retry shortly.");
+  try {
+    await Promise.race([before, new Promise<void>((_, reject) => {
+      timer = setTimeout(() => reject(busy()), 15_000);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+  if (!config.SHARED_DEPLOYMENT || !config.OFFICIAL_COMMUNITY_SSO_SECRET) return;
+  const db = getDb();
+  if (db.dialect !== "postgres") return;
+  // TheOwl has published the lower cap before requesting verification.
+  // Only grants that already read the old cap need to drain. A single
+  // autocommit statement suffices to check for those shared locks.
+  if (verification) {
+    const row = await db.get("SELECT pg_try_advisory_xact_lock(2197, 1) AS acquired");
+    if (!row?.acquired) throw busy();
+    return;
+  }
+  const client = await (db as PostgresAdapter).pool.connect();
+  try {
+    const result = await client.query("SELECT pg_try_advisory_lock_shared(2197, 1) AS acquired");
+    if (!result.rows[0]?.acquired) throw busy();
+  } catch (error) {
+    client.release(true);
+    throw error;
+  }
+  slot.unlock = async () => {
+    try {
+      await client.query("SELECT pg_advisory_unlock_shared(2197, 1)");
+    } catch {
+      client.release(true);
+      return;
+    }
+    client.release();
+  };
 }
 
 /** The MCP counterpart of X-Confirm-Billing, offered on BILLING_CONFIRM_TOOLS. */
@@ -104,66 +149,58 @@ export function stewardClass(role: string | null | undefined): BillingClass {
   return role === "viewer" ? "viewer" : "user";
 }
 
-/**
- * Every signed-up person's billing class, keyed by user id. The role tables
- * resolve in one union query; shared-team rosters are JSON on the team row,
- * so they (and server admins, who live in config) are merged here.
- */
-export async function billingClasses(opts: { byRole?: boolean } = {}): Promise<Map<string, BillingClass>> {
+/** The same Nest role rules apply server-wide and within one hosted account. */
+async function nestBillingRanks(sys: string, byRole = false, ownerId?: string) {
   const db = getDb();
-  const sys = (await storedSystemNestId()) ?? "";
   // byRole: the count before private nests took seats (the no-key Free gate).
-  const PAID = opts.byRole ? () => "1 = 0" : PAID_NEST;
-  const p = (n: number) => (opts.byRole ? [] : Array(n).fill(sys));
-  const [rows, nests, users, org] = await Promise.all([
+  const PAID = byRole ? () => "1 = 0" : PAID_NEST;
+  const scope = ownerId ? "WITH owned AS (SELECT id, user_id, visibility, shared_teams FROM nests WHERE user_id = ?)" : "";
+  const source = ownerId ? "owned" : "nests";
+  const p = (n: number) => [...(ownerId ? [ownerId] : []), ...(byRole ? [] : Array(n).fill(sys))];
+  const [rows, nests] = await Promise.all([
     db.all(
-      `SELECT user_id, 1 AS r FROM nests
+      `${scope} SELECT user_id, 1 AS r FROM ${source}
        UNION ALL
        SELECT c.user_id, CASE WHEN ${PAID("n")} THEN 1 WHEN c.permission IN ('admin', 'write') THEN 1 ELSE 0 END
-         FROM nest_collaborators c JOIN nests n ON n.id = c.nest_id
+         FROM nest_collaborators c JOIN ${source} n ON n.id = c.nest_id
        UNION ALL
        SELECT u.id, CASE WHEN ${PAID("n")} THEN 1 WHEN s.role = 'viewer' THEN 0 ELSE 1 END
-         FROM stewards s JOIN users u ON LOWER(u.email) = LOWER(s.user_email) JOIN nests n ON n.id = s.nest_id
+         FROM stewards s JOIN users u ON LOWER(u.email) = LOWER(s.user_email) JOIN ${source} n ON n.id = s.nest_id
         WHERE s.is_active = 1
           -- a creator auto-stewarding their own document is not a reviewer grant
           AND LOWER(s.assigned_by) != LOWER(s.user_email)
        UNION ALL
        SELECT g.user_id, CASE WHEN ${PAID("n")} THEN 1 WHEN g.role = 'write' THEN 1 ELSE 0 END
-         FROM grants g JOIN nests n ON n.id = g.nest_id
+         FROM grants g JOIN ${source} n ON n.id = g.nest_id
        UNION ALL
        -- a member of a channel whose own nest bills by itself (a public parent)
        SELECT g.user_id, 1
          FROM grants g
          JOIN container_nests cn ON cn.parent_nest_id = g.nest_id AND cn.container_id = g.target
-         JOIN nests n ON n.id = cn.nest_id
+         JOIN ${source} n ON n.id = cn.nest_id
         WHERE g.target_type = 'document' AND ${PAID("n")}`,
       p(4),
     ) as Promise<Array<{ user_id: string | null; r: number }>>,
     db.all(
-      `SELECT n.shared_teams, CASE WHEN ${PAID("n")} THEN 1 ELSE 0 END AS paid
-         FROM nests n WHERE n.shared_teams IS NOT NULL AND n.shared_teams != '[]'`,
+      `${scope} SELECT n.shared_teams, CASE WHEN ${PAID("n")} THEN 1 ELSE 0 END AS paid
+         FROM ${source} n WHERE n.shared_teams IS NOT NULL AND n.shared_teams != '[]'`,
       p(1),
     ) as Promise<Array<{ shared_teams: string; paid: number }>>,
-    // People only: access-key service identities are never billed seats.
-    db.all("SELECT id, email FROM users WHERE id != ? AND COALESCE(is_service, 0) = 0", [ANON_USER_ID]) as Promise<
-      Array<{ id: string; email: string }>
-    >,
-    (opts.byRole
-      ? Promise.resolve(undefined)
-      : db.get(`SELECT 1 AS x FROM nests n WHERE n.visibility = 'org' AND ${PAID("n")} LIMIT 1`, [sys])) as Promise<
-      { x: number } | undefined
-    >,
   ]);
 
-  const people = new Set(users.map((u) => u.id));
   const best = new Map<string, number>();
   const bump = (id: string | null | undefined, r: number) => {
-    if (id && people.has(id) && r > (best.get(id) ?? -1)) best.set(id, r);
+    if (id && r > (best.get(id) ?? -1)) best.set(id, r);
   };
   for (const row of rows) bump(row.user_id, Number(row.r));
 
-  // Team id → shared onto a private/org nest (every member a user there).
+  // Hosted custom Teams reserve seats even before sharing. Imported rosters
+  // and the synced subscription mirror keep their own billing rules.
   const teamPaid = new Map<string, boolean>();
+  if (ownerId) {
+    const owned = await db.all<{ id: string }>("SELECT id FROM teams WHERE owner_id = ? AND source IS NULL", [ownerId]);
+    for (const team of owned) teamPaid.set(team.id, true);
+  }
   for (const n of nests) {
     for (const ref of parseJsonArray(n.shared_teams)) {
       if (ref?.teamId) teamPaid.set(ref.teamId, teamPaid.get(ref.teamId) === true || Number(n.paid) === 1);
@@ -181,16 +218,39 @@ export async function billingClasses(opts: { byRole?: boolean } = {}): Promise<M
       }
     }
   }
-  if (org) for (const u of users) bump(u.id, RANK.user);
+  return best;
+}
 
+/** People occupying seats through the owner's Nests or custom Teams. */
+export async function hostedAccessSeatEmails(ownerId: string): Promise<string[]> {
+  if (!ownerId) return [];
+  const ranks = await nestBillingRanks((await storedSystemNestId()) ?? "", false, ownerId);
+  const ids = [...ranks].filter(([, rank]) => rank === RANK.user).map(([id]) => id);
+  if (!ids.length) return [];
+  const people = await getDb().all<{ email: string }>(
+    `SELECT email FROM users WHERE id != ? AND COALESCE(is_service, 0) = 0
+       AND id IN (${ids.map(() => "?").join(",")})`,
+    [ANON_USER_ID, ...ids],
+  );
+  return people.map((u) => u.email);
+}
+
+/** Server-wide billing also includes implicit org access and server admins. */
+export async function billingClasses(opts: { byRole?: boolean } = {}): Promise<Map<string, BillingClass>> {
+  const db = getDb();
+  const sys = (await storedSystemNestId()) ?? "";
+  const [best, users, org] = await Promise.all([
+    nestBillingRanks(sys, opts.byRole),
+    db.all<{ id: string; email: string }>("SELECT id, email FROM users WHERE id != ? AND COALESCE(is_service, 0) = 0", [ANON_USER_ID]),
+    opts.byRole ? undefined : db.get(`SELECT 1 AS x FROM nests n WHERE n.visibility = 'org' AND ${PAID_NEST("n")} LIMIT 1`, [sys]),
+  ]);
   const owner = getCurrentLicense()?.ownerEmail?.toLowerCase();
+  const out = new Map<string, BillingClass>();
   for (const u of users) {
     const email = (u.email || "").toLowerCase();
-    if (email && (email === owner || isSuperAdmin(email))) bump(u.id, RANK.user);
+    const rank = org || (email && (email === owner || isSuperAdmin(email))) ? RANK.user : best.get(u.id);
+    if (rank !== undefined) out.set(u.id, CLASSES[rank]);
   }
-
-  const out = new Map<string, BillingClass>();
-  for (const [id, r] of best) out.set(id, CLASSES[r]);
   return out;
 }
 
@@ -249,6 +309,10 @@ export interface GrantChange {
   from?: BillingClass;
   /** The nest the grant is on: on a private or org nest every role is a user (PO-1868). */
   nestId?: string;
+  /** Set by the Team service for a hosted custom roster, even without a Nest. */
+  teamOwnerEmail?: string;
+  /** Direct email invitations can offer to add the person to the paid roster. */
+  directInviteBy?: string;
   /** One of "everyone else on this server" (a nest going to org): the confirm shows one line for all of them, never a count. */
   everyone?: true;
 }
@@ -305,6 +369,13 @@ export async function assertCanGrant(changes: GrantChange[]): Promise<void> {
 
   // No store = an internal call (seed, job), not a request: nothing to confirm.
   if (billingConfirmed.getStore() === false) {
+    // Offer one combined confirmation for a paid Team invite. No writes here.
+    // A Team already shared with several Nests still has a single invite.
+    const invite = raises.find(change => change.directInviteBy);
+    if (invite) {
+      const { assertHostedCanGrant } = await import("./hosted-subscription.js");
+      await assertHostedCanGrant([invite], true);
+    }
     // The 409 echoes only the address the caller sent: an id is never looked
     // up, or any admin could turn a user id into an email (PO-1816).
     const seen = new Set<string>();
