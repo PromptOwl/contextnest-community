@@ -31,6 +31,7 @@ import {
   jsonRequest,
   resetAuthRateLimit,
   seedPeople,
+  settleSeals,
 } from "./helpers.js";
 
 type User = { apiKey: string; userId: string; email: string };
@@ -136,8 +137,11 @@ describe("document pins", () => {
 
   }, 60000);
 
-  afterAll(() => {
+  afterAll(async () => {
     delete process.env.EXPERIMENTAL_DOC_PINS;
+    // Finish the seals first: cleanup removes the data dir, and a drain still
+    // running then fails and retries into the next suite's fresh module graph.
+    await settleSeals();
     return env.cleanup();
   });
 
@@ -696,8 +700,11 @@ describe("document pins — hidden pins don't count against the cap", () => {
     nestId = data.nest.id;
   }, 60000);
 
-  afterAll(() => {
+  afterAll(async () => {
     delete process.env.EXPERIMENTAL_DOC_PINS;
+    // Finish the seals first: cleanup removes the data dir, and a drain still
+    // running then fails and retries into the next suite's fresh module graph.
+    await settleSeals();
     return env.cleanup();
   });
 
@@ -777,8 +784,11 @@ describe("document pins — unlicensed install (real license module)", () => {
     app = createApp();
   }, 120000);
 
-  afterAll(() => {
+  afterAll(async () => {
     delete process.env.EXPERIMENTAL_DOC_PINS;
+    // Finish the seals first: cleanup removes the data dir, and a drain still
+    // running then fails and retries into the next suite's fresh module graph.
+    await settleSeals();
     return env.cleanup();
   });
 

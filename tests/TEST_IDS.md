@@ -237,6 +237,7 @@ Many more test IDs already exist across `ui/src/` (governance dialogs, document 
 | `welcome-learn-next` | Check the facts, once the site has been read |
 | `welcome-learn-idle` | Watch it learn when no website is being read in this tab: one line, Read my website (opens step 1) and Skip |
 | `fact-{nodeId}` / `fact-approve-{nodeId}` / `fact-remove-{nodeId}` | One fact card, its Looks right and its Remove; `data-verdict` is `approved` or `removed` once decided |
+| `fact-held-{nodeId}` | Shown in place of Looks right (Remove stays) when a nest with review on keeps the Looks right edit as a draft for a reviewer (PO-2066) |
 | `welcome-check-next` | Continue after the facts |
 | `welcome-ask` | Ask Hootie about the nest |
 | `welcome-recipe-{id}` / `welcome-recipe-next` | A recipe card (`product-factory`, `gtm-factory`, `operations`, `ideation`, `blank`) and the step's button: Set up my nest, or Continue once a recipe is set up or the step has nothing to set up |

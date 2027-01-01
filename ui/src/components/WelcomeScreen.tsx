@@ -73,6 +73,7 @@ import {
   firstRunStore,
   isEmail,
   learnView,
+  looksRightAction,
   nextStep,
   pluginFits,
   readFirstRunProgress,
@@ -405,13 +406,32 @@ function FactCard({
   onEdit?: () => void;
 }) {
   const [busy, setBusy] = useState<FactVerdict | null>(null);
+  const [held, setHeld] = useState(false);
   const q = useQuery({ queryKey: ["onboarding", "fact", nest.id, node.id], queryFn: () => api.getNode(nest.id, node.id), staleTime: 60_000 });
   const preview = factPreview(q.data?.node?.content);
   const act = async (v: FactVerdict) => {
     setBusy(v);
     try {
-      if (v === "approved") await api.approveNode(nest.id, node.id, "Checked on the welcome screen", q.data?.node?.version);
-      else await api.archiveNode(nest.id, node.id, "Removed on the welcome screen");
+      if (v === "approved") {
+        // Decide on the fact as it is now, not as it was cached.
+        const fresh = await q.refetch();
+        const fact = fresh.data?.node;
+        if (fresh.error || !fact) throw new Error("Couldn't read that fact just now. Try again in a moment.");
+        const how = looksRightAction(fact?.status);
+        if (how === "approve") await api.approveNode(nest.id, node.id, "Checked on the welcome screen", fact?.version);
+        else if (how === "publish") {
+          const res = (await api.updateNode(nest.id, node.id, { status: "published", changeNote: "Checked on the welcome screen" }, fact?.version)) as { node?: { status?: string } };
+          if (!res?.node) throw new Error("The server didn't say where that fact stands. Open it to check.");
+          // With review on, the edit is kept as a draft for a reviewer: not
+          // approved, and Looks right is not offered again (it would only save
+          // the same edit once more). Remove stays.
+          if (res.node.status !== "published") {
+            setHeld(true);
+            return;
+          }
+        } else if (how === null) throw new Error("That fact can't be approved from here. Open it to see where it stands.");
+        // how === "live": already published, nothing to send.
+      } else await api.archiveNode(nest.id, node.id, "Removed on the welcome screen");
       onVerdict(v);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : v === "approved" ? "That fact was not approved." : "That fact was not removed.");
@@ -434,10 +454,16 @@ function FactCard({
           </p>
         ) : (
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" onClick={() => void act("approved")} disabled={!!busy} data-testid={`fact-approve-${node.id}`}>
-              {busy === "approved" ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <ThumbsUp className="mr-1.5 h-3.5 w-3.5" />}
-              Looks right
-            </Button>
+            {held ? (
+              <p className="text-xs text-muted-foreground" role="status" data-testid={`fact-held-${node.id}`}>
+                This nest has review on, so a reviewer publishes this fact.
+              </p>
+            ) : (
+              <Button size="sm" onClick={() => void act("approved")} disabled={!!busy || !q.data} data-testid={`fact-approve-${node.id}`}>
+                {busy === "approved" ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <ThumbsUp className="mr-1.5 h-3.5 w-3.5" />}
+                Looks right
+              </Button>
+            )}
             {onEdit && (
               <Button size="sm" variant="outline" onClick={onEdit} disabled={!!busy}>
                 <Pencil className="mr-1.5 h-3.5 w-3.5" /> Edit

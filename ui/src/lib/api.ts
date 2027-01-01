@@ -2514,6 +2514,8 @@ export async function updateNode(
     fields?: Record<string, unknown>;
     /** type: view only — replaces the block list wholesale. */
     view?: unknown;
+    /** "published" publishes a draft where the caller may (an ungoverned nest's owner). */
+    status?: "published";
   },
   baseVersion?: number,
 ) {

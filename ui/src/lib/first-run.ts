@@ -46,6 +46,17 @@ export function nextStep(id: FirstRunStepId): FirstRunStepId | null {
   return i >= 0 && i < FIRST_RUN_STEPS.length - 1 ? FIRST_RUN_STEPS[i + 1]!.id : null;
 }
 
+/** What Looks right does for a fact in this status (PO-2066): a fact waiting
+ *  for review is approved; a draft nobody submitted (Distill's, in the nest
+ *  Create my nest made) is published; one that is already live needs nothing.
+ *  Any other status (rejected, archived) is not published from here: null. */
+export function looksRightAction(status: string | undefined): "approve" | "publish" | "live" | null {
+  if (status === "pending_review") return "approve";
+  if (status === "draft") return "publish";
+  if (status === "published") return "live";
+  return null;
+}
+
 // ─── 1. Start with your website ─────────────────────────────────────────────
 
 /** The six roles of the Distill paths. The role only pre-picks a recipe card. */
