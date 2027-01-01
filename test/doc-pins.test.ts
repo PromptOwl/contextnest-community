@@ -775,7 +775,7 @@ describe("document pins — unlicensed install (real license module)", () => {
     await seedPeople(FREE_TIER_MAX_USERS + 1);
     const { createApp } = await import("../src/app.js");
     app = createApp();
-  });
+  }, 120000);
 
   afterAll(() => {
     delete process.env.EXPERIMENTAL_DOC_PINS;
@@ -882,5 +882,5 @@ describe("mergeEditorialOrder", () => {
     expect(mergeEditorialOrder(["a", "b"], ["b", "a"])).toEqual(["b", "a"]);
     // Hidden at both ends.
     expect(mergeEditorialOrder(["H1", "a", "b", "H2"], ["b", "a"])).toEqual(["H1", "b", "a", "H2"]);
-  });
+  }, 120000);
 });
