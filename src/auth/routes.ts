@@ -300,6 +300,30 @@ authRoutes.route("/oidc", oidcRoutes);
 // OFF. See src/auth/token-exchange.ts.
 authRoutes.post("/token-exchange", handleTokenExchange);
 
+// PromptOwl signs its roster so we can count local access without a callback
+// or disclosing Nest identities. Login and MCP tickets cannot request usage.
+authRoutes.post("/hosted-seats", async (c) => {
+  const secret = config.OFFICIAL_COMMUNITY_SSO_SECRET;
+  if (!config.SHARED_DEPLOYMENT || !secret) return c.json({ error: "Not found" }, 404);
+  const body = await c.req.json<{ ticket?: string }>().catch(() => null);
+  let claims;
+  try {
+    claims = verifySsoTicket(body?.ticket || "", secret);
+  } catch {
+    return c.json({ error: "Invalid seat ticket" }, 401);
+  }
+  if (
+    claims.scope !== "hosted-seats" || claims.jti || !isValidTicketSub(claims.sub) ||
+    (config.PUBLIC_BASE_URL && claims.aud !== config.PUBLIC_BASE_URL) ||
+    !("members" in claims) || !Array.isArray(claims.members) || !claims.members.every((m) => typeof m === "string")
+  ) {
+    return c.json({ error: "Invalid seat ticket" }, 401);
+  }
+  const { hostedSeatHolders } = await import("./hosted-subscription.js");
+  const { occupied } = await hostedSeatHolders(claims.sub, claims.members);
+  return c.json({ seatsUsed: occupied.size });
+});
+
 // POST /auth/register
 //
 // SELF sign-up only — creates a brand-new account. It deliberately does NOT set
@@ -1119,12 +1143,12 @@ authRoutes.get("/sso", async (c) => {
   }
   if (!claims || !matched) return ssoError("invalid_ticket");
 
-  // Reject an MCP bearer ticket here: this endpoint mints a full login
+  // Reject service tickets here: this endpoint mints a full login
   // session, so a `scope: "mcp"` ticket (server-to-server, no jti) must never
   // be redeemable for one. Symmetric with flexAuthWithPromptowlTicket, which
   // requires scope "mcp" — neither ticket kind can stand in for the other,
   // and neither side has to trust the issuer to keep the jti/scope invariant.
-  if ((claims.scope || "") === "mcp") return ssoError("invalid_ticket");
+  if (claims.scope === "mcp" || claims.scope === "hosted-seats") return ssoError("invalid_ticket");
 
   // Audience binding — a ticket minted for a different deployment is rejected,
   // so it can't be replayed against this one even if the secret were shared.

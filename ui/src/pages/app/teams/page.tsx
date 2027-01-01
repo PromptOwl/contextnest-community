@@ -462,7 +462,7 @@ function CreateTeamModal({
       const { team } = await api.createTeam(teamName);
       for (const m of staged) {
         try {
-          await api.addTeamMember(team.id, { email: m.email, role: m.role });
+          await api.addTeamMember(team.id, { email: m.email, role: m.role }, team.name);
         } catch (err: any) {
           toast.error(`${m.email}: ${err?.message || "could not add"}`);
         }
@@ -656,7 +656,7 @@ function EditTeamModal({
                     members={team.members.map((m) => m.email)}
                     onAdd={(email, role) =>
                       guard(
-                        () => api.addTeamMember(team.id, { email, role }),
+                        () => api.addTeamMember(team.id, { email, role }, team.name),
                         "Member added",
                       )
                     }

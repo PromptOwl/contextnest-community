@@ -20,14 +20,13 @@ import { sendTeamShareEmails, welcomeTold, type ShareEmail } from "../email-nest
 import { nestName } from "./title-resolver.js";
 import { notifyNestInvite } from "./notify-service.js";
 import { collabPermToRole, teamRoleToPermission } from "./roles.js";
-import { assertCanGrant, paidNestOf, permissionClass } from "../auth/seats.js";
+import { assertCanGrant, paidNestOf, permissionClass, type GrantChange } from "../auth/seats.js";
 import { settleGainedAccess, settleGainedTeamAccess, settleLostTeamAccess } from "../nests/lost-access.js";
 
-/** Plan-limit check for team roles. A team only bills once it is shared onto
- *  a nest, so an unshared team's roster changes nothing. */
+/** Check hosted custom membership and any access granted through shared Nests. */
 async function assertTeamRolesFit(
   teamId: string,
-  members: Array<{ userId?: string | null; email?: string | null; role: string }>,
+  members: Array<{ userId?: string | null; email?: string | null; role: string; directInviteBy?: string }>,
   force = false,
   /** The nest a share puts the team on (PO-1868: on a private nest every member is a seat). */
   shareNestId?: string,
@@ -36,19 +35,22 @@ async function assertTeamRolesFit(
   // their seat elsewhere on the server (PO-1637). A share (force) is new to the
   // nest, so everyone starts as a viewer there.
   const current = new Map<string, string>();
+  const hosted = config.SHARED_DEPLOYMENT && config.OFFICIAL_COMMUNITY_SSO_SECRET;
+  let teamOwnerEmail: string | undefined;
   if (!force) {
-    const row = (await getDb().get("SELECT members FROM teams WHERE id = ?", [teamId])) as
-      | { members?: string }
-      | undefined;
+    const row = await getDb().get<{ members: string; owner_email: string | null }>(
+      `SELECT t.members, u.email AS owner_email FROM teams t
+       LEFT JOIN users u ON u.id = t.owner_id AND t.source IS NULL WHERE t.id = ?`, [teamId],
+    );
+    if (hosted && row?.owner_email) teamOwnerEmail = row.owner_email.toLowerCase();
     for (const m of parseMembers(row?.members)) current.set(m.userId, m.role);
   }
-  // The team's nests: a private one among them makes every member a seat.
-  const nestIds = ((await getDb().all("SELECT id FROM nests WHERE shared_teams LIKE ?", [`%${teamId}%`])) as Array<{ id: string }>).map(
-    (n) => n.id,
-  );
-  if (!force && !nestIds.length) return;
-  const nestId = (await paidNestOf([shareNestId, ...nestIds])) ?? undefined;
-  const changes = [];
+  // Hosted limits belong to each Nest owner. A new share affects only its
+  // target, while a roster change affects every Nest already sharing the Team.
+  const nestIds = hosted && shareNestId ? [shareNestId] : await nestsSharingTeam(teamId);
+  if (!force && !nestIds.length && !teamOwnerEmail) return;
+  const targets = hosted ? nestIds : [(await paidNestOf([shareNestId, ...nestIds])) ?? undefined];
+  const changes: GrantChange[] = [];
   for (const m of members) {
     let userId = m.userId ?? null;
     if (!userId && m.email) {
@@ -58,7 +60,10 @@ async function assertTeamRolesFit(
       userId = u?.id ?? null;
     }
     const was = userId ? current.get(userId) : undefined;
-    changes.push({
+    if (teamOwnerEmail && !was) {
+      changes.push({ userId, email: m.email, next: "user", teamOwnerEmail, directInviteBy: m.directInviteBy });
+    }
+    for (const nestId of targets) changes.push({
       userId,
       next: permissionClass(teamRoleToPermission(m.role)),
       email: m.email ?? undefined,
@@ -397,7 +402,9 @@ export async function addMember(params: {
   if (!params.userId && params.email && !isEmailish(params.email)) {
     throw new ValidationError("Enter a valid email address.");
   }
-  await assertTeamRolesFit(params.teamId, [params]);
+  await assertTeamRolesFit(params.teamId, [{
+    ...params, directInviteBy: params.email && !params.userId ? params.callerUserId : undefined,
+  }]);
   const { userId: resolvedId, email: resolvedEmail, created } =
     await resolveMemberIdentity(params);
   await mutateMembers(params.teamId, (members) => {

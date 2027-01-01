@@ -43,6 +43,7 @@ export function BillingConfirmHost() {
   }, []);
 
   const current = queue[0];
+  const invite = current?.teamInvite;
   // Radix also fires onOpenChange(false) after an action click: only the first answer counts.
   const answer = (confirmed: boolean) => {
     if (!current) return;
@@ -54,34 +55,47 @@ export function BillingConfirmHost() {
     <AlertDialog open={!!current} onOpenChange={(open) => !open && answer(false)}>
       <AlertDialogContent data-testid="billing-confirm-dialog">
         <AlertDialogHeader>
-          <AlertDialogTitle>This gives someone a billed role</AlertDialogTitle>
+          <AlertDialogTitle>
+            {invite?.teamName ? "Add to both Teams?" : invite ? "Add to Hosted Team and share this Nest?" : "This gives someone a billed role"}
+          </AlertDialogTitle>
           <AlertDialogDescription asChild>
-            <div className="space-y-2">
-              <p>
-                Each person is billed once, so someone who already holds a seat is not billed again. This change
-                moves:
-              </p>
-              {/* A list only when one change raises several people (e.g. sharing with a team). */}
-              {current && current.changes.length === 1 ? (
+            {invite ? (
+              <div className="space-y-2">
                 <p>
-                  <ChangeLine c={current.changes[0]} />
+                  Add <strong>{invite.email}</strong> to your Hosted Team and invite them to <strong>{invite.teamName || "this Nest"}</strong> as
+                  {" "}<strong>{invite.permission === "admin" ? "Admin" : ["write", "editor"].includes(invite.permission) ? "Editor" : "Viewer"}</strong>.
                 </p>
-              ) : (
-                <ul className="list-disc pl-5">
-                  {current?.changes.map((c, i) => (
-                    <li key={`${c.email}-${i}`}>
-                      <ChangeLine c={c} />
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
+                <p>This uses one seat unless they already have one.</p>
+                <p>Hosted Team members also get Editor access to every Nest shared with the Team.</p>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <p>
+                  Each person is billed once, so someone who already holds a seat is not billed again. This change
+                  moves:
+                </p>
+                {/* A list only when one change raises several people (e.g. sharing with a team). */}
+                {current && current.changes.length === 1 ? (
+                  <p>
+                    <ChangeLine c={current.changes[0]} />
+                  </p>
+                ) : (
+                  <ul className="list-disc pl-5">
+                    {current?.changes.map((c, i) => (
+                      <li key={`${c.email}-${i}`}>
+                        <ChangeLine c={c} />
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
           <AlertDialogAction onClick={() => answer(true)} data-testid="billing-confirm">
-            Confirm
+            {invite?.teamName ? "Add to both Teams" : invite ? "Add and invite" : "Confirm"}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

@@ -90,7 +90,10 @@ export async function addCollaborator(params: {
   // An add the server refuses anyway (the owner, yourself, someone already
   // here) is refused before the billing confirm, not after it.
   if (existing) await refuseNoOpAdd(nestId, existing, params);
-  await assertCanGrant([{ userId: existing, next: permissionClass(params.permission), email: params.email, nestId }]);
+  await assertCanGrant([{
+    userId: existing, next: permissionClass(params.permission), email: params.email, nestId,
+    directInviteBy: params.email && !params.userId ? params.grantedByUserId ?? undefined : undefined,
+  }]);
 
   // Resolve the target user, creating a placeholder for an unregistered email
   // (they claim it by registering with the same address — see auth claim flow).
