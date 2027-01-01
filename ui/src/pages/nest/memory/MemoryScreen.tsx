@@ -123,7 +123,7 @@ export function MemoryScreen({ nestId, nestName, agentSettings }: { nestId: stri
                 <>
                   <p className="font-medium">Nothing is learning into this nest yet</p>
                   <div className="mt-3 flex flex-wrap gap-2">
-                    <Button size="sm" variant="outline" onClick={() => setSettingsOpen(true)}>
+                    <Button size="sm" onClick={() => setSettingsOpen(true)}>
                       Add a Learn rule
                     </Button>
                     <Button size="sm" variant="outline" onClick={() => window.dispatchEvent(hootieOpenEvent(`Suggest a Learn rule that keeps ${nestName} current.`))}>
@@ -271,11 +271,11 @@ function RuleRow({ r, stale, forget, onOpen, onAct }: { r: api.MemoryRuleRow; st
         ))}
         <div className="mt-1.5 flex flex-wrap gap-1.5">
           {paused ? (
-            <Button size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={stale || !canPause} onClick={() => onAct(r, "resume")}>
+            <Button size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={stale || !canPause} title={typeof r.pause_disabled_reason === "string" ? r.pause_disabled_reason : undefined} onClick={() => onAct(r, "resume")}>
               Resume
             </Button>
           ) : (
-            <Button size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={stale || !canPause} onClick={() => onAct(r, "pause")}>
+            <Button size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={stale || !canPause} title={typeof r.pause_disabled_reason === "string" ? r.pause_disabled_reason : undefined} onClick={() => onAct(r, "pause")}>
               Pause
             </Button>
           )}
