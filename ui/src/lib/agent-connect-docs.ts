@@ -99,10 +99,12 @@ export interface Harness {
  * are valid in a base URL, so dropping them is lossless for a real one.
  */
 function mcpEndpoint(serverUrl: string): string {
-  const clean = serverUrl
-    .replace(/["'`\\$;|&<>(){}\s]/g, "")
-    .replace(/\/+$/, "");
-  return `${clean}/mcp`;
+  return `${cleanUrl(serverUrl).replace(/\/+$/, "")}/mcp`;
+}
+
+/** Drops the characters above from an address that goes into a harness body as it is, such as a nest's own MCP address. */
+export function cleanUrl(url: string): string {
+  return url.replace(/["'`\\$;|&<>(){}\s]/g, "");
 }
 
 /**

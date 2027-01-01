@@ -18,7 +18,7 @@
  * The setup checklist sums up the four things a new nest needs.
  */
 
-import { harnessById, renderSignIn } from "./agent-connect-docs";
+import { cleanUrl, harnessById, renderSignIn } from "./agent-connect-docs";
 import { appliedSummary, type RecipeApplied } from "./recipes";
 
 export type FirstRunStepId = "website" | "learn" | "check" | "ask" | "recipe" | "sources" | "connect" | "invite";
@@ -318,7 +318,7 @@ export interface ToolSteps {
 export function toolSteps(id: string, ctx: ToolStepsContext): ToolSteps | null {
   const h = harnessById(id);
   if (!h) return null;
-  const byKey = h.body({ serverUrl: ctx.serverUrl, openMode: ctx.openMode }, ctx.nestMcpUrl);
+  const byKey = h.body({ serverUrl: ctx.serverUrl, openMode: ctx.openMode }, cleanUrl(ctx.nestMcpUrl));
   if (ctx.openMode) return { steps: byKey, needsKey: false, keyFallback: null, docs: h.docs };
   const signIn = ctx.oauth ? renderSignIn(h, ctx.serverUrl, pluginFits(ctx.serverUrl)) : null;
   if (!signIn) return { steps: byKey, needsKey: true, keyFallback: null, docs: h.docs };
