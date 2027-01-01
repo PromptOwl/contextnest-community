@@ -8,6 +8,7 @@ import { v4 as uuid } from "uuid";
 import { getDb } from "../db/client.js";
 import { recordOutbound, senderFor, type OutboundContext } from "./outbound-log.js";
 import { announceWorkTo } from "../me/work-events.js";
+import { surfacesInboxEvent } from "../surfaces/personal-dm-hook.js";
 
 /**
  * Every inbox kind (prd-s4 §3.2). `InboxRow.kind` is this union, so a new
@@ -96,14 +97,17 @@ export async function insertNotification(
   const gate = await import("./email-gate.js");
   const fields = await gate.emailFieldsAtInsert({ nestId: row.nestId, userEmail: email, kind: row.kind }, ctx.noEmail);
   const actor = ctx.from ? ctx.from.toLowerCase() : null;
+  const id = uuid();
   await getDb().run(
     `INSERT INTO notifications (id, nest_id, user_email, kind, subject_id, message, created_at, actor_email, email_class, email_state)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [uuid(), row.nestId, email, row.kind, row.subjectId, row.message, createdAt, actor, fields.email_class, fields.email_state],
+    [id, row.nestId, email, row.kind, row.subjectId, row.message, createdAt, actor, fields.email_class, fields.email_state],
   );
   if (fields.windowUserId) await gate.openWindow(fields.windowUserId, Date.parse(createdAt)).catch((err) => console.error("[email-gate] window failed", err));
   // The person's open streams re-read My Work now (PO-1681).
   void announceWorkTo(email, "work");
+  // The same row as a DM, when the person takes them (PO-2195).
+  surfacesInboxEvent({ id, kind: row.kind, nestId: row.nestId, nodeId: ctx.nodeId ?? null, userEmail: email, text: row.message });
   const { from, noEmail: _noEmail, ...rest } = ctx;
   void _noEmail;
   await recordOutbound({

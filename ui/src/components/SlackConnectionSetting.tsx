@@ -2,7 +2,7 @@
  * Account page → Slack card (PO-1762, PRD D1, D8). A person connects their
  * own Slack account with Sign in with Slack, so review requests can reach
  * them as Slack DMs. Three states per connected workspace: Connect Slack;
- * connected with the DM switch and Disconnect; Reconnect after an
+ * connected with a switch for each type of DM and Disconnect; Reconnect after an
  * administrator removed the link. Hidden when no workspace is connected.
  */
 import { useCallback, useEffect, useState } from "react";
@@ -12,9 +12,10 @@ import { Switch } from "@/components/ui/switch";
 import {
   disconnectSlack,
   getSlackConnection,
-  setSlackApprovalsDm,
+  setSlackDmSwitch,
   slackConnectStartUrl,
   type SlackConnection,
+  type SlackDmSwitch,
   type SlackWorkspaceConnection,
 } from "../lib/api";
 
@@ -34,6 +35,17 @@ export function slackStatusText(w: SlackWorkspaceConnection, several: boolean): 
   return `Get review requests as Slack DMs and decide them there. You sign in to Slack${several ? ` (${where})` : ""} to connect your account. ContextNest keeps no Slack password or token.`;
 }
 
+const personal = (data: SlackConnection) => !!data.personal_dm;
+
+/** The person's switches, in the order the card shows them (PO-2195). */
+const SWITCHES: Array<{ key: SlackDmSwitch; label: string; testid: string; shown: (data: SlackConnection, c: NonNullable<SlackWorkspaceConnection["connection"]>) => boolean }> = [
+  { key: "approvals_dm", label: "Review requests", testid: "dm-switch", shown: () => true },
+  { key: "dm_all_reviews", label: "Every review I can approve, not only the ones sent to me", testid: "dm-all-reviews", shown: (_, c) => c.approvals_dm },
+  { key: "dm_assigned", label: "Assignments", testid: "dm-assigned", shown: personal },
+  { key: "dm_comments", label: "Comments and replies", testid: "dm-comments", shown: personal },
+  { key: "dm_mentions", label: "Mentions", testid: "dm-mentions", shown: personal },
+];
+
 export function SlackConnectionRows({
   data,
   busy,
@@ -44,7 +56,7 @@ export function SlackConnectionRows({
   data: SlackConnection | null;
   busy: string | null;
   onConnect: (installId: string) => void;
-  onToggle: (installId: string, on: boolean) => void;
+  onToggle: (installId: string, key: SlackDmSwitch, on: boolean) => void;
   onDisconnect: (installId: string) => void;
 }) {
   if (!data?.available) return null;
@@ -61,16 +73,24 @@ export function SlackConnectionRows({
                 {slackStatusText(w, several)}
               </p>
               {w.state === "connected" && w.connection && (
-                <label className="flex items-center gap-2 text-sm">
-                  <Switch
-                    checked={w.connection.approvals_dm}
-                    disabled={busy === w.install_id}
-                    onCheckedChange={(on) => onToggle(w.install_id, on)}
-                    data-testid={testid("dm-switch")}
-                    aria-label="Slack notifications"
-                  />
-                  Slack notifications {w.connection.approvals_dm ? "on" : "off"}
-                </label>
+                <div className="space-y-2">
+                  <p className="text-sm">Send me a Slack DM for:</p>
+                  {SWITCHES.filter((s) => s.shown(data, w.connection!)).map((s) => (
+                    <label key={s.key} className="flex items-center gap-2 text-sm">
+                      <Switch
+                        checked={!!w.connection![s.key]}
+                        disabled={busy === w.install_id}
+                        onCheckedChange={(on) => onToggle(w.install_id, s.key, on)}
+                        data-testid={testid(s.testid)}
+                        aria-label={s.label}
+                      />
+                      {s.label}
+                    </label>
+                  ))}
+                  {!data.personal_dm && (
+                    <p className="text-xs text-muted-foreground">An administrator can turn on Slack DMs for assignments, comments and mentions.</p>
+                  )}
+                </div>
               )}
             </div>
             {w.state === "connected" ? (
@@ -125,7 +145,7 @@ export function SlackConnectionSetting() {
       data={data}
       busy={busy}
       onConnect={(id) => window.location.assign(slackConnectStartUrl(id))}
-      onToggle={(id, on) => void act(id, () => setSlackApprovalsDm(id, on), on ? "Slack notifications are on." : "Slack notifications are off. Review requests come by email.")}
+      onToggle={(id, key, on) => void act(id, () => setSlackDmSwitch(id, key, on), on ? "Saved. You get these as Slack DMs." : "Saved. These no longer come as Slack DMs.")}
       onDisconnect={(id) => void act(id, () => disconnectSlack(id), "Slack is disconnected. You get no more Slack DMs.")}
     />
   );

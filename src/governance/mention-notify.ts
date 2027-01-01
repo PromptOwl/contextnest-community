@@ -439,8 +439,8 @@ export const MAX_COMMENT_FOLLOWERS = 50;
 
 /**
  * Everything a new comment notifies: the people named in it (mentions, as
- * before) AND the people who follow the document — its watchers and its
- * reviewer stewards (document, tag and nest scope).
+ * before) AND the people who follow the document — the person it is assigned
+ * to, its watchers and its reviewer stewards (document, tag and nest scope).
  *
  * Followers get a plain "X commented on Doc" row (kind `comment`), which the
  * email gate puts in their digest. Never the comment's author,
@@ -505,12 +505,15 @@ async function notifyCommentFollowers(params: {
     const skip = new Set(
       [actorEmail, ...params.exclude].map((e) => e.toLowerCase()),
     );
-    const [watchers, stewards] = await Promise.all([
+    const [watchers, stewards, task] = await Promise.all([
       listWatchers(nestId, nodeId),
       params.watchersOnly ? [] : resolveStewardsForNode(nestId, nodeId),
+      getDb().get("SELECT assignee FROM node_index WHERE nest_id = ? AND node_id = ?", [nestId, nodeId]) as Promise<{ assignee: string | null } | undefined>,
     ]);
     const emails: string[] = [];
     for (const e of [
+      // The person the task is assigned to (PO-2195), first so the cap never drops them.
+      ...(task?.assignee ? [task.assignee] : []),
       ...watchers.map((w) => w.user_email),
       ...stewards
         .filter((s) => s.steward.role === "reviewer")
@@ -553,7 +556,7 @@ async function notifyCommentFollowers(params: {
       nestId,
       nodeId,
       recipients,
-      message: `${actorEmail} commented on "${ctx.label}"`,
+      message: `${await personLabel(actorEmail)} commented on "${ctx.label}"`,
       kind: "comment",
       actorEmail,
     });

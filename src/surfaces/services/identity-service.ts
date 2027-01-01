@@ -13,6 +13,7 @@
  *
  * One active link per (install, surface user) and per (install, Community user).
  */
+import { DM_SWITCHES, type DmSwitch } from "../core/personal-model.js";
 import { createHash, randomBytes } from "crypto";
 import { v4 as uuid } from "uuid";
 import { getDb } from "../../db/client.js";
@@ -41,7 +42,7 @@ export const USER_CACHE_TTL_MS = 24 * 60 * 60_000;
 /** `oauth`: the person signed in to Slack from their Account page (Connect Slack, PO-1762). */
 export type LinkMethod = "explicit" | "auto_email" | "one_time" | "admin_review" | "oauth";
 
-export interface LinkRow {
+export interface LinkRow extends Record<DmSwitch, number> {
   id: string;
   org_id: string;
   install_id: string;
@@ -53,8 +54,6 @@ export interface LinkRow {
   first_use_confirmed_at: string | null;
   surface_email_at_link: string | null;
   auto_match_blocked: number;
-  /** 1 = Slack DMs for approvals are on for this person (PO-1762 D1). */
-  approvals_dm: number;
   revoked_at: string | null;
   revoked_by: string | null;
   revoke_reason: string | null;
@@ -485,9 +484,14 @@ async function oauthLinkVerdict(
   return null;
 }
 
-/** The person's own switch for Slack DMs on one link (PO-1762 D1). */
-export async function setApprovalsDm(linkId: string, on: boolean): Promise<LinkRow> {
-  const r = await getDb().run("UPDATE surface_identity_links SET approvals_dm = ?, updated_at = ? WHERE id = ? AND status = 'active'", [on ? 1 : 0, nowIso(), linkId]);
+/** The person's own DM switches on one link (PO-1762 D1, PO-2195). Changes only the ones given. */
+export async function setDmSwitches(linkId: string, patch: Partial<Record<DmSwitch, boolean>>): Promise<LinkRow> {
+  const keys = DM_SWITCHES.filter((k) => patch[k] !== undefined);
+  const r = await getDb().run(`UPDATE surface_identity_links SET ${keys.map((k) => `${k} = ?, `).join("")}updated_at = ? WHERE id = ? AND status = 'active'`, [
+    ...keys.map((k) => (patch[k] ? 1 : 0)),
+    nowIso(),
+    linkId,
+  ]);
   // Revoked between the caller's lookup and this update: say so, rather than answer with the old value.
   if (!r.changes) throw new NotFoundError("You're not connected to Slack in that workspace.");
   const link = await getLink(linkId);

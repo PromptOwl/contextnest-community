@@ -6696,6 +6696,8 @@ export interface SurfacesSettingsView {
   dm_capture: boolean;
   /** PO-1762 E1: review requests as Slack DMs (default on). */
   approvals_dm?: boolean;
+  /** PO-2195: assignments, comments and mentions as Slack DMs (default off). */
+  personal_dm?: boolean;
   [k: string]: unknown;
 }
 
@@ -6703,6 +6705,8 @@ const surfacesJson = (body: unknown): RequestInit => ({ method: "POST", body: JS
 
 export const getSurfacesStatus = () => request<SurfacesStatus>("/surfaces/status");
 export const getSurfacesSettings = () => request<{ settings: SurfacesSettingsView }>("/surfaces/settings").then((r) => r.settings);
+export const updateSurfacesSettings = (patch: Partial<SurfacesSettingsView>) =>
+  request<{ settings: SurfacesSettingsView }>("/surfaces/settings", { method: "PATCH", body: JSON.stringify(patch) }).then((r) => r.settings);
 export const listSurfacesBindings = () => request<{ bindings: SurfacesBinding[] }>("/surfaces/bindings").then((r) => r.bindings);
 export const createSlackInstall = (homeNestId: string) =>
   request<{ install_id: string; manifest: unknown }>("/surfaces/slack/installs", surfacesJson({ home_nest_id: homeNestId }));
@@ -6740,18 +6744,27 @@ export interface SlackWorkspaceConnection {
     slack_name: string;
     method: string;
     approvals_dm: boolean;
+    /** PO-2195: every review the person can approve, not only those sent to them (default off). */
+    dm_all_reviews: boolean;
+    dm_assigned: boolean;
+    dm_comments: boolean;
+    dm_mentions: boolean;
     since: string;
   } | null;
 }
 export interface SlackConnection {
   available: boolean;
+  /** This server sends assignments, comments and mentions as DMs (PO-2195). Absent on an older server. */
+  personal_dm?: boolean;
   workspaces: SlackWorkspaceConnection[];
 }
 export const getSlackConnection = () => request<SlackConnection>("/surfaces/slack/connection");
-export const setSlackApprovalsDm = (installId: string, on: boolean) =>
-  request<{ link_id: string; approvals_dm: boolean }>("/surfaces/slack/connection", {
+/** The person's switches for Slack DMs, one per type (PO-1762, PO-2195). */
+export type SlackDmSwitch = "approvals_dm" | "dm_all_reviews" | "dm_assigned" | "dm_comments" | "dm_mentions";
+export const setSlackDmSwitch = (installId: string, key: SlackDmSwitch, on: boolean) =>
+  request<{ link_id: string } & Record<SlackDmSwitch, boolean>>("/surfaces/slack/connection", {
     method: "PATCH",
-    body: JSON.stringify({ install_id: installId, approvals_dm: on }),
+    body: JSON.stringify({ install_id: installId, [key]: on }),
   });
 export const disconnectSlack = (installId: string) =>
   request<{ ok: boolean; link_id: string }>(`/surfaces/slack/connection?install_id=${encodeURIComponent(installId)}`, { method: "DELETE" });

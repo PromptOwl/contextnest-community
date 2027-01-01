@@ -132,7 +132,7 @@ describe("comment-create notification", () => {
     for (const u of [wally, rita, mo]) {
       const rows = await inbox(u, "comment");
       expect(rows, u.email).toHaveLength(1);
-      expect(rows[0].message).toContain(alice.email);
+      expect(rows[0].message).toContain("Alice commented on");
       expect(rows[0].message).toContain("Charter");
       expect(rows[0].node_id).toBe(DOC);
     }

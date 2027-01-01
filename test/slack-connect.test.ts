@@ -823,7 +823,7 @@ describe("D3 / D5: the saved email, and a failing auth.revoke", () => {
     const gus = await reg("gus@acme.test", "Gus");
     const link = await S.identity.linkExplicit({ installId, surfaceUserId: "U_GUS", communityUserId: gus.userId });
     await S.identity.revokeLink({ linkId: link.id, byUserId: null, reason: "test" });
-    await expect(S.identity.setApprovalsDm(link.id, false)).rejects.toThrow(/not connected to Slack/);
+    await expect(S.identity.setDmSwitches(link.id, { approvals_dm: false })).rejects.toThrow(/not connected to Slack/);
     expect((await one("SELECT approvals_dm FROM surface_identity_links WHERE id = ?", [link.id])).approvals_dm).toBe(1);
   });
 

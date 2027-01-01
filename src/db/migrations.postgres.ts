@@ -6,6 +6,7 @@ import { surfacesS2aDdl } from "../surfaces/schema-ddl-s2a.js";
 import { surfacesS2bDdl, surfacesS2bAlterPostgres } from "../surfaces/schema-ddl-s2b.js";
 import { surfacesS3Ddl, surfacesS3AlterPostgres, seedItemKindsPostgres } from "../surfaces/schema-ddl-s3.js";
 import { connectSlackPostgres } from "../surfaces/schema-ddl-connect.js";
+import { personalDmsDdl, PERSONAL_DM_COLUMNS } from "../surfaces/schema-ddl-personal.js";
 import { approvalDmsPostgres } from "../surfaces/schema-ddl-approvals.js";
 import { emailNestDdl, emailNestR2Ddl, emailNestR2Data, EMAIL_NEST_R2_COLUMNS, serviceDeskDdl } from "../email-nest/schema-ddl.js";
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
@@ -174,6 +175,7 @@ export const HISTORICAL_MIGRATIONS = [
   "134_unify_comments",
   "135_node_version_marks",
   "136_license_cache_credits",
+  "137_surface_personal_dms",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -1942,6 +1944,12 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
   // Migration 123 parity: Approvals in Slack (PO-1762). The DM rows and the
   // admin switch "Send approvals to people in Slack". Idempotent.
   await db.exec(approvalDmsPostgres(NOW));
+
+  // Migration 137 parity: Personal DMs (PO-2195). Idempotent.
+  await db.exec(personalDmsDdl(NOW));
+  for (const [table, name, type] of PERSONAL_DM_COLUMNS) {
+    await db.exec(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${name} ${type}`);
+  }
 
   // Migration 124 parity: Email a nest, rollup 1 (PRD §8). Idempotent.
   await db.exec(emailNestDdl());

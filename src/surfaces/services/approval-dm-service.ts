@@ -39,20 +39,15 @@ import { canOpenNode } from "../../governance/mention-notify.js";
 import { buildDocContext, folderForNode } from "../../governance/title-resolver.js";
 import { isPrimeDocument } from "../../governance/prime-service.js";
 import { engineCache } from "../../nodes/engine.js";
-import { recordOutbound, type OutboundChannel } from "../../notify/outbound-log.js";
 import { surfacesPersonalOwner } from "../draft-visibility.js";
 import { surfacesEnabled } from "../flags.js";
 import { logCaught } from "../log.js";
 import { getConnector } from "../registry.js";
 import type { ApprovalMessage, ApprovalMessageRef, ApprovalOutcome, ReviewDmModel, Surface, SurfaceConnector, SurfaceInstallRef } from "../contract.js";
 import { approvalText, decidedText, parseIso, surfaceLabel } from "../core/approval-model.js";
-import { getInstall, installRef } from "./install-store.js";
+import { dmErrorCode, dmLinks, dmTransport, foldBurst, logDm, myWorkUrl, overBurst, type BurstSort, type DmLink } from "./dm-delivery.js";
 import { getSettings } from "./settings-service.js";
 import type { ReviewDmEvent } from "../review-dm-hook.js";
-
-/** C3: more than this many requests to one person inside the window become one summary. */
-export const BURST_MAX = 5;
-export const BURST_WINDOW_MS = 2 * 60_000;
 
 const iso = (ms = Date.now()) => new Date(ms).toISOString();
 /**
@@ -103,15 +98,6 @@ export interface ApprovalDmRow {
   created_at: string;
 }
 
-interface ApprovalLink {
-  id: string;
-  install_id: string;
-  surface: Surface;
-  surface_user_id: string;
-  community_user_id: string;
-  approvals_dm: number;
-}
-
 export async function getReview(reviewId: string): Promise<ReviewRow | null> {
   return ((await getDb().get("SELECT * FROM review_requests WHERE id = ?", [reviewId])) as ReviewRow | undefined) ?? null;
 }
@@ -128,73 +114,48 @@ export async function approvalsEnabled(): Promise<boolean> {
 
 // ─── delivery: through the install's connector ──────────────────────────────
 
-type Approver = Required<Pick<SurfaceConnector, "sendApproval" | "updateApproval">> & SurfaceConnector;
-
-/** A surface takes approvals when its connector can both send and update them. */
-function approverFor(surface: Surface): Approver | null {
-  const c = getConnector(surface);
-  return c?.sendApproval && c.updateApproval ? (c as Approver) : null;
-}
-
-interface Transport {
-  install: SurfaceInstallRef;
-  connector: Approver;
-}
-
-async function transport(installId: string): Promise<Transport> {
-  const row = await getInstall(installId);
-  const connector = row ? approverFor(row.surface) : null;
-  if (!row || !connector) throw new Error("no_connector");
-  return { install: installRef(row), connector };
-}
-
 async function send(installId: string, surfaceUserId: string, msg: ApprovalMessage, replyTo?: ApprovalMessageRef | null): Promise<ApprovalMessageRef> {
-  const t = await transport(installId);
+  const t = await dmTransport(installId, "sendApproval");
   return t.connector.sendApproval(t.install, surfaceUserId, msg, replyTo ?? null);
 }
 
 async function update(installId: string, ref: ApprovalMessageRef, msg: ApprovalMessage): Promise<void> {
-  const t = await transport(installId);
+  const t = await dmTransport(installId, "updateApproval");
   await t.connector.updateApproval(t.install, ref, msg);
 }
 
 const refOf = (dm: Pick<ApprovalDmRow, "conversation_id" | "message_id">): ApprovalMessageRef | null =>
   dm.conversation_id && dm.message_id ? { conversation_id: dm.conversation_id, message_id: dm.message_id } : null;
 
-function errorCode(surface: Surface, err: unknown): string {
-  const own = getConnector(surface)?.errorCode?.(err);
-  if (own) return own;
-  return err instanceof Error && /^[a-z0-9_]{1,60}$/i.test(err.message) ? err.message : "error";
-}
+const errorCode = dmErrorCode;
 
-const OUTBOUND: Record<Surface, OutboundChannel> = { slack: "slack", teams: "msteams", email: "email" };
-
-/** E3: every DM in the message log. Recipients are the person's ContextNest email. */
-async function logSend(p: {
-  surface: Surface;
-  email: string;
-  nestId: string | null;
-  nodeId: string | null;
-  what: string;
-  msg: ApprovalMessage;
-  ok: boolean;
-  error?: string | null;
-}): Promise<void> {
-  await recordOutbound({
-    channel: OUTBOUND[p.surface] ?? "slack",
-    senderKind: "system",
-    senderId: null,
-    recipients: [p.email],
-    subject: `${p.what} (${surfaceLabel(p.surface)} DM)`,
-    body: approvalText(p.msg),
-    status: p.ok ? "sent" : "failed",
-    error: p.ok ? null : (p.error ?? "error"),
-    nestId: p.nestId,
-    nodeId: p.nodeId,
-  });
-}
+/** E3: every DM in the message log. */
+const logSend = ({ msg, ...p }: Omit<Parameters<typeof logDm>[0], "text"> & { msg: ApprovalMessage }) => logDm({ ...p, text: approvalText(msg) });
 
 // ─── A2: who gets the DM ────────────────────────────────────────────────────
+
+interface ReviewRecipient {
+  userId: string;
+  email: string;
+  /** Here only because they asked for every review they can approve (PO-2195). */
+  askedForAll: boolean;
+}
+
+/**
+ * People who turned on "every review I can approve" and can approve in this
+ * nest: the same rule as My Work's "waiting on me", so the two agree.
+ */
+async function askedForEveryReview(nestId: string): Promise<string[]> {
+  const rows = (await getDb().all(
+    `SELECT DISTINCT LOWER(u.email) AS email FROM surface_identity_links l
+       JOIN surface_installs i ON i.id = l.install_id JOIN users u ON u.id = l.community_user_id
+      WHERE l.status = 'active' AND i.status = 'active' AND l.approvals_dm = 1 AND l.dm_all_reviews = 1`,
+  )) as Array<{ email: string }>;
+  const { canApproveInNest } = await import("../../me/my-work.js");
+  const out: string[] = [];
+  for (const { email } of rows) if (await canApproveInNest(nestId, email)) out.push(email);
+  return out;
+}
 
 /**
  * The people who can approve this review and open its document, minus the
@@ -203,9 +164,10 @@ async function logSend(p: {
 export async function reviewRecipients(
   r: Pick<ReviewRow, "nest_id" | "node_id" | "requested_by">,
   audience?: Iterable<string>,
-): Promise<Array<{ userId: string; email: string }>> {
+): Promise<ReviewRecipient[]> {
   const submitter = r.requested_by.toLowerCase();
   let emails: string[];
+  let extra: string[] = [];
   // A6: an escalation names its own audience (a higher rung, the owner); the same gates apply to it.
   if (audience) emails = [...new Set([...audience].map((e) => e.toLowerCase()))];
   else {
@@ -218,6 +180,9 @@ export async function reviewRecipients(
         const owner = await getNestOwnerEmail(r.nest_id);
         if (owner) emails = [owner.toLowerCase()];
       }
+      const named = new Set(emails);
+      extra = (await askedForEveryReview(r.nest_id)).filter((e) => !named.has(e));
+      emails = [...emails, ...extra];
     }
   }
   emails = emails.filter((e) => e !== submitter && !serviceAddress(e));
@@ -226,7 +191,7 @@ export async function reviewRecipients(
     `SELECT id, email, is_service FROM users WHERE LOWER(email) IN (${emails.map(() => "?").join(",")})`,
     emails,
   )) as Array<{ id: string; email: string; is_service: number | null }>;
-  const out: Array<{ userId: string; email: string }> = [];
+  const out: ReviewRecipient[] = [];
   for (const u of users) {
     if (u.is_service) continue;
     const may = await canUserApprove(r.nest_id, r.node_id, u.email, { requestedBy: r.requested_by }).catch((err) => {
@@ -240,7 +205,7 @@ export async function reviewRecipients(
       return false;
     });
     if (!opens) continue;
-    out.push({ userId: u.id, email: u.email.toLowerCase() });
+    out.push({ userId: u.id, email: u.email.toLowerCase(), askedForAll: extra.includes(u.email.toLowerCase()) });
   }
   return out;
 }
@@ -256,15 +221,7 @@ async function capturedFromConversation(r: ReviewRow): Promise<boolean> {
 }
 
 /** D9: every active link to a live install whose surface takes approvals, by any link method. */
-async function approvalLinks(userId: string): Promise<ApprovalLink[]> {
-  const links = (await getDb().all(
-    `SELECT l.id, l.install_id, i.surface, l.surface_user_id, l.community_user_id, l.approvals_dm
-       FROM surface_identity_links l JOIN surface_installs i ON i.id = l.install_id
-      WHERE l.community_user_id = ? AND l.status = 'active' AND i.status = 'active'`,
-    [userId],
-  )) as ApprovalLink[];
-  return links.filter((l) => approverFor(l.surface));
-}
+const approvalLinks = (userId: string): Promise<DmLink[]> => dmLinks(userId, "sendApproval", "updateApproval");
 
 // ─── the message ────────────────────────────────────────────────────────────
 
@@ -381,7 +338,7 @@ export async function sendReviewRequests(reviewId: string, opts: { baseUrl?: str
   let sent = 0;
   for (const person of people) {
     for (const link of await approvalLinks(person.userId)) {
-      if (!link.approvals_dm) continue;
+      if (!link.approvals_dm || (person.askedForAll && !link.dm_all_reviews)) continue;
       facts ??= await docFacts(r, opts.baseUrl);
       if (await sendOne(r, facts, person, link, !!opts.overdue)) sent++;
     }
@@ -389,7 +346,7 @@ export async function sendReviewRequests(reviewId: string, opts: { baseUrl?: str
   return sent;
 }
 
-async function sendOne(r: ReviewRow, facts: DocFacts, person: { userId: string; email: string }, link: ApprovalLink, overdue: boolean): Promise<boolean> {
+async function sendOne(r: ReviewRow, facts: DocFacts, person: { userId: string; email: string }, link: DmLink, overdue: boolean): Promise<boolean> {
   const db = getDb();
   const id = uuid();
   const now = Date.now();
@@ -410,14 +367,9 @@ async function sendOne(r: ReviewRow, facts: DocFacts, person: { userId: string; 
   );
   if (claimed.changes === 0) return false; // this person already has this review's DM here
 
-  // C3: counted from the rows, so every server instance counts the same.
-  const recent = (await db.get(
-    "SELECT COUNT(*) AS n FROM surface_approval_dms WHERE community_user_id = ? AND install_id = ? AND kind = 'review' AND created_at > ? AND created_at <= ?",
-    [person.userId, link.install_id, iso(now - BURST_WINDOW_MS), iso(now)],
-  )) as { n: number | string };
-  if (Number(recent.n) > BURST_MAX) {
+  if (await overBurst(REVIEW_BURST, link, now)) {
     await db.run("UPDATE surface_approval_dms SET state = 'batched', updated_at = ? WHERE id = ? AND state = 'sending'", [iso(), id]);
-    await summarize(person, link, now);
+    await foldBurst(REVIEW_BURST, link, person.email, now);
     return false;
   }
 
@@ -449,74 +401,20 @@ async function sendOne(r: ReviewRow, facts: DocFacts, person: { userId: string; 
   }
 }
 
-/**
- * C3: one summary DM per burst, its count kept current. A burst's summary is
- * `open` while the burst lasts and is retired (`sent`) when the next one
- * starts. The unique index allows one `sending`/`open` summary per person and
- * workspace, so concurrent requests, or several server instances, post one.
- */
-async function summarize(person: { userId: string; email: string }, link: ApprovalLink, now: number): Promise<void> {
-  const db = getDb();
-  const since = iso(now - BURST_WINDOW_MS);
-  // An earlier burst's summary retires; a send that never finished frees its place.
-  await db.run(
-    `UPDATE surface_approval_dms SET state = CASE WHEN state = 'open' THEN 'sent' ELSE 'failed' END, updated_at = ?
-      WHERE community_user_id = ? AND install_id = ? AND kind = 'summary' AND state IN ('sending', 'open') AND created_at <= ?`,
-    [iso(), person.userId, link.install_id, since],
-  );
-  // The batched requests a summary stands for: those since its burst began.
-  const countSince = async (start: number) =>
-    Number(
-      ((await db.get(
-        "SELECT COUNT(*) AS n FROM surface_approval_dms WHERE community_user_id = ? AND install_id = ? AND kind = 'review' AND state = 'batched' AND created_at > ?",
-        [person.userId, link.install_id, iso(start - BURST_WINDOW_MS)],
-      )) as { n: number | string }).n,
-    );
-  const base = (config.PUBLIC_BASE_URL || "").replace(/\/$/, "");
-  const msgFor = (count: number): ApprovalMessage => ({ kind: "summary", count: Math.max(count, 1), myWorkUrl: base ? `${base}/my-work` : null });
-  const existing = (await db.get(
-    "SELECT * FROM surface_approval_dms WHERE community_user_id = ? AND install_id = ? AND kind = 'summary' AND state IN ('sending', 'open') ORDER BY created_at DESC LIMIT 1",
-    [person.userId, link.install_id],
-  )) as ApprovalDmRow | undefined;
-  let msg = msgFor(0);
-  const log = () => ({ surface: link.surface, email: person.email, nestId: null, nodeId: null, what: "Review requests summary", msg });
-  let posting: string | null = null;
-  try {
-    if (existing) {
-      const ref = refOf(existing);
-      // Still being posted (here or on another instance): that send recounts once it lands.
-      if (ref) await update(link.install_id, ref, (msg = msgFor(await countSince(Date.parse(existing.created_at)))));
-      return;
-    }
-    const id = uuid();
-    const claimed = await db.run(
-      `INSERT INTO surface_approval_dms (id, install_id, kind, community_user_id, surface_user_id, link_id, state, created_at, updated_at)
-       VALUES (?, ?, 'summary', ?, ?, ?, 'sending', ?, ?) ON CONFLICT DO NOTHING`,
-      [id, link.install_id, person.userId, link.surface_user_id, link.id, iso(now), iso(now)],
-    );
-    if (!claimed.changes) return; // another request claimed this burst's summary
-    posting = id;
-    msg = msgFor(await countSince(now));
-    const out = await send(link.install_id, link.surface_user_id, msg);
-    await db.run("UPDATE surface_approval_dms SET state = 'open', conversation_id = ?, message_id = ?, updated_at = ? WHERE id = ? AND state = 'sending'", [
-      out.conversation_id,
-      out.message_id,
-      iso(),
-      id,
-    ]);
-    posting = null;
-    await logSend({ ...log(), ok: true });
-    // Requests batched while it was being posted: bring the count up to date.
-    const latest = msgFor(await countSince(now));
-    if (latest.kind === "summary" && msg.kind === "summary" && latest.count !== msg.count) await update(link.install_id, out, (msg = latest));
-  } catch (err) {
-    const code = errorCode(link.surface, err);
-    logCaught("approvals", err, { install: link.install_id, call: "summary_dm" }, "warn");
-    // A summary that never went out must not hold back the next one.
-    if (posting) await db.run("UPDATE surface_approval_dms SET state = 'failed', error = ?, updated_at = ? WHERE id = ? AND state = 'sending'", [code, iso(), posting]);
-    await logSend({ ...log(), ok: false, error: code });
-  }
-}
+/** C3: a burst of requests becomes one summary DM (services/dm-delivery.ts). */
+const REVIEW_BURST: BurstSort = {
+  table: "surface_approval_dms",
+  item: "review",
+  step: "approvals",
+  what: "Review requests summary",
+  text: (count) => approvalText({ kind: "summary", count, myWorkUrl: null }),
+  async put(link, count, replace) {
+    const msg: ApprovalMessage = { kind: "summary", count, myWorkUrl: myWorkUrl() };
+    if (!replace) return send(link.install_id, link.surface_user_id, msg);
+    await update(link.install_id, replace, msg);
+    return replace;
+  },
+};
 
 // ─── C1, B2, B3, D8: keep every copy current ────────────────────────────────
 

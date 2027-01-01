@@ -17,6 +17,8 @@
  * is checked against Slack's published keys (issuer, audience, expiry), and
  * the user token is revoked at once: nothing secret is kept per person (D5).
  */
+import { DM_SWITCHES, type DmSwitch } from "../../core/personal-model.js";
+import { getSettings } from "../../services/settings-service.js";
 import { Hono, type Context } from "hono";
 import { createHash, randomBytes, timingSafeEqual } from "crypto";
 import { jwtVerify, type JWTPayload } from "jose";
@@ -36,7 +38,7 @@ import {
   latestLinkForUser,
   linkByOAuth,
   revokeLink,
-  setApprovalsDm,
+  setDmSwitches,
   type LinkRow,
 } from "../../services/identity-service.js";
 import { memberVerdict } from "../../core/identity-rules.js";
@@ -127,6 +129,8 @@ async function ownLink(c: C, installId: string | null | undefined): Promise<Link
   return links[0] ?? null;
 }
 
+const dmSwitchesOf = (l: LinkRow) => Object.fromEntries(DM_SWITCHES.map((k) => [k, l[k] !== 0])) as Record<DmSwitch, boolean>;
+
 export const slackConnectRoutes = new Hono<AuthEnv>();
 
 // ─── the Account card ───────────────────────────────────────────────────────
@@ -151,24 +155,28 @@ slackConnectRoutes.get("/connection", async (c) => {
             slack_user_id: active.surface_user_id,
             slack_name: await slackName(w.id, active.surface_user_id),
             method: active.method,
-            approvals_dm: active.approvals_dm !== 0,
+            ...dmSwitchesOf(active),
             since: active.created_at,
           }
         : null,
     });
   }
-  return c.json({ available: workspaces.length > 0, workspaces });
+  // personal_dm: whether this server sends assignments, comments and mentions at all.
+  return c.json({ available: workspaces.length > 0, personal_dm: (await getSettings()).personal_dm, workspaces });
 });
 
 slackConnectRoutes.patch("/connection", async (c) => {
   if (!credentialMayContribute(c)) return c.json({ error: "Your Slack connection can only be changed with your own full credential." }, 403);
-  const body = (await c.req.json().catch(() => null)) as { install_id?: unknown; approvals_dm?: unknown } | null;
-  if (!body || typeof body.approvals_dm !== "boolean") return c.json({ error: "approvals_dm must be true or false" }, 422);
+  const body = (await c.req.json().catch(() => null)) as ({ install_id?: unknown } & Partial<Record<DmSwitch, unknown>>) | null;
+  const named = DM_SWITCHES.filter((k) => body?.[k] !== undefined);
+  if (!body || !named.length) return c.json({ error: `Name a switch to change: ${DM_SWITCHES.join(", ")}` }, 422);
+  const bad = named.find((k) => typeof body[k] !== "boolean");
+  if (bad) return c.json({ error: `${bad} must be true or false` }, 422);
   const link = await ownLink(c, typeof body.install_id === "string" ? body.install_id : null);
   if (link instanceof Response) return link;
   if (!link) return c.json({ error: "You're not connected to Slack." }, 404);
-  const updated = await setApprovalsDm(link.id, body.approvals_dm);
-  return c.json({ link_id: updated.id, approvals_dm: updated.approvals_dm !== 0 });
+  const updated = await setDmSwitches(link.id, Object.fromEntries(named.map((k) => [k, body[k] as boolean])));
+  return c.json({ link_id: updated.id, ...dmSwitchesOf(updated) });
 });
 
 slackConnectRoutes.delete("/connection", async (c) => {

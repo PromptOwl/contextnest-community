@@ -8,15 +8,11 @@
  */
 import type { ApprovalMessage, ReviewDmModel, VerdictModel } from "../../contract.js";
 import { NOTE_MAX, approvalText, overdueText, summaryText, verdictVerb } from "../../core/approval-model.js";
-import { ACTION, LIMITS, VIEW, clip, esc, validateBlocks } from "./blockkit.js";
-
-type Block = Record<string, any>;
+import { ACTION, LIMITS, VIEW, clip, esc } from "./blockkit.js";
+import { context, dmBlocksValid, safeUrl, section, urlButton, type Block } from "./dm-blocks.js";
 
 const SUBMIT_NOTE_MAX = 500;
 
-const safeUrl = (u: string | null | undefined) => (u && /^https:\/\/[^\s<>|]+$/.test(u) ? u : null);
-const section = (text: string): Block => ({ type: "section", text: { type: "mrkdwn", text: clip(text, LIMITS.sectionText) } });
-const context = (lines: string[]): Block => ({ type: "context", elements: lines.slice(0, LIMITS.contextElements).map((t) => ({ type: "mrkdwn", text: clip(t, 2000) })) });
 const button = (text: string, actionId: string, value: string, style?: "primary" | "danger"): Block => ({
   type: "button",
   text: { type: "plain_text", text: clip(text, LIMITS.buttonText), emoji: true },
@@ -24,7 +20,6 @@ const button = (text: string, actionId: string, value: string, style?: "primary"
   value,
   ...(style ? { style } : {}),
 });
-const urlButton = (text: string, actionId: string, url: string): Block => ({ type: "button", text: { type: "plain_text", text: clip(text, LIMITS.buttonText), emoji: true }, action_id: actionId, url });
 
 /** Slack renders this in the reader's own time zone; the fallback is UTC. */
 export function slackDate(iso: string | null | undefined): string {
@@ -142,10 +137,7 @@ export function renderVerdictDm(m: VerdictModel): { text: string; blocks: Block[
   return { text: approvalText({ kind: "verdict", model: m }), blocks };
 }
 
-/** Every message here is checked against Slack's limits before it is sent. */
-export function approvalBlocksValid(blocks: Block[]): boolean {
-  return validateBlocks(blocks, "message").length === 0;
-}
+export { dmBlocksValid as approvalBlocksValid };
 
 /** Any approval message as Slack sends it: the notification text and the blocks. */
 export function renderApproval(msg: ApprovalMessage): { text: string; blocks: Block[] } {

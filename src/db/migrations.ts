@@ -5,6 +5,7 @@ import { surfacesS2aDdl } from "../surfaces/schema-ddl-s2a.js";
 import { surfacesS2bDdl, surfacesS2bAlterSqlite } from "../surfaces/schema-ddl-s2b.js";
 import { surfacesS3Ddl, surfacesS3AlterSqlite, seedItemKindsRebuildSqlite, SEED_ITEM_NEWEST_KIND } from "../surfaces/schema-ddl-s3.js";
 import { identityLinksRebuildSqlite, IDENTITY_LINK_NEWEST_METHOD, CONNECT_SLACK_SQLITE_COLUMNS, ensureActiveLinkPerUserIndexSqlite } from "../surfaces/schema-ddl-connect.js";
+import { personalDmsDdl, PERSONAL_DM_COLUMNS } from "../surfaces/schema-ddl-personal.js";
 import { approvalDmsDdl, APPROVAL_DM_SETTINGS_COLUMN } from "../surfaces/schema-ddl-approvals.js";
 import { emailNestDdl, emailNestR2Ddl, emailNestR2Data, EMAIL_NEST_R2_COLUMNS, serviceDeskDdl } from "../email-nest/schema-ddl.js";
 import { onboardingDdl } from "../onboarding/schema-ddl.js";
@@ -3419,6 +3420,16 @@ export function runMigrations(db: Database.Database): void {
       db.exec("ALTER TABLE license_cache ADD COLUMN credits_json TEXT");
     }
     recordMigration("136_license_cache_credits");
+  }
+
+  // 137: Personal DMs (PO-2195): the DM rows, the admin switch and each
+  //   person's switches. Shared DDL with Postgres (src/surfaces/schema-ddl-personal.ts).
+  if (!hasMigration("137_surface_personal_dms")) {
+    db.transaction(() => {
+      db.exec(personalDmsDdl("(datetime('now'))"));
+      addColumnsIfMissing(db, PERSONAL_DM_COLUMNS);
+    })();
+    recordMigration("137_surface_personal_dms");
   }
 }
 

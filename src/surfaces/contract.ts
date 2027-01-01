@@ -215,6 +215,22 @@ export type ApprovalMessage =
   /** The reply under a request when its review escalates (A6). */
   | { kind: "overdue"; hours: number | null };
 
+// ─── Personal DMs (PO-2195) ──────────────────────────────────────────────────
+
+/** An inbox row as a DM: an assignment, a comment, a reply or a mention. Never the comment's or document's text. */
+export interface PersonalDmModel {
+  /** The inbox row's own line: "Priya assigned you "Fix login"". */
+  text: string;
+  nest: string;
+  link: string | null;
+}
+
+/** One personal message for a surface to render. */
+export type PersonalMessage =
+  | { kind: "item"; model: PersonalDmModel }
+  /** A burst folded into one message. */
+  | { kind: "summary"; count: number; myWorkUrl: string | null };
+
 /** Where an approval message landed: the bot's 1:1 conversation with the person, and the message there. */
 export interface ApprovalMessageRef {
   conversation_id: string;
@@ -259,6 +275,12 @@ export interface SurfaceConnector {
   sendApproval?(install: SurfaceInstallRef, surfaceUserId: string, message: ApprovalMessage, replyTo?: ApprovalMessageRef | null): Promise<ApprovalMessageRef>;
   /** Replace an approval message in place: an outcome, a new version, a summary count. */
   updateApproval?(install: SurfaceInstallRef, ref: ApprovalMessageRef, message: ApprovalMessage): Promise<void>;
+  /**
+   * Personal DMs (PO-2195): assignments, comments and mentions. Optional: a
+   * surface that doesn't implement it is skipped. Only ever the bot's 1:1
+   * conversation with `surfaceUserId`. With `replace`, edits that message in place.
+   */
+  sendPersonal?(install: SurfaceInstallRef, surfaceUserId: string, message: PersonalMessage, replace?: ApprovalMessageRef | null): Promise<ApprovalMessageRef>;
   /** A time as this surface shows it to the reader (Slack: in their own time zone). */
   formatDate?(iso: string): string;
   /** A short code for a failed call, for the message log. */

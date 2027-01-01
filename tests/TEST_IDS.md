@@ -300,3 +300,15 @@ To be added with the feature. The suites `link-embeds` and `make-tasks` use them
 | `wiki-embed-status` | The line under the body ("Saved to the task", …) |
 
 The selection menu's "Make N tasks" / "Make document" buttons, the toasts and the embed's messages ("Opening…", "Couldn't open this item", "1 item you can't open", "Read only · you can view this task", "Your draft · In review", "Published · version N", "This item was deleted") are found by their words, as the tickets give them.
+
+## Slack DM switches (PO-2195)
+
+| Test ID | Element |
+|---|---|
+| `slack-connection-dm-switch` | Account → Slack: review requests |
+| `slack-connection-dm-all-reviews` | Account → Slack: every review I can approve |
+| `slack-connection-dm-assigned` | Account → Slack: assignments |
+| `slack-connection-dm-comments` | Account → Slack: comments and replies |
+| `slack-connection-dm-mentions` | Account → Slack: mentions |
+| `surfaces-approvals-dm` | Server settings → Surfaces: send review requests as Slack DMs |
+| `surfaces-personal-dm` | Server settings → Surfaces: send assignments, comments and mentions as Slack DMs |

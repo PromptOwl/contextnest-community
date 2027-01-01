@@ -15,7 +15,18 @@ const ws = (over: Partial<SlackWorkspaceConnection> = {}): SlackWorkspaceConnect
 });
 const connected = ws({
   state: "connected",
-  connection: { link_id: "l1", slack_user_id: "U_VIC", slack_name: "vic", method: "oauth", approvals_dm: true, since: "2026-12-08T10:00:00.000Z" },
+  connection: {
+    link_id: "l1",
+    slack_user_id: "U_VIC",
+    slack_name: "vic",
+    method: "oauth",
+    approvals_dm: true,
+    dm_all_reviews: false,
+    dm_assigned: true,
+    dm_comments: true,
+    dm_mentions: true,
+    since: "2026-12-08T10:00:00.000Z",
+  },
 });
 const render = (data: SlackConnection | null) =>
   renderToStaticMarkup(<SlackConnectionRows data={data} busy={null} onConnect={noop} onToggle={noop} onDisconnect={noop} />);
@@ -39,16 +50,15 @@ describe("po-1762 Slack card", () => {
     expect(h).toContain("Connected as @vic in Acme since");
     expect(h).toContain('data-testid="slack-connection-dm-switch"');
     expect(h).toContain('aria-checked="true"');
-    expect(h).toContain("Slack notifications on");
+    expect(h).toContain("Review requests");
     expect(h).toContain('data-testid="slack-connection-disconnect"');
     expect(h).not.toContain('data-testid="slack-connection-connect"');
   });
 
-  it("the switch shows off when the person turned Slack notifications off", () => {
+  it("the switch shows off when the person turned review requests off", () => {
     const off = ws({ ...connected, connection: { ...connected.connection!, approvals_dm: false } });
     const h = render({ available: true, workspaces: [off] });
     expect(h).toContain('aria-checked="false"');
-    expect(h).toContain("Slack notifications off");
   });
 
   it("needs reconnecting after an administrator removed the link", () => {
@@ -62,5 +72,26 @@ describe("po-1762 Slack card", () => {
     expect(h).toContain('data-testid="slack-connection-setting-i1"');
     expect(h).toContain('data-testid="slack-connection-connect-i2"');
     expect(h).toContain("Slack: Beta");
+  });
+});
+
+describe("po-2195 a switch for each type of Slack DM", () => {
+  const switches = (h: string) => [...h.matchAll(/data-testid="slack-connection-(dm-[a-z-]+)"/g)].map((m) => m[1]);
+
+  it("EX-8: reviews, every review, assignments, comments and mentions each have a switch", () => {
+    const h = render({ available: true, personal_dm: true, workspaces: [connected] });
+    expect(switches(h)).toEqual(["dm-switch", "dm-all-reviews", "dm-assigned", "dm-comments", "dm-mentions"]);
+    for (const label of ["Every review I can approve", "Assignments", "Comments and replies", "Mentions"]) expect(h).toContain(label);
+  });
+
+  it("when the server does not send personal DMs, their switches are hidden and the card says so", () => {
+    const h = render({ available: true, personal_dm: false, workspaces: [connected] });
+    expect(switches(h)).toEqual(["dm-switch", "dm-all-reviews"]);
+    expect(h).toContain("An administrator can turn on Slack DMs for assignments, comments and mentions.");
+  });
+
+  it("'every review' is hidden while Slack notifications for reviews are off", () => {
+    const off = ws({ ...connected, connection: { ...connected.connection!, approvals_dm: false } });
+    expect(switches(render({ available: true, personal_dm: true, workspaces: [off] }))).toEqual(["dm-switch", "dm-assigned", "dm-comments", "dm-mentions"]);
   });
 });

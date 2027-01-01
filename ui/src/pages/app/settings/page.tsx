@@ -6,6 +6,7 @@
  * tabs by role so the page stays short. Add a new setting to a tab's <Card>
  * list and to that tab's `keys` (so the unsaved-changes dot tracks it).
  */
+import { SurfacesDmSettings } from "../../../components/SurfacesDmSettings";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { KeyRound, Shield, Loader2, Eye, EyeOff, Users, Globe2, Plus, Trash2, Pencil, Lock } from "lucide-react";
@@ -2709,6 +2710,7 @@ function SettingsPage({ settings, onUpdate }: SettingsPageProps) {
                 </div>
               </CardContent>
             </Card>
+            <SurfacesDmSettings />
             <Card>
               <CardHeader>
                 <CardTitle className="text-base">Slack app</CardTitle>
