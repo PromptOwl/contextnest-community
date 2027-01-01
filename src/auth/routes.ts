@@ -323,9 +323,15 @@ authRoutes.post("/hosted-seats", async (c) => {
   ) {
     return c.json({ error: "Invalid seat ticket" }, 401);
   }
+  const changeId = "changeId" in claims ? claims.changeId : undefined;
+  if (changeId !== undefined) {
+    if (typeof changeId !== "string" || !changeId) return c.json({ error: "Invalid change ID" }, 401);
+    const { takeSeatLock } = await import("./seats.js");
+    await takeSeatLock(true);
+  }
   const { hostedSeatHolders } = await import("./hosted-subscription.js");
   const { occupied } = await hostedSeatHolders(claims.sub, claims.members);
-  return c.json({ seatsUsed: occupied.size });
+  return c.json({ seatsUsed: occupied.size, verifiedChangeId: changeId });
 });
 
 // POST /auth/register

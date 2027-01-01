@@ -7,7 +7,7 @@ import { config } from "../config.js";
 import { getDb } from "../db/client.js";
 import { normalizeEmail } from "../shared/email.js";
 import { hostedAccessSeatEmails, takeSeatLock, type GrantChange } from "./seats.js";
-import { HostedInviteError, PlanLimitError, ValidationError } from "../shared/errors.js";
+import { ConflictError, HostedInviteError, PlanLimitError, ValidationError } from "../shared/errors.js";
 import {
   createTeam,
   findTeamByExternalId,
@@ -25,6 +25,7 @@ export type HostedSubscription = {
   ownerEmail: string;
   subscriptionId: string | null;
   seatsAllowed: number;
+  seatChangePending?: boolean;
   seatsUsed: number;
   members: string[];
   canManage: boolean;
@@ -152,7 +153,7 @@ export async function hostedSeatHolders(ownerEmail: string, members: string[]) {
 async function hostedSeats(sub: HostedSubscription) {
   const paid = sub.plan === "team" && sub.active;
   const holders = await hostedSeatHolders(sub.ownerEmail, paid ? sub.members : []);
-  return { ...holders, paid, members: sub.members, limit: paid ? sub.seatsAllowed : HOSTED_FREE_SEATS };
+  return { ...holders, paid, pending: sub.seatChangePending, members: sub.members, limit: paid ? sub.seatsAllowed : HOSTED_FREE_SEATS };
 }
 
 export async function withHostedSeatUsage(sub: HostedSubscription): Promise<HostedSubscription> {
@@ -205,6 +206,7 @@ export async function assertHostedCanGrant(
     }
     if (previewInvite) continue;
     if (occupied.has(email)) continue;
+    if (paid && seats.pending) throw new ConflictError("Team seat count is changing. Retry shortly.");
     if (paid && (!change.teamOwnerEmail || occupied.size >= limit)) {
       throw new HostedInviteError(seats.ownerEmail, occupied.size >= limit);
     }

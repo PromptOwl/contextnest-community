@@ -12,6 +12,15 @@ vi.mock("../src/governance/teams-service.js", () => ({}));
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
+it("blocks new local Team seats while Stripe is changing capacity, even with spare seats", async () => {
+  const ownerEmail = "owner@example.test";
+  vi.stubGlobal("fetch", async () => Response.json({
+    ownerEmail, plan: "team", active: true, members: [ownerEmail], seatsAllowed: 3, seatChangePending: true,
+  }));
+  await expect(assertHostedCanGrant([{ teamOwnerEmail: ownerEmail, next: "user", email: "new@example.test" }]))
+    .rejects.toThrow(/seat count is changing/i);
+});
+
 function invite(seatsAllowed: number, email = "third@example.test") {
   const members = ["owner@example.test", "second@example.test"];
   vi.stubGlobal("fetch", async () => Response.json({

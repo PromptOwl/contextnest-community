@@ -7,7 +7,9 @@ import { teamRoleToPermission } from "../governance/roles.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { z } from "zod";
 import { ANON_USER_ID } from "../shared/constants.js";
-import { BillingConfirmError, PlanLimitError } from "../shared/errors.js";
+import { BillingConfirmError, ConflictError, PlanLimitError } from "../shared/errors.js";
+import { config } from "../config.js";
+import type { PostgresAdapter } from "../db/adapter.postgres.js";
 import { storedSystemNestId } from "../nests/system-nest-guard.js";
 import type { NestVisibility } from "../shared/types.js";
 
@@ -19,37 +21,80 @@ export const billingConfirmed = new AsyncLocalStorage<boolean>();
  * Two grants at the last seat must not both pass the check, so the first
  * grant that raises a seat takes one process-wide lock and holds it until its
  * request ends, after the write.
- * ponytail: one lock per process; a multi-instance Postgres deployment needs
- * an advisory lock. A holder that hangs frees the queue after 15 s.
+ * Hosted Postgres grants also hold a shared advisory lock so a reduction
+ * on another instance can detect grants made against the old capacity.
  */
 let seatQueue: Promise<void> = Promise.resolve();
-const seatSlot = new AsyncLocalStorage<{ release?: () => void; done?: boolean }>();
+type SeatSlot = { release?: () => void; unlock?: () => Promise<void>; done?: boolean };
+const seatSlot = new AsyncLocalStorage<SeatSlot>();
 
 /** Run one request with a slot for the seat lock; the end of the request frees it. */
 export async function withSeatLock<T>(fn: () => Promise<T>): Promise<T> {
-  const slot: { release?: () => void; done?: boolean } = {};
+  const slot: SeatSlot = {};
   try {
     return await seatSlot.run(slot, fn);
   } finally {
     slot.done = true;
-    slot.release?.();
+    try {
+      await slot.unlock?.();
+    } finally {
+      slot.release?.();
+    }
   }
 }
 
-export async function takeSeatLock(): Promise<void> {
+export async function takeSeatLock(verification = false): Promise<void> {
   const slot = seatSlot.getStore();
   // Not a request, this request holds it already, or work that outlived its request
   // (a Slack event handled after the ack): nobody would release it.
   // ponytail: such late work runs unlocked; give it its own withSeatLock if it races.
-  if (!slot || slot.release || slot.done) return;
+  if (!slot || slot.done) {
+    if (verification) throw new ConflictError("Seat verification requires a request lock.");
+    return;
+  }
+  if (slot.release) return;
   let release!: () => void;
   const mine = new Promise<void>((r) => (release = r));
   const before = seatQueue;
   seatQueue = before.then(() => mine);
   slot.release = release;
   let timer: NodeJS.Timeout | undefined;
-  await Promise.race([before, new Promise<void>((r) => (timer = setTimeout(r, 15_000)))]);
-  clearTimeout(timer);
+  const busy = () => new ConflictError("A seat change is in progress. Retry shortly.");
+  try {
+    await Promise.race([before, new Promise<void>((_, reject) => {
+      timer = setTimeout(() => reject(busy()), 15_000);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+  if (!config.SHARED_DEPLOYMENT || !config.OFFICIAL_COMMUNITY_SSO_SECRET) return;
+  const db = getDb();
+  if (db.dialect !== "postgres") return;
+  // TheOwl has published the lower cap before requesting verification.
+  // Only grants that already read the old cap need to drain. A single
+  // autocommit statement suffices to check for those shared locks.
+  if (verification) {
+    const row = await db.get("SELECT pg_try_advisory_xact_lock(2197, 1) AS acquired");
+    if (!row?.acquired) throw busy();
+    return;
+  }
+  const client = await (db as PostgresAdapter).pool.connect();
+  try {
+    const result = await client.query("SELECT pg_try_advisory_lock_shared(2197, 1) AS acquired");
+    if (!result.rows[0]?.acquired) throw busy();
+  } catch (error) {
+    client.release(true);
+    throw error;
+  }
+  slot.unlock = async () => {
+    try {
+      await client.query("SELECT pg_advisory_unlock_shared(2197, 1)");
+    } catch {
+      client.release(true);
+      return;
+    }
+    client.release();
+  };
 }
 
 /** The MCP counterpart of X-Confirm-Billing, offered on BILLING_CONFIRM_TOOLS. */

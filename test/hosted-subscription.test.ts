@@ -288,13 +288,14 @@ describe("hosted subscription", () => {
     expect(usage.data).toMatchObject({ seats_used: 2, seats_allowed: 10 });
     expect(usage.data).not.toHaveProperty("credits_used");
     // PromptOwl requests the same total, including overlapping Nest and roster access.
-    const check = (scope: string, options: { aud?: string; exp?: number; secret?: string } = {}) => {
+    const check = (scope: string, options: { aud?: string; exp?: number; secret?: string; changeId?: string } = {}) => {
       const claims = {
         sub: owner.email,
         aud: options.aud ?? (process.env.PUBLIC_BASE_URL || "https://community.test").replace(/\/$/, ""),
         scope,
         exp: options.exp ?? Math.floor(Date.now() / 1000) + 60,
         members: [owner.email, "READER@acme.test", "paid@acme.test"],
+        changeId: options.changeId,
       };
       const payload = [{ alg: "HS256" }, claims].map(v => Buffer.from(JSON.stringify(v)).toString("base64url")).join(".");
       const signature = createHmac("sha256", options.secret ?? "hosted-secret").update(payload).digest("base64url");
@@ -305,6 +306,18 @@ describe("hosted subscription", () => {
     expect((await check("hosted-seats", { secret: "wrong-secret" })).status).toBe(401);
     expect((await check("hosted-seats", { exp: Math.floor(Date.now() / 1000) + 600 })).status).toBe(401);
     expect((await check("hosted-seats")).data).toEqual({ seatsUsed: 3 });
+    const { withSeatLock, takeSeatLock } = await import("../src/auth/seats.js");
+    let verification!: ReturnType<typeof check>;
+    await withSeatLock(async () => {
+      await takeSeatLock();
+      verification = check("hosted-seats", { changeId: "reduce-1" });
+      const first = await Promise.race([
+        verification.then(() => "verified"),
+        new Promise(resolve => setTimeout(() => resolve("waiting"), 40)),
+      ]);
+      expect(first).toBe("waiting");
+    });
+    expect((await verification).data).toEqual({ seatsUsed: 3, verifiedChangeId: "reduce-1" });
   });
 
   it("does not count service identities toward Hosted Team seats", async () => {
