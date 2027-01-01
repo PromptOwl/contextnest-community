@@ -26,7 +26,7 @@ const primaryRole = samples.primary_user ?? null;
 const SLOW = { timeout: 30_000 };
 const VIDEO = { width: 1280, height: 860 };
 
-/** @type {{ signedOut: { id: string, email: string, password: string }, signedIn: { id: string, email: string, password: string }, reviewer: { id: string, email: string, password: string }, comesBack: { id: string, email: string, password: string } } | null} */
+/** @type {{ signedOut: { id: string, email: string, password: string }, signedIn: { id: string, email: string, password: string }, reviewer: { id: string, email: string, password: string }, comesBack: { id: string, email: string, password: string }, facts: { id: string, email: string, password: string } } | null} */
 let seeded = null;
 let skipReason = '';
 
@@ -43,6 +43,20 @@ async function signIn(page, account) {
   await page.getByTestId('login-email-input').fill(account.email);
   await page.getByTestId('login-password-input').fill(account.password);
   await page.getByTestId('login-submit-button').click();
+}
+
+/** One MCP tools/call with an API key alone, the way an agent calls. The structured result, or throws. */
+async function mcpCall(apiKey, nestId, name, args) {
+  const res = await fetch(new URL(`/nests/${nestId}/mcp`, test.info().project.use.baseURL), {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+  });
+  const raw = await res.text();
+  const line = raw.split('\n').find((l) => l.startsWith('data: '));
+  const body = JSON.parse(line ? line.slice(6) : raw);
+  if (body.error || body.result?.isError) throw new Error(`${name} failed: ${JSON.stringify(body.error ?? body.result)}`);
+  return body.result?.structuredContent ?? {};
 }
 
 const step = (page, id) => page.getByTestId(`welcome-step-${id}`);
@@ -79,6 +93,7 @@ test.describe('First-run onboarding: the final flow', { tag: ['@regression', '@a
       signedIn: await invite('firstrun-in'),
       reviewer: await invite('firstrun-reviewer'),
       comesBack: await invite('firstrun-back'),
+      facts: await invite('firstrun-facts'),
     };
   });
 
@@ -222,6 +237,73 @@ test.describe('First-run onboarding: the final flow', { tag: ['@regression', '@a
       await expect(page.getByTestId('welcome-screen')).toHaveCount(0, SLOW);
     } finally {
       // The nest is this suite's own: put it away with the account.
+      if (nestId) await ctx.request.post(`/nests/${nestId}/archive`).catch(() => {});
+      await ctx.close();
+    }
+  });
+
+  test('CN-ONBOARD-013 PO-2066 EX-1 a brand-new account checks its website facts: Looks right publishes one, Remove archives another', { tag: ['@po-2066'] }, async ({ browser }) => {
+    test.setTimeout(180_000);
+    const ctx = await recordedContext(browser);
+    let nestId = null;
+    let keyId = null;
+    try {
+      const login = await ctx.request.post('/auth/login', { data: { email: seeded.facts.email, password: seeded.facts.password } });
+      expect(login.ok(), 'the new account could not sign in').toBe(true);
+      const key = await (await ctx.request.post('/auth/keys', { data: { label: 'e2e distill stand-in' } })).json();
+      keyId = key.id;
+
+      // The e2e server has no model, so Distill would hand the site to the
+      // person's own agent and skip Check five facts. This stands in for a
+      // server read: the facts are real drafts, written the way Distill writes
+      // them (context_create with publish: false), and only the job's
+      // progress is played. Looks right and Remove hit the real server.
+      const JOB = 'e2e-po-2066';
+      let facts = [];
+      const job = (status) => ({
+        id: JOB, nest_id: nestId, url: 'https://example.com/', source_kind: 'site', status,
+        phase: status === 'done' ? 'done' : 'writing', done_steps: status === 'done' ? 4 : 3, total_steps: 4,
+        nodes: status === 'done' ? facts : [], error: null, error_code: null, created_at: new Date().toISOString(),
+      });
+      const page = await ctx.newPage();
+      await page.route('**/onboarding/distill', async (route) => {
+        if (route.request().method() !== 'POST') return route.continue();
+        nestId = route.request().postDataJSON().nest_id;
+        facts = [];
+        for (const title of ['Acme sells widgets', 'Acme ships worldwide']) {
+          const made = await mcpCall(key.api_key, nestId, 'context_create', { title, content: `# ${title}\n\nRead from the website.`, publish: false });
+          facts.push({ id: made.id, title });
+        }
+        await route.fulfill({ json: { mode: 'server', job: job('running') } });
+      });
+      await page.route(`**/onboarding/distill/${JOB}`, (route) => route.fulfill({ json: { job: job('done') } }));
+
+      await page.goto('/');
+      await expect(page.getByTestId('welcome-screen')).toBeVisible(SLOW);
+      await isOpen(page, 'website');
+      await page.getByTestId('welcome-website').fill('example.com');
+      await page.getByTestId('welcome-role-marketer').click();
+      await page.getByTestId('welcome-build').click();
+
+      await isOpen(page, 'learn');
+      await page.getByTestId('welcome-learn-next').click();
+
+      // Check five facts: both drafts show, and neither is in review.
+      await isOpen(page, 'check');
+      const check = step(page, 'check');
+      const before = await ctx.request.get(`/nests/${nestId}/nodes/${encodeURIComponent(facts[0].id)}`);
+      expect((await before.json()).node.status, 'the stand-in fact should be a draft, as Distill writes it').toBe('draft');
+
+      await check.getByTestId(`fact-approve-${facts[0].id}`).click();
+      await expect(check.getByTestId(`fact-${facts[0].id}`)).toHaveAttribute('data-verdict', 'approved', SLOW);
+      await expect(page.getByText('That fact was not approved')).toHaveCount(0);
+      await check.getByTestId(`fact-remove-${facts[1].id}`).click();
+      await expect(check.getByTestId(`fact-${facts[1].id}`)).toHaveAttribute('data-verdict', 'removed', SLOW);
+
+      const approved = await (await ctx.request.get(`/nests/${nestId}/nodes/${encodeURIComponent(facts[0].id)}`)).json();
+      expect(approved.node.status).toBe('published');
+    } finally {
+      if (keyId) await ctx.request.delete(`/auth/keys/${keyId}`).catch(() => {});
       if (nestId) await ctx.request.post(`/nests/${nestId}/archive`).catch(() => {});
       await ctx.close();
     }
