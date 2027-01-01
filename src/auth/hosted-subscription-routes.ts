@@ -45,14 +45,8 @@ hostedSubscriptionRoutes.post("/members", async (c) => {
 
 hostedSubscriptionRoutes.get("/usage", async (c) => {
   const user = await caller(c);
-  // Credit values are still placeholders.
   const sub = await withHostedSeatUsage(await fetchHostedSubscription(user.email));
   return c.json({
-    credits_used: 125000,
-    credits_limit: sub.plan === "team" ? 500000 : 10000,
-    period_end: new Date(Date.now() + 1000 * 60 * 60 * 24 * 20).toISOString(),
-    overage_rate: "$2.50/1K",
-    estimated_overage: 0,
     seats_used: sub.seatsUsed,
     seats_allowed: sub.seatsAllowed,
   });

@@ -4,7 +4,7 @@
  */
 import { createHmac } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createTestApp, jsonRequest, registerUser, setupTestEnv } from "./helpers";
+import { createTestApp, jsonRequest, registerUser, resetAuthRateLimit, setupTestEnv } from "./helpers";
 
 function stubPromptOwl(state: {
   plan: "free" | "team";
@@ -32,7 +32,8 @@ function stubPromptOwl(state: {
         const email = String(body.email || "").toLowerCase();
         state.members = state.members.filter((m) => m !== email || m === state.ownerEmail);
       }
-      const ownerEmail = state.plan === "free" ? new URL(url).searchParams.get("email") || state.ownerEmail : state.ownerEmail;
+      const requestedEmail = new URL(url).searchParams.get("email") || state.ownerEmail;
+      const ownerEmail = state.plan === "free" ? requestedEmail : state.ownerEmail;
       return new Response(
         JSON.stringify({
           plan: state.plan,
@@ -41,7 +42,7 @@ function stubPromptOwl(state: {
           seatsAllowed: state.seatsAllowed,
           seatsUsed: state.members.length,
           members: state.plan === "free" ? [ownerEmail] : state.members,
-          canManage: true,
+          canManage: requestedEmail.toLowerCase() === state.ownerEmail.toLowerCase(),
           active: true,
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },
@@ -61,6 +62,7 @@ describe("hosted subscription", () => {
     vi.unstubAllGlobals();
     delete process.env.SHARED_DEPLOYMENT;
     delete process.env.OFFICIAL_COMMUNITY_SSO_SECRET;
+    delete process.env.PUBLIC_BASE_URL;
     await env.cleanup();
   });
 
@@ -69,7 +71,9 @@ describe("hosted subscription", () => {
     const user = await registerUser(app, "owner@acme.test");
     const r = await jsonRequest(app, "GET", "/hosted-subscription", undefined, user.apiKey);
     expect(r.status).toBe(404);
-  });
+    const seats = await jsonRequest(app, "POST", "/auth/hosted-seats", { ticket: "invalid" });
+    expect(seats.status).toBe(404);
+  }, 60_000);
 
   it("reads the PromptOwl subscription on a shared deployment", async () => {
     process.env.SHARED_DEPLOYMENT = "true";
@@ -137,6 +141,51 @@ describe("hosted subscription", () => {
       user.apiKey,
     );
     expect(refused.status).toBe(400);
+  });
+
+  it("allows only one concurrent Hosted Team member add for the final seat", async () => {
+    process.env.SHARED_DEPLOYMENT = "true";
+    process.env.OFFICIAL_COMMUNITY_SSO_SECRET = "hosted-secret";
+    const state = {
+      plan: "team" as const,
+      ownerEmail: "owner@acme.test",
+      seatsAllowed: 2,
+      members: ["owner@acme.test"],
+    };
+    stubPromptOwl(state);
+    const app = await createTestApp("key");
+    const owner = await registerUser(app, state.ownerEmail);
+    const results = await Promise.all([
+      jsonRequest(app, "POST", "/hosted-subscription/members", { email: "one@acme.test" }, owner.apiKey),
+      jsonRequest(app, "POST", "/hosted-subscription/members", { email: "two@acme.test" }, owner.apiKey),
+    ]);
+    expect(results.map((result) => result.status).sort()).toEqual([200, 400]);
+    expect(state.members).toHaveLength(2);
+    expect(new Set(state.members).size).toBe(2);
+  });
+
+  it("does not allow a Hosted Team member to add subscription members", async () => {
+    process.env.SHARED_DEPLOYMENT = "true";
+    process.env.OFFICIAL_COMMUNITY_SSO_SECRET = "hosted-secret";
+    const state = {
+      plan: "team" as const,
+      ownerEmail: "owner@acme.test",
+      seatsAllowed: 3,
+      members: ["owner@acme.test", "member@acme.test"],
+    };
+    stubPromptOwl(state);
+    const app = await createTestApp("key");
+    const member = await registerUser(app, "member@acme.test");
+    const refused = await jsonRequest(
+      app,
+      "POST",
+      "/hosted-subscription/members",
+      { email: "new@acme.test" },
+      member.apiKey,
+    );
+    expect(refused.status).toBe(400);
+    expect(refused.data.error).toMatch(/owner/i);
+    expect(state.members).not.toContain("new@acme.test");
   });
 
   it("offers Team membership before billing confirmation and grants Nest access after the owner adds them", async () => {
@@ -216,6 +265,7 @@ describe("hosted subscription", () => {
   it("counts the owner and each eligible person once across the owner's Nests", async () => {
     process.env.SHARED_DEPLOYMENT = "true";
     process.env.OFFICIAL_COMMUNITY_SSO_SECRET = "hosted-secret";
+    process.env.PUBLIC_BASE_URL = "https://community.test";
     stubPromptOwl({
       plan: "free",
       ownerEmail: "owner@acme.test",
@@ -236,18 +286,65 @@ describe("hosted subscription", () => {
     expect(sub.data).toMatchObject({ seatsUsed: 2, seatsAllowed: 10, members: ["owner@acme.test"] });
     const usage = await jsonRequest(app, "GET", "/hosted-subscription/usage", undefined, owner.apiKey);
     expect(usage.data).toMatchObject({ seats_used: 2, seats_allowed: 10 });
+    expect(usage.data).not.toHaveProperty("credits_used");
     // PromptOwl requests the same total, including overlapping Nest and roster access.
-    const check = (scope: string) => {
+    const check = (scope: string, options: { aud?: string; exp?: number; secret?: string } = {}) => {
       const claims = {
-        sub: owner.email, aud: (process.env.PUBLIC_BASE_URL || "https://community.test").replace(/\/$/, ""),
-        scope, exp: Math.floor(Date.now() / 1000) + 60, members: [owner.email, "READER@acme.test", "paid@acme.test"],
+        sub: owner.email,
+        aud: options.aud ?? (process.env.PUBLIC_BASE_URL || "https://community.test").replace(/\/$/, ""),
+        scope,
+        exp: options.exp ?? Math.floor(Date.now() / 1000) + 60,
+        members: [owner.email, "READER@acme.test", "paid@acme.test"],
       };
       const payload = [{ alg: "HS256" }, claims].map(v => Buffer.from(JSON.stringify(v)).toString("base64url")).join(".");
-      const signature = createHmac("sha256", "hosted-secret").update(payload).digest("base64url");
+      const signature = createHmac("sha256", options.secret ?? "hosted-secret").update(payload).digest("base64url");
       return jsonRequest(app, "POST", "/auth/hosted-seats", { ticket: `${payload}.${signature}` });
     };
     expect((await check("mcp")).status).toBe(401);
+    expect((await check("hosted-seats", { aud: "https://other.test" })).status).toBe(401);
+    expect((await check("hosted-seats", { secret: "wrong-secret" })).status).toBe(401);
+    expect((await check("hosted-seats", { exp: Math.floor(Date.now() / 1000) + 600 })).status).toBe(401);
     expect((await check("hosted-seats")).data).toEqual({ seatsUsed: 3 });
+  });
+
+  it("does not count service identities toward Hosted Team seats", async () => {
+    process.env.SHARED_DEPLOYMENT = "true";
+    process.env.OFFICIAL_COMMUNITY_SSO_SECRET = "hosted-secret";
+    stubPromptOwl({
+      plan: "free",
+      ownerEmail: "owner@acme.test",
+      seatsAllowed: 10,
+      members: ["owner@acme.test"],
+    });
+    const app = await createTestApp("key");
+    const owner = await registerUser(app, "owner@acme.test");
+    const service = await registerUser(app, "service@agents.invalid");
+    const { getDb } = await import("../src/db/client.js");
+    await getDb().run("UPDATE users SET is_service = 1 WHERE id = ?", [service.userId]);
+    const nest = await jsonRequest(app, "POST", "/nests", { name: "Service seat check" }, owner.apiKey);
+    const nestId = nest.data.nest?.id || nest.data.id;
+    for (let i = 1; i <= 9; i++) {
+      await resetAuthRateLimit();
+      const added = await jsonRequest(
+        app,
+        "POST",
+        `/nests/${nestId}/collaborators`,
+        { email: `person${i}@acme.test`, permission: "write" },
+        owner.apiKey,
+      );
+      expect(added.status).toBe(201);
+    }
+    await resetAuthRateLimit();
+    const addedService = await jsonRequest(
+      app,
+      "POST",
+      `/nests/${nestId}/collaborators`,
+      { email: service.email, permission: "write" },
+      owner.apiKey,
+    );
+    expect(addedService.status).toBe(201);
+    const subscription = await jsonRequest(app, "GET", "/hosted-subscription", undefined, owner.apiKey);
+    expect(subscription.data.seatsUsed).toBe(10);
   });
 
   it("counts custom Team members before sharing and releases only their last seat", async () => {

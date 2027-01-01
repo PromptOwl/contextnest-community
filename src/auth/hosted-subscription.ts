@@ -171,13 +171,15 @@ export async function assertHostedCanGrant(
   if (!config.OFFICIAL_COMMUNITY_SSO_SECRET) return;
   // An ID-based grant uses the account's address even when an email was also supplied.
   const ids = [...new Set(changes.flatMap(c => (c.nestId || c.teamOwnerEmail) && c.userId ? [c.userId] : []))];
-  const users = ids.length ? await getDb().all<{ id: string; email: string }>(
-    `SELECT id, email FROM users WHERE id IN (${ids.map(() => "?").join(",")})`, ids,
+  const users = ids.length ? await getDb().all<{ id: string; email: string; is_service?: number }>(
+    `SELECT id, email, is_service FROM users WHERE id IN (${ids.map(() => "?").join(",")})`, ids,
   ) : [];
   const addresses = new Map(users.map(u => [u.id, u.email]));
+  const serviceIds = new Set(users.filter((u) => Number(u.is_service) === 1).map((u) => u.id));
   const owners = new Map<string, string | null>();
   const accounts = new Map<string, Awaited<ReturnType<typeof hostedSeats>>>();
   for (const change of changes) {
+    if (change.userId && serviceIds.has(change.userId)) continue;
     if (change.next === "viewer") continue;
     let ownerEmail = change.teamOwnerEmail;
     if (change.nestId) {

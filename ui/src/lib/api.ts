@@ -392,11 +392,6 @@ export async function getHealth() {
 
 export async function getHostedSubscriptionUsage() {
   return request<{
-    credits_used: number;
-    credits_limit: number;
-    period_end: string;
-    overage_rate: string;
-    estimated_overage: number;
     seats_used: number;
     seats_allowed: number;
   }>("/hosted-subscription/usage");

@@ -302,6 +302,7 @@ authRoutes.post("/token-exchange", handleTokenExchange);
 
 // PromptOwl signs its roster so we can count local access without a callback
 // or disclosing Nest identities. Login and MCP tickets cannot request usage.
+const HOSTED_SEAT_TICKET_MAX_TTL_SECONDS = 120;
 authRoutes.post("/hosted-seats", async (c) => {
   const secret = config.OFFICIAL_COMMUNITY_SSO_SECRET;
   if (!config.SHARED_DEPLOYMENT || !secret) return c.json({ error: "Not found" }, 404);
@@ -312,8 +313,11 @@ authRoutes.post("/hosted-seats", async (c) => {
   } catch {
     return c.json({ error: "Invalid seat ticket" }, 401);
   }
+  const now = Math.floor(Date.now() / 1000);
   if (
     claims.scope !== "hosted-seats" || claims.jti || !isValidTicketSub(claims.sub) ||
+    typeof claims.exp !== "number" || !Number.isFinite(claims.exp) ||
+    claims.exp > now + HOSTED_SEAT_TICKET_MAX_TTL_SECONDS ||
     (config.PUBLIC_BASE_URL && claims.aud !== config.PUBLIC_BASE_URL) ||
     !("members" in claims) || !Array.isArray(claims.members) || !claims.members.every((m) => typeof m === "string")
   ) {

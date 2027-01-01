@@ -17,11 +17,6 @@ type HostedSubscription = {
 };
 
 type Usage = {
-  credits_used: number;
-  credits_limit: number;
-  period_end: string;
-  overage_rate: string;
-  estimated_overage: number;
   seats_used: number;
   seats_allowed: number;
 };
@@ -108,28 +103,21 @@ export default function SubscriptionPage() {
       {usage && (
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Current Usage (this period)</CardTitle>
+            <CardTitle className="text-base">Seat usage</CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
             <div>
               <div className="flex justify-between text-sm mb-1">
-                <span>Credits: {usage.credits_used.toLocaleString()} / {usage.credits_limit.toLocaleString()}</span>
-                <span>{Math.min(Math.round((usage.credits_used / usage.credits_limit) * 100), 100)}%</span>
+                <span>Seats: {usage.seats_used} / {usage.seats_allowed}</span>
+                <span>{usage.seats_allowed > 0 ? Math.min(Math.round((usage.seats_used / usage.seats_allowed) * 100), 100) : 0}%</span>
               </div>
               <div className="h-2 w-full rounded bg-muted">
                 <div
                   className="h-2 rounded bg-primary transition-all"
-                  style={{ width: `${Math.min(Math.round((usage.credits_used / usage.credits_limit) * 100), 100)}%` }}
+                  style={{ width: `${usage.seats_allowed > 0 ? Math.min(Math.round((usage.seats_used / usage.seats_allowed) * 100), 100) : 0}%` }}
                 />
               </div>
             </div>
-            <div className="text-sm text-muted-foreground">
-              Seats: {sub.seatsUsed} of {sub.seatsAllowed} • Overage rate: {usage.overage_rate} • Est. overage: ${usage.estimated_overage}
-              <br />Period ends: {new Date(usage.period_end).toLocaleDateString()}
-            </div>
-            {Math.min(Math.round((usage.credits_used / usage.credits_limit) * 100), 100) > 70 && (
-              <p className="text-sm text-amber-600">Usage high — consider upgrading to avoid overages.</p>
-            )}
           </CardContent>
         </Card>
       )}
