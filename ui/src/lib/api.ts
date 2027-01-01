@@ -7195,6 +7195,7 @@ export interface MemoryRuleRow {
   backlog?: number | null;
   backlog_display?: string | null;
   can_pause?: boolean;
+  pause_disabled_reason?: string | null;
   can_resume?: boolean;
   can_run?: boolean;
   can_edit?: boolean;

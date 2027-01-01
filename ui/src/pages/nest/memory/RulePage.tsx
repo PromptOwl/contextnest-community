@@ -91,11 +91,11 @@ export function RulePage({ nestId, ruleId, onBack, onChanged }: { nestId: string
           )}
           <div className="flex flex-wrap gap-2">
             {rule.state === "paused" ? (
-              <Button size="sm" variant="outline" disabled={rule.can_pause === false} onClick={() => void act("Resumed", () => api.memoryRuleAction(nestId, ruleId, "resume"))}>
+              <Button size="sm" variant="outline" disabled={rule.can_pause === false} title={typeof rule.pause_disabled_reason === "string" ? rule.pause_disabled_reason : undefined} onClick={() => void act("Resumed", () => api.memoryRuleAction(nestId, ruleId, "resume"))}>
                 Resume
               </Button>
             ) : (
-              <Button size="sm" variant="outline" disabled={rule.can_pause === false} onClick={() => void act("Paused", () => api.memoryRuleAction(nestId, ruleId, "pause"))}>
+              <Button size="sm" variant="outline" disabled={rule.can_pause === false} title={typeof rule.pause_disabled_reason === "string" ? rule.pause_disabled_reason : undefined} onClick={() => void act("Paused", () => api.memoryRuleAction(nestId, ruleId, "pause"))}>
                 Pause
               </Button>
             )}

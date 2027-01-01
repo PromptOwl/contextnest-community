@@ -45,6 +45,13 @@ describe("story 2a — editor, preview, Run now and budget (main world)", () => 
     expect(node.data.node.type).toBe("agent");
     const row = await forgetRow(w, DRAFT_2A1.name);
     expect(rowText(row)).toContain("In review · Runs after approval");
+    expect(row?.can_pause).toBe(false);
+    expect(row?.pause_disabled_reason).toContain("Runs after approval");
+    expect(page.data.rule?.can_pause).toBe(false);
+    expect(page.data.rule?.pause_disabled_reason).toContain("Runs after approval");
+    const paused = await req(w, w.p.dana, "POST", memoryPath(w.nw, `/rules/${v2}/pause`), {});
+    expect(paused.status).toBe(409);
+    expect(paused.text).toContain("Runs after approval");
     const ran = await run(w, w.p.dana, v2);
     expect(ran.status).toBe(409);
     expect(ran.text).toContain("Runs after approval");

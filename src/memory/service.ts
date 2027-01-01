@@ -570,6 +570,9 @@ export async function pauseRule(nestId: string, ruleId: string, caller: Caller, 
   const ctx = await gate(nestId, caller, "manage");
   const rule = await liveRule(nestId, ruleId);
   const now = nowIso();
+  if ((await syncApproval(rule, now)).inReview) {
+    throw new MemoryError(409, "rule_in_review", "Runs after approval — nothing to pause yet");
+  }
   const saved = await changeRule(nestId, rule.id, (r) => {
     if (paused) r.state.paused = { by: ctx.userId, at: now };
     else {
@@ -783,7 +786,8 @@ export async function forgetRows(ctx: Ctx, rules: RuleRec[], now = nowIso()) {
       autopilot: { on: !!ap?.on, since: ap?.on ? ap.since : null, dropped_at: ap?.droppedAt ?? null },
       can_run: !blocked,
       run_disabled_reason: inReview ? "Runs after approval" : rule.state.paused ? "Resume to run" : capped ? "Monthly cap reached" : auto ? "Paused itself: review its digest" : null,
-      can_pause: ctx.manager,
+      can_pause: ctx.manager && !inReview,
+      pause_disabled_reason: inReview ? "Runs after approval — nothing to pause yet" : null,
       can_edit: ctx.manager,
       can_set_autopilot: ctx.manager,
     });
