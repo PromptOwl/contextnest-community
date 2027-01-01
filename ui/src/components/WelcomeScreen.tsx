@@ -406,6 +406,7 @@ function FactCard({
   onEdit?: () => void;
 }) {
   const [busy, setBusy] = useState<FactVerdict | null>(null);
+  const [held, setHeld] = useState(false);
   const q = useQuery({ queryKey: ["onboarding", "fact", nest.id, node.id], queryFn: () => api.getNode(nest.id, node.id), staleTime: 60_000 });
   const preview = factPreview(q.data?.node?.content);
   const act = async (v: FactVerdict) => {
@@ -416,11 +417,15 @@ function FactCard({
         const how = looksRightAction(node0?.status);
         if (how === "approve") await api.approveNode(nest.id, node.id, "Checked on the welcome screen", node0?.version);
         else if (how === "publish") {
-          const res = await api.updateNode(nest.id, node.id, { status: "published", changeNote: "Checked on the welcome screen" }, node0?.version);
-          // With review on, the edit is kept as a draft for a reviewer: not approved yet.
-          if ((res as { node?: { status?: string } })?.node?.status !== "published") throw new Error("This nest has review on, so a reviewer publishes this fact.");
-        }
-        else if (how === null) throw new Error("That fact can't be approved from here. Open it to see where it stands.");
+          const res = (await api.updateNode(nest.id, node.id, { status: "published", changeNote: "Checked on the welcome screen" }, node0?.version)) as { node?: { status?: string } };
+          // With review on, the edit is kept as a draft for a reviewer: not
+          // approved, and Looks right is not offered again (it would only save
+          // the same edit once more).
+          if (res?.node?.status !== "published") {
+            setHeld(true);
+            return;
+          }
+        } else if (how === null) throw new Error("That fact can't be approved from here. Open it to see where it stands.");
       } else await api.archiveNode(nest.id, node.id, "Removed on the welcome screen");
       onVerdict(v);
     } catch (err) {
@@ -438,7 +443,11 @@ function FactCard({
         ) : (
           preview && <p className="text-sm text-muted-foreground">{preview}</p>
         )}
-        {verdict ? (
+        {held && !verdict ? (
+          <p className="text-xs text-muted-foreground" role="status" data-testid={`fact-held-${node.id}`}>
+            This nest has review on, so a reviewer publishes this fact.
+          </p>
+        ) : verdict ? (
           <p className="flex items-center gap-1.5 text-xs text-muted-foreground" role="status">
             <Check className="h-3.5 w-3.5" aria-hidden /> {verdict === "approved" ? "Approved" : "Removed"}
           </p>
