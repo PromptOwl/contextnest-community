@@ -1844,7 +1844,7 @@ export default function App() {
               // In the reader the brand is the site's home: its home page, not the dashboard.
               setView(view.page === "nest" && nestIsReaderView ? { ...view, readerDoc: undefined } : { page: "dashboard" })
             }
-            className={`flex shrink-0 items-center gap-2 hover:opacity-80${showSidebar ? " md:hidden" : ""}${withSidebar ? " max-sm:hidden" : ""}`}
+            className={`flex shrink-0 items-center gap-2 hover:opacity-80${showSidebar ? " md:hidden" : ""}${withSidebar ? " max-sm:hidden" : ""}${view.page === "document" && !readerBrand ? " bar-max-2xl:!hidden" : ""}`}
           >
             {readerBrand ? (
               // Branded reader: the nest's logo (falling back to the server's
@@ -1880,13 +1880,16 @@ export default function App() {
             )}
           </button>
           {withSidebar && crumbs.length > 0 && (
-            <nav aria-label="Breadcrumb" className="ml-1 flex min-w-0 items-center gap-1 text-sm" data-testid="header-breadcrumb">
+            <nav aria-label="Breadcrumb" className="ml-1 flex min-w-0 flex-1 items-center gap-1 overflow-hidden text-sm" data-testid="header-breadcrumb">
               {crumbs.map((c, i) => {
                 const last = i === crumbs.length - 1;
                 return (
                   // On a phone only the current page shows: three crumbs cut to
                   // "H… › Ac… › O…" said nothing, and the page names the nest.
-                  <span key={i} className={`flex min-w-0 items-center gap-1${last ? "" : " max-sm:hidden"}`}>
+                  // Keep the location readable before spending the remaining
+                  // space on the page title (PO-1844). Bound very long nest
+                  // names so they can still ellipsize on a narrow header.
+                  <span key={i} className={`flex min-w-0 items-center gap-1${last ? " flex-1" : i < 2 ? " shrink-0 max-w-64 max-sm:hidden" : " max-sm:hidden"}`}>
                     {i > 0 && <ChevronRight className={`h-3.5 w-3.5 shrink-0 text-muted-foreground/60${last ? " max-sm:hidden" : ""}`} aria-hidden />}
                     {last || !c.go ? (
                       <span className={crumbLabelClass(last)} aria-current={last ? "page" : undefined}>{c.label}</span>
@@ -1905,6 +1908,8 @@ export default function App() {
               field-styled button, so the same feature looked like two
               (CU-wdqcq012uv). What differs
               between pages is scope, and the palette states that itself. */}
+          {/* Documents also carry edit actions: keep Search compact until the
+              bar can show its field without sacrificing the nest (PO-1844). */}
           {canQuickOpen && (
             <button
               onClick={() => setShowQuickOpen(true)}
@@ -1913,15 +1918,15 @@ export default function App() {
                   ? "Search nests and documents (⌘K)"
                   : "Search this nest (⌘K)"
               }
-              className={`flex shrink-0 items-center gap-2 h-9 w-9 justify-center ${withSidebar ? "bar-sm:w-36 bar-xl:w-44 bar-2xl:w-64 bar-sm:justify-start bar-sm:pl-3 bar-sm:pr-2" : "sm:w-44 lg:w-52 2xl:w-64 sm:justify-start sm:pl-3 sm:pr-2"} rounded-md border border-input bg-background text-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground transition-colors`}
+              className={`flex shrink-0 items-center gap-2 h-9 w-9 justify-center ${withSidebar ? view.page === "document" ? "bar-2xl:w-64 bar-2xl:justify-start bar-2xl:pl-3 bar-2xl:pr-2" : "bar-sm:w-36 bar-xl:w-44 bar-2xl:w-64 bar-sm:justify-start bar-sm:pl-3 bar-sm:pr-2" : "sm:w-44 lg:w-52 2xl:w-64 sm:justify-start sm:pl-3 sm:pr-2"} rounded-md border border-input bg-background text-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground transition-colors`}
               aria-label="Search"
               data-testid="global-search-trigger"
             >
               <Search className="h-4 w-4 shrink-0" />
-              <span className={`hidden ${withSidebar ? "bar-sm:inline" : "sm:inline"} flex-1 text-left truncate`}>
+              <span className={`hidden ${withSidebar ? view.page === "document" ? "bar-2xl:inline" : "bar-sm:inline" : "sm:inline"} flex-1 text-left truncate`}>
                 {view.page === "dashboard" ? "Search nests and documents…" : "Search this nest…"}
               </span>
-              <kbd className={`hidden ${withSidebar ? "bar-sm:inline" : "sm:inline"} text-[10px] font-mono bg-muted text-muted-foreground px-1 py-0.5 rounded border border-border`}>
+              <kbd className={`hidden ${withSidebar ? view.page === "document" ? "bar-2xl:inline" : "bar-sm:inline" : "sm:inline"} text-[10px] font-mono bg-muted text-muted-foreground px-1 py-0.5 rounded border border-border`}>
                 ⌘K
               </kbd>
             </button>

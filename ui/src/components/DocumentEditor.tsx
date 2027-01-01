@@ -2797,7 +2797,7 @@ export function DocumentEditor({
           </Button>
           {/* Chain: nest > ancestors… > doc. Chip click truncates chain. */}
           {/* One line: the trail truncates rather than wrapping the bar. */}
-          <div className="flex items-center gap-2 min-w-0 flex-nowrap overflow-hidden">
+          <div className="flex flex-1 items-center gap-2 min-w-0 flex-nowrap overflow-hidden">
             <button
               type="button"
               onClick={() =>
@@ -2851,6 +2851,9 @@ export function DocumentEditor({
                 Title field sits directly below (an <h1> in view mode), so the
                 trail ended in the same string the next line already shows. The
                 crumbs answer "where am I", the field answers "what is this". */}
+          </div>
+            {/* Status is not part of the truncating location trail: otherwise
+                its own shrink-0 still lets the ancestor clip it (PO-1844). */}
             {!isNew && isDocumentLifecycleStatus(status) && (
               <LifecycleStatusBadge
                 status={status}
@@ -2890,7 +2893,6 @@ export function DocumentEditor({
             )}
             {/* "Unsaved changes" moved to the sticky action bar at the bottom,
                 where it sits beside the Save button it is about. */}
-          </div>
         </div>
         {/* Right side: state, then every action. The write actions (Save,
             Submit, Discard) used to sit in a sticky footer under the form;
@@ -4855,7 +4857,7 @@ export function DocumentEditor({
                           data-testid="document-editor-discard"
                         >
                           <Undo2 className="h-4 w-4 sm:mr-1.5" />
-                          <span className="hidden sm:inline bar-max-xl:hidden">{discarding ? "Discarding…" : "Discard draft"}</span>
+                          <span className="hidden bar-2xl:inline">{discarding ? "Discarding…" : "Discard draft"}</span>
                         </Button>
                       )}
                     {showSubmit && (
@@ -4869,7 +4871,7 @@ export function DocumentEditor({
                         title="Saves your changes and sends them to a reviewer."
                       >
                         <Send className="h-4 w-4 sm:mr-1.5" />
-                        <span className="hidden sm:inline bar-max-xl:hidden">Submit for review</span>
+                        <span className="hidden bar-2xl:inline">Submit for review</span>
                       </Button>
                     )}
                     {/* Own pending submission auto-saves — a status line, not a Save button. */}
