@@ -140,7 +140,7 @@ describe("hosted subscription", () => {
       { email: "extra@acme.test" },
       user.apiKey,
     );
-    expect(refused.status).toBe(400);
+    expect(refused.status).toBe(402);
   });
 
   it("allows only one concurrent Hosted Team member add for the final seat", async () => {
@@ -447,7 +447,7 @@ describe("hosted subscription", () => {
     const sub = await jsonRequest(app, "GET", "/hosted-subscription", undefined, apiKey);
     expect(sub.data).toMatchObject({ seatsUsed: 2, members: [state.ownerEmail] });
     const add = (email: string) => jsonRequest(app, "POST", "/hosted-subscription/members", { email }, apiKey);
-    expect((await add("extra@acme.test")).status).toBe(400);
+    expect((await add("extra@acme.test")).status).toBe(402);
     const added = await add("reader@acme.test");
     expect(added.data).toMatchObject({ seatsUsed: 2, members: [state.ownerEmail, "reader@acme.test"] });
     const removed = await jsonRequest(app, "DELETE", "/hosted-subscription/members", { email: "reader@acme.test" }, apiKey);
