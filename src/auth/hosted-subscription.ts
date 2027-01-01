@@ -44,7 +44,8 @@ async function promptOwl(path: string, init?: RequestInit): Promise<HostedSubscr
       ...init,
       headers: {
         Authorization: `Bearer ${secret}`,
-        "Content-Type": "application/json",
+        ...config.PROMPTOWL_FETCH_HEADERS,
+        Authorization: `Bearer ${secret}`,
         ...(init?.headers || {}),
       },
     });
