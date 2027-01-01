@@ -67,6 +67,27 @@ describe("hosted subscription", () => {
     await env.cleanup();
   });
 
+  it("sends the Vercel bypass header and keeps the SSO Authorization to PromptOwl", async () => {
+    process.env.OFFICIAL_COMMUNITY_SSO_SECRET = "sso-secret";
+    process.env.PROMPTOWL_BYPASS_SECRET = "bypass-secret";
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ plan: "free", ownerEmail: "a@example.com", members: [], active: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const { fetchHostedSubscription } = await import("../src/auth/hosted-subscription.js");
+      await fetchHostedSubscription("a@example.com");
+      const headers = (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].headers as Record<string, string>;
+      expect(headers["x-vercel-protection-bypass"]).toBe("bypass-secret");
+      expect(headers.Authorization).toBe("Bearer sso-secret");
+    } finally {
+      delete process.env.PROMPTOWL_BYPASS_SECRET;
+    }
+  });
+
   it("hides the hosted subscription API when SHARED_DEPLOYMENT is off", async () => {
     const app = await createTestApp("key");
     const user = await registerUser(app, "owner@acme.test");
