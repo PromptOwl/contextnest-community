@@ -14,6 +14,7 @@ import {
   learnView,
   nextScreenNest,
   nextStep,
+  looksRightAction,
   pluginFits,
   readFirstRunProgress,
   recipeCards,
@@ -468,4 +469,14 @@ describe("PO-1977 the recipe failure line after the QA recheck", () => {
     expect(long.line).toContain("b.");
     expect(long.locked).toBe(false);
   }, 120_000);
+});
+
+describe("PO-2066 Looks right", () => {
+  it("approves a fact in review, publishes a draft, leaves a live one, and refuses any other status", () => {
+    expect(looksRightAction("pending_review")).toBe("approve");
+    expect(looksRightAction("draft")).toBe("publish");
+    expect(looksRightAction("published")).toBe("live");
+    expect(looksRightAction("rejected")).toBeNull();
+    expect(looksRightAction(undefined)).toBeNull();
+  });
 });

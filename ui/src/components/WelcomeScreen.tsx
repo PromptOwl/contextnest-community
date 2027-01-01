@@ -68,6 +68,7 @@ import {
   UPLOAD_ACCEPT,
   claudeConnectorSteps,
   factPreview,
+  looksRightAction,
   factsSummary,
   factsToCheck,
   firstRunStore,
@@ -411,11 +412,15 @@ function FactCard({
     setBusy(v);
     try {
       if (v === "approved") {
-        // A fact waiting for review is approved. A distilled fact in the
-        // ungoverned nest Create my nest made is a draft nobody submitted, so
-        // the review route refuses it (PO-2066): there, Looks right publishes it.
-        if (q.data?.node?.status === "pending_review") await api.approveNode(nest.id, node.id, "Checked on the welcome screen", q.data?.node?.version);
-        else await api.updateNode(nest.id, node.id, { status: "published", changeNote: "Checked on the welcome screen" }, q.data?.node?.version);
+        const node0 = q.data?.node;
+        const how = looksRightAction(node0?.status);
+        if (how === "approve") await api.approveNode(nest.id, node.id, "Checked on the welcome screen", node0?.version);
+        else if (how === "publish") {
+          const res = await api.updateNode(nest.id, node.id, { status: "published", changeNote: "Checked on the welcome screen" }, node0?.version);
+          // With review on, the edit is kept as a draft for a reviewer: not approved yet.
+          if ((res as { node?: { status?: string } })?.node?.status !== "published") throw new Error("This nest has review on, so a reviewer publishes this fact.");
+        }
+        else if (how === null) throw new Error("That fact can't be approved from here. Open it to see where it stands.");
       } else await api.archiveNode(nest.id, node.id, "Removed on the welcome screen");
       onVerdict(v);
     } catch (err) {
@@ -439,7 +444,7 @@ function FactCard({
           </p>
         ) : (
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" onClick={() => void act("approved")} disabled={!!busy} data-testid={`fact-approve-${node.id}`}>
+            <Button size="sm" onClick={() => void act("approved")} disabled={!!busy || !q.data} data-testid={`fact-approve-${node.id}`}>
               {busy === "approved" ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <ThumbsUp className="mr-1.5 h-3.5 w-3.5" />}
               Looks right
             </Button>

@@ -42,4 +42,26 @@ describe("PO-2066 the first run's Looks right on a distilled fact", () => {
     expect(pub.data.node.status).toBe("published");
     expect(pub.data.node.content).toContain("Acme sells widgets");
   });
+
+  it("EX-3 with review on, the owner's publish edit does not publish the draft", async () => {
+    const { app, pia, nestId, nodeId } = await distilledDraft();
+    await jsonRequest(app, "PATCH", `/nests/${nestId}/settings`, { stewardship_enabled: true }, pia.apiKey);
+    const pub = await jsonRequest(app, "PATCH", `/nests/${nestId}/nodes/${encodeURIComponent(nodeId)}`, { status: "published" }, pia.apiKey);
+    const got = await jsonRequest(app, "GET", `/nests/${nestId}/nodes/${encodeURIComponent(nodeId)}`, undefined, pia.apiKey);
+    // The edit is saved, but the draft waits for a reviewer: the welcome
+    // screen checks the returned status and does not call it approved.
+    expect(pub.status).toBe(200);
+    expect(pub.data.node.status).not.toBe("published");
+    expect(got.data.node.status).not.toBe("published");
+  });
+
+  it("EX-4 a reader of the nest cannot publish the draft", async () => {
+    const { app, pia, nestId, nodeId } = await distilledDraft();
+    const rae = await registerUser(app, "rae@facts.test", "Rae");
+    await jsonRequest(app, "POST", `/nests/${nestId}/collaborators`, { email: "rae@facts.test", permission: "read" }, pia.apiKey);
+    const pub = await jsonRequest(app, "PATCH", `/nests/${nestId}/nodes/${encodeURIComponent(nodeId)}`, { status: "published" }, rae.apiKey);
+    expect(pub.status).toBeGreaterThanOrEqual(400);
+    const got = await jsonRequest(app, "GET", `/nests/${nestId}/nodes/${encodeURIComponent(nodeId)}`, undefined, pia.apiKey);
+    expect(got.data.node.status).toBe("draft");
+  });
 });
