@@ -43,7 +43,7 @@ async function promptOwl(path: string, init?: RequestInit): Promise<HostedSubscr
     res = await fetch(`${base()}${path}`, {
       ...init,
       headers: {
-        Authorization: `Bearer ${secret}`,
+        // Content-Type and the Vercel bypass header come from here.
         ...config.PROMPTOWL_FETCH_HEADERS,
         Authorization: `Bearer ${secret}`,
         ...(init?.headers || {}),
