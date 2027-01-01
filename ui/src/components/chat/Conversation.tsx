@@ -12,7 +12,7 @@ import { ArrowDown, Loader2, Lock, MessagesSquare, WifiOff } from "lucide-react"
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import type { AgentHandle, ChannelMessage, ChannelPost, ChannelSummary } from "../../lib/api";
+import type { AgentHandle, ChannelMessage, ChannelPost, ChannelSummary, ChatAttachment } from "../../lib/api";
 import { channelLabel, type TimelineState } from "../../lib/channels";
 import { buildConversation, newLineAnchor, sortChronological } from "../../lib/chat-grouping";
 import { messageFeatures } from "../../lib/chat-harness";
@@ -50,8 +50,11 @@ export interface ConversationProps {
   highlightMessage?: string | null;
   draft: string;
   onDraft: (next: string) => void;
-  onPost: (body: string) => Promise<void>;
-  onReply: (post: ChannelPost, body: string) => Promise<void>;
+  /** `attachments`: the ids of the files `onUpload` stored. */
+  onPost: (body: string, attachments: string[]) => Promise<void>;
+  onReply: (post: ChannelPost, body: string, attachments: string[]) => Promise<void>;
+  /** Stores a file for a message here; rejects with the reason it is refused. */
+  onUpload?: (file: File) => Promise<ChatAttachment>;
   /** Show a thread in full where it is; null shows it collapsed again. */
   onExpand: (post: ChannelPost | null) => void;
   onSetResolved: (post: ChannelPost, resolved: boolean) => void;
@@ -336,7 +339,8 @@ export function Conversation(p: ConversationProps) {
                     onReplying={(open) => (open ? startReply(row.message) : setReplying(null))}
                     draft={replyDrafts[row.message.id] ?? ""}
                     onDraft={(next) => setReplyDrafts((d) => ({ ...d, [row.message.id]: next }))}
-                    onReply={(body) => p.onReply(row.message, body)}
+                    onReply={(body, attachments) => p.onReply(row.message, body, attachments)}
+                    onUpload={p.onUpload}
                     people={p.people}
                     agents={p.agents}
                     extras={features.broadcast ? MENTION_EXTRAS : undefined}
@@ -376,6 +380,7 @@ export function Conversation(p: ConversationProps) {
               if (next) p.onType?.();
             }}
             onSend={p.onPost}
+            onUpload={p.onUpload}
             people={p.people}
             agents={p.agents}
             extras={features.broadcast ? MENTION_EXTRAS : undefined}

@@ -343,13 +343,15 @@ export function useChannels(nestId: string, selected: string | null, threadId: s
   const actions = useMemo(
     () => ({
       /** Post a message; resolves to what became of each @mention. */
-      post: async (body: string) => {
-        const r = await api.createAnnotation(nestId, nodeId, { body, anchor: null });
+      post: async (body: string, attachments: string[]) => {
+        const r = await api.createAnnotation(nestId, nodeId, { body, anchor: null, attachments });
         await pullNew();
         return r.mentions;
       },
-      reply: async (post: api.ChannelPost, body: string) => {
-        const r = await api.replyAnnotation(nestId, nodeId, post.id, body);
+      /** A file for a message here, before it is sent (PO-2017). */
+      upload: (file: File) => api.uploadChatAttachment(nestId, nodeId, file),
+      reply: async (post: api.ChannelPost, body: string, attachments: string[]) => {
+        const r = await api.replyAnnotation(nestId, nodeId, post.id, body, attachments);
         // Replying reopens a resolved thread, and a status change is not a message.
         await (post.status === "resolved" ? rereadOpen() : pullNew());
         return r.mentions;
@@ -403,6 +405,7 @@ export function useChannels(nestId: string, selected: string | null, threadId: s
           deleted: true,
           deleted_at: t.deleted_at,
           deleted_by: t.deleted_by,
+          attachments: [],
           reactions: [],
           pinned: false,
           saved: false,

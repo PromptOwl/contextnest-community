@@ -24,7 +24,7 @@ import { nestChatEnabled } from "../chat/settings.js";
 import { listVisibleNests } from "../nests/service.js";
 import { AppError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
 import { getDb } from "../db/client.js";
-import { messageText, type ChannelNewMessage } from "../channels/channel-service.js";
+import { filesText, messageText, type ChannelNewMessage } from "../channels/channel-service.js";
 import { messageClient } from "../channels/message-meta.js";
 import { RateLimitedError, type ActingCaller } from "../channels/message-access.js";
 import {
@@ -139,7 +139,7 @@ function messageLine(m: ChannelNewMessage, channel: string): string {
 export function searchText(r: SearchResult, q: string): string {
   if (r.results.length === 0) return `No messages match "${q}".`;
   const lines = r.results.map(
-    (h) => `- **${h.actor.label}** in #${h.channel} · ${h.nest_name} (${h.created_at}) [thread ${h.thread_id}; message ${h.message_id}]: ${h.excerpt}\n  ${h.url}`,
+    (h) => `- **${h.actor.label}** in #${h.channel} · ${h.nest_name} (${h.created_at}) [thread ${h.thread_id}; message ${h.message_id}]: ${h.excerpt}${filesText(h.attachments)}\n  ${h.url}`,
   );
   const { offset, has_more } = r.pagination;
   return `${r.results.length} match(es) for "${q}", newest first${offset ? `, from ${offset}` : ""}:\n${lines.join("\n")}${

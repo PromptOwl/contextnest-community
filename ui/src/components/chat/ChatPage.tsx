@@ -245,17 +245,17 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
   }, [data.live, selected, list.data]);
 
   const notify = noticeMentions;
-  const post = async (body: string) => {
+  const post = async (body: string, attachments: string[]) => {
     try {
-      notify(await actions.post(body));
+      notify(await actions.post(body, attachments));
     } catch (e) {
       fail("Could not post the message")(e);
       throw e;
     }
   };
-  const reply = async (to: ChannelPost, body: string) => {
+  const reply = async (to: ChannelPost, body: string, attachments: string[]) => {
     try {
-      notify(await actions.reply(to, body));
+      notify(await actions.reply(to, body, attachments));
     } catch (e) {
       fail("Could not post the reply")(e);
       throw e;
@@ -420,6 +420,7 @@ export function ChatPage({ nestId, nestName, channel: selected, thread: openThre
       onDraft={(next) => setDrafts((d) => ({ ...d, [channel.name]: next }))}
       onPost={post}
       onReply={reply}
+      onUpload={actions.upload}
       onExpand={expand}
       onSetResolved={(p, to) => void actions.setResolved(p.id, to).catch(fail("Could not update the thread"))}
       onPromote={setPromoting}

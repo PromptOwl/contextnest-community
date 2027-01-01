@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { v4 as uuid } from "uuid";
 import type { AuthEnv } from "../auth/middleware.js";
 import { NotFoundError, ValidationError } from "../shared/errors.js";
 import { applyArtifactSandboxHeaders } from "../shared/artifact-sandbox.js";
@@ -26,6 +27,8 @@ import { channelPostRefusal, isNestMember } from "../channels/channel-service.js
 import { messageClient } from "../channels/message-meta.js";
 import { fanOutPostedMessage } from "../channels/post-message.js";
 import { inviteFields } from "../mentions/invite-offer.js";
+import { attachmentsFor, parseAttachmentIds } from "../chat/attachments.js";
+import { isChannelNode } from "../channels/channel-node.js";
 
 /**
  * Routes for hosted-artifact annotations + sandboxed serving.
@@ -52,6 +55,25 @@ function getNodeId(c: any): string {
   } catch {
     return raw;
   }
+}
+
+/**
+ * The text and files of a post or reply. A chat message may be files alone
+ * (PO-2017); a comment on a document is text and takes no file.
+ */
+async function messageInput(nestId: string, nodeId: string, input: { body?: unknown; attachments?: unknown }): Promise<{ body: string; ids: string[] }> {
+  const body = typeof input.body === "string" ? input.body : "";
+  const ids = parseAttachmentIds(input.attachments);
+  if (ids.length && !nodeId.startsWith("nodes/conversations/") && !(await isChannelNode(nestId, nodeId))) {
+    throw new ValidationError("Files can be attached to chat messages only, not to a comment on a document.");
+  }
+  if (!body.trim() && !ids.length) throw new ValidationError("body is required");
+  return { body, ids };
+}
+
+/** `attachments` in the answer to a post that sent some. */
+async function sentFiles(ids: string[], commentId: string) {
+  return ids.length ? { attachments: (await attachmentsFor([commentId])).get(commentId) ?? [] } : {};
 }
 
 // GET /nests/:nestId/nodes/:nodeId/annotations — list threads
@@ -82,22 +104,21 @@ annotationRoutes.post("/:nodeId{.+}/annotations", async (c) => {
     body?: string;
     anchor?: Partial<AnnotationAnchor> | null;
     snapshotVersion?: number | null;
+    attachments?: unknown;
     client?: unknown;
   }>();
-  if (!input.body || !input.body.trim()) {
-    throw new ValidationError("body is required");
-  }
+  const { body, ids } = await messageInput(nestId, nodeId, input);
 
   // A channel takes posts from people added to the nest only (and refuses an
   // @channel the nest is too big for, before anything is written).
-  const refusal = await channelPostRefusal(nestId, nodeId, userId, userEmail, input.body);
+  const refusal = await channelPostRefusal(nestId, nodeId, userId, userEmail, body);
   if (refusal) return c.json({ error: refusal.error }, refusal.status);
 
   const thread = await createThread(
     nestId,
     nodeId,
     {
-      body: input.body,
+      body,
       anchor: (input.anchor as AnnotationAnchor) ?? null,
       snapshotVersion: input.snapshotVersion ?? null,
     },
@@ -106,18 +127,19 @@ annotationRoutes.post("/:nodeId{.+}/annotations", async (c) => {
     // channel timeline's "<agent>, on behalf of <human>". A bare key label is
     // kept beside it, not shown as an agent (message-meta.ts).
     messageClient(attributeRequest(c, input.client), input.client, c.get("apiKeyLabel")),
+    { ids, userId },
   );
   const posted = await fanOutPostedMessage({
     nestId,
     nodeId,
     thread,
     isReply: false,
-    body: input.body,
+    body,
     authorEmail: userEmail,
     authorUserId: userId,
     baseUrl: requestBaseUrl(c.req.url),
   });
-  return c.json({ thread, comment_id: posted.comment_id, mentions: posted.mentions, ...inviteFields(posted.invite) }, 201);
+  return c.json({ thread, comment_id: posted.comment_id, ...(await sentFiles(ids, thread.comments[0].id)), mentions: posted.mentions, ...inviteFields(posted.invite) }, 201);
 });
 
 // POST /nests/:nestId/nodes/:nodeId/annotations/:threadId/comments — reply.
@@ -138,22 +160,23 @@ export async function handleAnnotationReply(
     return c.json({ error: "Access denied" }, 403);
   }
 
-  const input = (await c.req.json()) as { body?: string; client?: unknown };
-  if (!input.body || !input.body.trim()) {
-    throw new ValidationError("body is required");
-  }
+  const input = (await c.req.json()) as { body?: string; attachments?: unknown; client?: unknown };
+  const { body, ids } = await messageInput(nestId, nodeId, input);
 
-  const refusal = await channelPostRefusal(nestId, nodeId, userId, userEmail, input.body);
+  const refusal = await channelPostRefusal(nestId, nodeId, userId, userEmail, body);
   if (refusal) return c.json({ error: refusal.error }, refusal.status);
 
+  const commentId = uuid();
   // addComment also reopens the thread when it was resolved.
   const thread = await addComment(
     nestId,
     nodeId,
     threadId,
     userEmail,
-    input.body,
+    body,
     messageClient(attributeRequest(c, input.client), input.client, c.get("apiKeyLabel")),
+    commentId,
+    { ids, userId },
   );
   // @mentions in the reply; on a document also everyone already in the
   // thread, its watchers and reviewer stewards.
@@ -162,12 +185,12 @@ export async function handleAnnotationReply(
     nodeId,
     thread,
     isReply: true,
-    body: input.body,
+    body,
     authorEmail: userEmail,
     authorUserId: userId,
     baseUrl: requestBaseUrl(c.req.url),
   });
-  return c.json({ thread, comment_id: posted.comment_id, mentions: posted.mentions, ...inviteFields(posted.invite) });
+  return c.json({ thread, comment_id: posted.comment_id, ...(await sentFiles(ids, commentId)), mentions: posted.mentions, ...inviteFields(posted.invite) });
 }
 
 annotationRoutes.post("/:nodeId{.+}/annotations/:threadId/comments", async (c) =>

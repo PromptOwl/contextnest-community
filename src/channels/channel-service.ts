@@ -635,6 +635,8 @@ export interface ChannelMessage {
    *  (`@channel` / `@here`), or nobody — so a client can style what landed
    *  and what didn't. */
   mentions: MentionRef[];
+  /** Its files (PO-2017), opened at GET /nests/:id/chat/attachments/:fileId. */
+  attachments: MessageExtras["attachments"];
   /** Reactions on it, as this reader sees them (PO-1196). */
   reactions: MessageExtras["reactions"];
   pinned: boolean;
@@ -1223,6 +1225,11 @@ function missedText(mentions: MentionRef[]): string {
   return missed.length ? ` [matched nobody: ${missed.join(", ")}]` : "";
 }
 
+/** A message's files as a tool names them (PO-2017); opening one is REST only. */
+export function filesText(files: ChannelMessage["attachments"]): string {
+  return files.length ? ` [files: ${files.map((f) => `${f.name} (${f.type}, ${f.size} bytes)`).join(", ")}]` : "";
+}
+
 /** The body as a tool shows it: a tombstone says so, and edits and
  *  reactions are noted after the text (PO-1196). */
 export function messageText(m: ChannelMessage): string {
@@ -1235,7 +1242,7 @@ export function messageText(m: ChannelMessage): string {
   if (m.steps?.length) marks.push(`steps: ${m.steps.map((s) => s.text || s.tool).join(" → ")}`);
   if (m.handoff && (m.handoff as any).to_kind === "agent") marks.push(`handoff to @${String((m.handoff as any).to)} (${String((m.handoff as any).status ?? "open")})`);
   if (m.wake_paused?.length) marks.push(`paused (back-and-forth limit): ${m.wake_paused.map((h) => `@${h}`).join(", ")}`);
-  return `${m.body}${marks.length ? ` [${marks.join("; ")}]` : ""}`;
+  return `${m.body}${filesText(m.attachments)}${marks.length ? ` [${marks.join("; ")}]` : ""}`;
 }
 
 /** Plain-text rendering of a read, for an agent over MCP. */

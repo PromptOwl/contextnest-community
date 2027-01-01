@@ -274,17 +274,18 @@ export function ChatSlideOver(p: { nestId: string; nestName: string; onClose: ()
               highlightThread={null}
               draft={draft}
               onDraft={setDraft}
-              onPost={async (body) => {
+              onUpload={actions.upload}
+              onPost={async (body, attachments) => {
                 try {
-                  notify(await actions.post(body));
+                  notify(await actions.post(body, attachments));
                 } catch (e) {
                   fail("Could not post the message")(e);
                   throw e;
                 }
               }}
-              onReply={async (post, body) => {
+              onReply={async (post, body, attachments) => {
                 try {
-                  notify(await actions.reply(post, body));
+                  notify(await actions.reply(post, body, attachments));
                 } catch (e) {
                   fail("Could not post the reply")(e);
                   throw e;

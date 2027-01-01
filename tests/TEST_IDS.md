@@ -142,6 +142,20 @@ Many more test IDs already exist across `ui/src/` (governance dialogs, document 
 | `reaction-add` | Add a reaction button on a chat message, a document comment or a stream post |
 | `reaction-picker` | The emoji picker it opens |
 
+## Chat attachments (`ui/src/components/chat/ChatComposer.tsx`, `MessageAttachments.tsx`)
+
+| Test ID | Element |
+|---|---|
+| `chat-attach` | The composer's paperclip button |
+| `chat-attach-input` | The hidden file input it opens |
+| `chat-attach-chip` | One chosen file, before the message is sent |
+| `chat-attach-remove` | The chip's Remove button |
+| `chat-attach-error` | Why a file was refused (`role="alert"`) |
+| `message-attachments` | The files under a sent message |
+| `message-attachment` | One file in it, with its "Preview <file name>" button |
+| `attachment-preview` | The dialog that shows a sent file over the chat |
+| `attachment-download` | The dialog's Download link |
+
 ## Definitions (`ui/src/components/DefinitionsPage.tsx`)
 
 | Test ID | Element |

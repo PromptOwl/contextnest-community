@@ -150,12 +150,13 @@ export function tooLargeError(kind: UploadKind, bytes?: number): AppError {
 // ─── Resolving the bytes ───────────────────────────────────────────────────
 
 /** Which route is asking: it decides the kinds accepted and how they're told apart. */
-export type UploadRoute = "asset" | "pdf" | "office" | "any";
+export type UploadRoute = "asset" | "pdf" | "office" | "chat" | "any";
 
 const ROUTE_KINDS: Record<UploadRoute, UploadKind[]> = {
   asset: ["image", "video"],
   pdf: ["pdf"],
   office: ["office"],
+  chat: ["image", "video", "pdf"],
   any: ["image", "video", "pdf", "office"],
 };
 
@@ -354,6 +355,7 @@ const MISSING_FILE: Record<Exclude<UploadRoute, "any">, string> = {
   asset: 'multipart field "file" (an image or video) is required',
   pdf: 'multipart field "file" (a PDF) is required',
   office: 'multipart field "file" (a .pptx, .docx or .xlsx) is required',
+  chat: 'multipart field "file" (an image, a video or a PDF) is required',
 };
 
 /**
@@ -394,6 +396,14 @@ export async function readUploadRequest(
 }
 
 // ─── Writing ───────────────────────────────────────────────────────────────
+
+/** The content type of a file accepted for a chat message (po-2017). A PDF is
+ *  judged by its bytes, an image or video by its extension, as for assets. */
+export function chatFileType(upload: ResolvedUpload): string {
+  if (upload.kind !== "pdf") return ASSET_CONTENT_TYPES[extOf(upload.filename)];
+  if (!isPdf(upload.bytes)) throw new ValidationError("That file is not a PDF (it does not start with %PDF-).");
+  return "application/pdf";
+}
 
 export interface StoredAsset {
   file: string;

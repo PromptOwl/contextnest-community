@@ -3420,6 +3420,28 @@ export function runMigrations(db: Database.Database): void {
     }
     recordMigration("136_license_cache_credits");
   }
+
+  // 137: message_attachments (po-2017). A file on a chat message; no
+  //   comment_id = uploaded, not sent yet. Bytes: chat/attachments.ts.
+  if (!hasMigration("137_message_attachments")) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS message_attachments (
+        id TEXT PRIMARY KEY,
+        nest_id TEXT NOT NULL REFERENCES nests(id) ON DELETE CASCADE,
+        node_id TEXT NOT NULL,
+        comment_id TEXT REFERENCES annotation_comments(id) ON DELETE CASCADE,
+        uploaded_by TEXT NOT NULL,
+        name TEXT NOT NULL,
+        type TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        position INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_message_attachments_comment ON message_attachments(comment_id);
+      CREATE INDEX IF NOT EXISTS idx_message_attachments_unsent ON message_attachments(nest_id, created_at) WHERE comment_id IS NULL;
+    `);
+    recordMigration("137_message_attachments");
+    }
 }
 
 /**

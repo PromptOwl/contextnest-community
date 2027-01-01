@@ -14,6 +14,7 @@
 import { getDb } from "../db/client.js";
 import { deserializeClient } from "../shared/client-metadata.js";
 import { displayNames, namedActor } from "./message-meta.js";
+import { attachmentsFor, type MessageAttachment } from "../chat/attachments.js";
 
 /** Most reactors named per emoji; the count is still the whole number. */
 export const REACTION_BY_MAX = 10;
@@ -31,6 +32,8 @@ export interface ReactionView {
 export type DeletedBy = "author" | "moderator";
 
 export interface MessageExtras {
+  /** Its files, in the order they were sent (PO-2017); [] on a tombstone. */
+  attachments: MessageAttachment[];
   reactions: ReactionView[];
   pinned: boolean;
   /** Whether the READER saved it — private to them. */
@@ -180,7 +183,8 @@ export async function messageExtras(
   if (rows.length === 0) return out;
   const ids = rows.map((r) => r.id);
   const marks = ids.map(() => "?").join(", ");
-  const [reactions, pinned, saved] = await Promise.all([
+  const [attachments, reactions, pinned, saved] = await Promise.all([
+    attachmentsFor(ids),
     reactionsFor(caller.userId, ids),
     // Pins and saves live in the document pin store (node_pins, migration 097).
     idSet(`SELECT message_id AS comment_id FROM node_pins WHERE nest_id = ? AND scope = 'nest' AND message_id IN (${marks})`, [caller.nestId, ...ids]),
@@ -190,6 +194,7 @@ export async function messageExtras(
     const deleted = !!r.deleted_at;
     out.set(r.id, {
       // A tombstone carries nothing of what it was.
+      attachments: deleted ? [] : attachments.get(r.id) ?? [],
       reactions: deleted ? [] : reactions.get(r.id) ?? [],
       pinned: !deleted && pinned.has(r.id),
       saved: !deleted && saved.has(r.id),

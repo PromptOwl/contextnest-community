@@ -7,7 +7,7 @@
  */
 import { useMemo, useRef, type ReactNode } from "react";
 import { Link2, Loader2, MessageSquare } from "lucide-react";
-import type { AgentHandle, ChannelMessage, ChannelPost } from "../../lib/api";
+import type { AgentHandle, ChannelMessage, ChannelPost, ChatAttachment } from "../../lib/api";
 import { authorOf } from "../../lib/channels";
 import { buildConversation, dateLabel, inlineThread } from "../../lib/chat-grouping";
 import { parseServerDate } from "../../lib/dates";
@@ -35,7 +35,8 @@ export interface InlineThreadProps {
   onReplying: (open: boolean) => void;
   draft: string;
   onDraft: (next: string) => void;
-  onReply: (body: string) => Promise<void>;
+  onReply: (body: string, attachments: string[]) => Promise<void>;
+  onUpload?: (file: File) => Promise<ChatAttachment>;
   people: MentionMember[];
   agents: AgentHandle[];
   /** `@channel` and `@here` in the picker, where the container has them. */
@@ -144,6 +145,7 @@ export function InlineThread(p: InlineThreadProps) {
               value={p.draft}
               onChange={p.onDraft}
               onSend={p.onReply}
+              onUpload={p.onUpload}
               people={p.people}
               agents={p.agents}
               extras={p.extras}
