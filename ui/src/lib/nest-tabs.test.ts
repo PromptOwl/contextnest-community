@@ -264,13 +264,13 @@ describe("AC-NH-06: the view items in the nest header's ⋯ menu", () => {
   };
   const ids = (o: Partial<typeof base>) => nestViewMenuItems({ ...base, ...o }).map((i) => i.testId);
 
-  it("Given an owner on Documents in list view, then grid switch, Fields and Reader mode, in that order", () => {
-    expect(nestViewMenuItems(base).map((i) => i.label)).toEqual(["Show as grid", "Fields", "Reader mode: Off"]);
-    expect(ids({})).toEqual(["nest-view-grid", "nest-open-fields", "nest-reader-mode"]);
+  it("Given an owner on Documents in list view, then Copy link, grid switch, Fields and Reader mode, in that order", () => {
+    expect(nestViewMenuItems(base).map((i) => i.label)).toEqual(["Copy link", "Show as grid", "Fields", "Reader mode: Off"]);
+    expect(ids({})).toEqual(["nest-copy-link", "nest-view-grid", "nest-open-fields", "nest-reader-mode"]);
   });
 
   it("Given grid view, then the switch offers the list", () => {
-    expect(nestViewMenuItems({ ...base, viewMode: "cards" })[0]).toMatchObject({ key: "list", label: "Show as list", testId: "nest-view-list" });
+    expect(nestViewMenuItems({ ...base, viewMode: "cards" })[1]).toMatchObject({ key: "list", label: "Show as list", testId: "nest-view-list" });
   });
 
   it("Given reader mode is on, then the item says so", () => {
@@ -278,15 +278,16 @@ describe("AC-NH-06: the view items in the nest header's ⋯ menu", () => {
   });
 
   it("Given another tab, then there is no grid/list switch (it only lays out Documents)", () => {
-    expect(ids({ activeTab: "stream" })).toEqual(["nest-open-fields", "nest-reader-mode"]);
+    expect(ids({ activeTab: "stream" })).toEqual(["nest-copy-link", "nest-open-fields", "nest-reader-mode"]);
   });
 
-  it("Given a share-grant-only viewer, then no Fields", () => {
+  it("Given a share-grant-only viewer, then no Fields, but Copy link is still available", () => {
+    expect(ids({ grantOnly: true })).toContain("nest-copy-link");
     expect(ids({ grantOnly: true })).not.toContain("nest-open-fields");
   });
 
-  it("Given someone who can't manage reader mode, an archived nest, or the first load, then no Reader mode", () => {
-    expect(ids({ canManageReaderMode: false })).not.toContain("nest-reader-mode");
+  it("Given someone who can't manage reader mode, an archived nest, or the first load, then no Reader mode, but Copy link is still available", () => {
+    expect(ids({ canManageReaderMode: false })).toEqual(["nest-copy-link", "nest-view-grid", "nest-open-fields"]);
     expect(ids({ nestArchived: true })).not.toContain("nest-reader-mode");
     expect(ids({ initialLoad: true })).not.toContain("nest-reader-mode");
   });

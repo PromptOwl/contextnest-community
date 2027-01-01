@@ -13,6 +13,7 @@ import * as api from "../lib/api";
 import type { SiteInfo } from "../lib/api";
 import { toDraft, toSettings, type SiteDraft } from "../lib/public-site";
 import { SiteDnsPanel } from "./SiteDnsPanel";
+import { CopyButton } from "@/components/ui/copy-button";
 
 /**
  * Public site settings (CU-wdqcq05jhm) — owner / nest admin / server admin.
@@ -26,6 +27,39 @@ export interface PublicSiteDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   nestId: string;
+}
+
+export function PublicSiteLiveBanner({
+  live,
+  url,
+  reason,
+}: {
+  live: boolean;
+  url: string | null;
+  reason: string | null;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-lg border p-3 text-sm">
+      <Globe className="h-4 w-4 text-muted-foreground" />
+      {live && url ? (
+        <>
+          <span className="font-medium">Live at</span>
+          <a href={url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 break-all text-primary underline">
+            {url} <ExternalLink className="h-3 w-3" />
+          </a>
+          <CopyButton
+            text={url}
+            label="Copy link"
+            toastMessage="Public docs link copied"
+            data-testid="public-site-copy-link"
+            className="ml-auto"
+          />
+        </>
+      ) : (
+        <span className="text-muted-foreground">{reason}</span>
+      )}
+    </div>
+  );
 }
 
 export function PublicSiteDialog({ open, onOpenChange, nestId }: PublicSiteDialogProps) {
@@ -97,19 +131,7 @@ export function PublicSiteDialog({ open, onOpenChange, nestId }: PublicSiteDialo
           </div>
         ) : (
           <div className="-mx-4 min-h-0 flex-1 space-y-5 overflow-y-auto border-y px-4 py-4 sm:-mx-6 sm:px-6">
-            <div className="flex flex-wrap items-center gap-2 rounded-lg border p-3 text-sm">
-              <Globe className="h-4 w-4 text-muted-foreground" />
-              {info.live && info.url ? (
-                <>
-                  <span className="font-medium">Live at</span>
-                  <a href={info.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 break-all text-primary underline">
-                    {info.url} <ExternalLink className="h-3 w-3" />
-                  </a>
-                </>
-              ) : (
-                <span className="text-muted-foreground">{info.reason}</span>
-              )}
-            </div>
+            <PublicSiteLiveBanner live={info.live} url={info.url} reason={info.reason} />
 
             <Section title="Custom domain">
               <p className="text-xs text-muted-foreground">

@@ -87,6 +87,7 @@ import { NestOpensOnPicker } from "./nest/NestOpensOnPicker";
 import { NestEmailReplies } from "./nest/NestEmailReplies";
 import { NestSetupPage } from "./nest/NestSetupPage";
 import { copyTextWithToast } from "../lib/clipboard";
+import { nestPath } from "../lib/nest-url";
 import { MetacognitionPanel } from "./MetacognitionPanel";
 import { MemoryScreen } from "../pages/nest/memory/MemoryScreen";
 import { takeMemoryLinkOpened } from "../pages/nest/memory/link";
@@ -1849,6 +1850,18 @@ export function NestView({
             Settings tab. */}
         {(() => {
           const viewActions = {
+            copyLink: {
+              icon: Link2,
+              onSelect: () => {
+                const url = `${window.location.origin}${nestPath(nestId)}`;
+                void copyTextWithToast(
+                  url,
+                  visibility === "public"
+                    ? "Nest link copied"
+                    : "Nest link copied — it opens only for people with access",
+                );
+              },
+            },
             grid: { icon: LayoutGrid, onSelect: () => setViewMode("cards") },
             list: { icon: ListIcon, onSelect: () => setViewMode("list") },
             fields: { icon: SlidersHorizontal, onSelect: () => setFieldsOpen(true) },
