@@ -414,12 +414,14 @@ function FactCard({
     try {
       if (v === "approved") {
         // Decide on the fact as it is now, not as it was cached.
-        const fact = (await q.refetch()).data?.node ?? q.data?.node;
+        const fresh = await q.refetch();
+        const fact = fresh.data?.node;
+        if (fresh.error || !fact) throw new Error("Couldn't read that fact just now. Try again in a moment.");
         const how = looksRightAction(fact?.status);
         if (how === "approve") await api.approveNode(nest.id, node.id, "Checked on the welcome screen", fact?.version);
         else if (how === "publish") {
           const res = (await api.updateNode(nest.id, node.id, { status: "published", changeNote: "Checked on the welcome screen" }, fact?.version)) as { node?: { status?: string } };
-          if (!res?.node) throw new Error("That fact was not approved.");
+          if (!res?.node) throw new Error("The server didn't say where that fact stands. Open it to check.");
           // With review on, the edit is kept as a draft for a reviewer: not
           // approved, and Looks right is not offered again (it would only save
           // the same edit once more). Remove stays.

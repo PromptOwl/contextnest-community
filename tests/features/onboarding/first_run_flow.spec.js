@@ -242,7 +242,7 @@ test.describe('First-run onboarding: the final flow', { tag: ['@regression', '@a
     }
   });
 
-  test('CN-ONBOARD-013 PO-2066 EX-1 a brand-new account checks its website facts: Looks right publishes one, Remove archives another', { tag: ['@po-2066'] }, async ({ browser }) => {
+  test('CN-ONBOARD-013 PO-2066 a brand-new account checks its website facts: Looks right publishes one, Remove archives another, and with review on Looks right waits for a reviewer while Remove stays', { tag: ['@po-2066'] }, async ({ browser }) => {
     test.setTimeout(180_000);
     const ctx = await recordedContext(browser);
     let nestId = null;
@@ -270,7 +270,7 @@ test.describe('First-run onboarding: the final flow', { tag: ['@regression', '@a
         if (route.request().method() !== 'POST') return route.continue();
         nestId = route.request().postDataJSON().nest_id;
         facts = [];
-        for (const title of ['Acme sells widgets', 'Acme ships worldwide']) {
+        for (const title of ['Acme sells widgets', 'Acme ships worldwide', 'Acme has a support line']) {
           const made = await mcpCall(key.api_key, nestId, 'context_create', { title, content: `# ${title}\n\nRead from the website.`, publish: false });
           facts.push({ id: made.id, title });
         }
@@ -302,6 +302,18 @@ test.describe('First-run onboarding: the final flow', { tag: ['@regression', '@a
 
       const approved = await (await ctx.request.get(`/nests/${nestId}/nodes/${encodeURIComponent(facts[0].id)}`)).json();
       expect(approved.node.status).toBe('published');
+
+      // Review turned on mid-run: Looks right keeps the edit for a reviewer,
+      // says so in place of the button, and Remove is still there.
+      const review = await ctx.request.patch(`/nests/${nestId}/settings`, { data: { stewardship_enabled: true } });
+      expect(review.ok(), await review.text()).toBe(true);
+      await check.getByTestId(`fact-approve-${facts[2].id}`).click();
+      await expect(check.getByTestId(`fact-held-${facts[2].id}`)).toBeVisible(SLOW);
+      await expect(check.getByTestId(`fact-approve-${facts[2].id}`)).toHaveCount(0);
+      await expect(check.getByTestId(`fact-remove-${facts[2].id}`)).toBeVisible();
+      await expect(check.getByTestId(`fact-${facts[2].id}`)).not.toHaveAttribute('data-verdict', 'approved');
+      const held = await (await ctx.request.get(`/nests/${nestId}/nodes/${encodeURIComponent(facts[2].id)}`)).json();
+      expect(held.node.status).toBe('draft');
     } finally {
       if (keyId) await ctx.request.delete(`/auth/keys/${keyId}`).catch(() => {});
       if (nestId) await ctx.request.post(`/nests/${nestId}/archive`).catch(() => {});
