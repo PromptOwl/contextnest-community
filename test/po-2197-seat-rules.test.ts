@@ -9,6 +9,7 @@ import { createTestApp, jsonRequest, registerUser, resetAuthRateLimit, setupTest
 const FREE_SEATS = 10;
 
 function stubHosted(state: {
+  teamEndsAt?: string;
   plan: "free" | "team";
   active: boolean;
   ownerEmail: string;
@@ -33,6 +34,7 @@ function stubHosted(state: {
       return new Response(
         JSON.stringify({
           plan: state.plan,
+          teamEndsAt: state.teamEndsAt,
           ownerEmail: state.ownerEmail,
           subscriptionId: state.plan === "team" && state.active ? "sub_po2197" : null,
           seatsAllowed: state.seatsAllowed,
@@ -229,8 +231,9 @@ describe("PO-2197 lock Phase 1 seat rules", () => {
   });
 
   it("EX-8 a cancelled Team stays active until the paid period ends", async () => {
-    // PromptOwl keeps `active: true` until the paid period ends, so Team seat rules still apply.
+    const teamEndsAt = new Date(Date.now() + 86400000).toISOString();
     stubHosted({
+      teamEndsAt,
       plan: "team",
       active: true,
       ownerEmail: "owner@acme.test",
@@ -239,6 +242,8 @@ describe("PO-2197 lock Phase 1 seat rules", () => {
     });
     const { app, owner } = await hostedApp();
     const nestId = await privateNest(app, owner.apiKey, "Cancelled");
+    const sub = await jsonRequest(app, "GET", "/hosted-subscription", undefined, owner.apiKey);
+    expect(sub.data).toMatchObject({ teamEndsAt, plan: "team", active: true, seatsAllowed: 12 });
     expect((await invite(app, owner.apiKey, nestId, "paid@acme.test", "write")).status).toBe(201);
   });
 

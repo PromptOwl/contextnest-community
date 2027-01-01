@@ -6,16 +6,6 @@ import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import * as api from "../../../lib/api";
 
-type HostedSubscription = {
-  plan: "free" | "team";
-  ownerEmail: string;
-  seatsAllowed: number;
-  seatsUsed: number;
-  members: string[];
-  canManage: boolean;
-  canBuyTeam?: boolean;
-};
-
 type Usage = {
   seats_used: number;
   seats_allowed: number;
@@ -32,7 +22,7 @@ async function promptOwlOrigin(): Promise<string | null> {
 }
 
 export default function SubscriptionPage() {
-  const [sub, setSub] = useState<HostedSubscription | null>(null);
+  const [sub, setSub] = useState<api.HostedSubscription | null>(null);
   const [usage, setUsage] = useState<Usage | null>(null);
   const [email, setEmail] = useState("");
   const [addError, setAddError] = useState("");
@@ -129,6 +119,12 @@ export default function SubscriptionPage() {
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
+          {sub.plan === "team" && sub.teamEndsAt && (
+            <p role="status" className="text-sm" data-testid="hosted-subscription-end-date">
+              Team ends on <time dateTime={sub.teamEndsAt}>{new Date(sub.teamEndsAt).toLocaleDateString(undefined, { dateStyle: "long" })}</time>.
+              {" "}Existing access stays in place. The Free plan allows 10 seats.
+            </p>
+          )}
           {sub.plan === "free" ? (
             <p className="text-sm text-muted-foreground">
               Free hosted accounts can have up to {sub.seatsAllowed} users. Buy Team on PromptOwl to add more people.

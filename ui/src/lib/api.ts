@@ -7331,6 +7331,7 @@ export const decideForgetDigest = (nestId: string, requestId: string, approveLin
 export const askMemoryAccess = (nestId: string) => request<{ asked: boolean; owner_name: string | null; text: string }>(memoryPath(nestId, "/ask-access"), { method: "POST", body: "{}" });
 
 export type HostedSubscription = {
+  teamEndsAt?: string;
   canBuyTeam?: boolean;
   plan: "free" | "team";
   ownerEmail: string;

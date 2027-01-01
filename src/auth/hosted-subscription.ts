@@ -26,6 +26,7 @@ export type HostedSubscription = {
   subscriptionId: string | null;
   seatsAllowed: number;
   seatChangePending?: boolean;
+  teamEndsAt?: string;
   seatsUsed: number;
   members: string[];
   canManage: boolean;
