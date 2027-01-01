@@ -260,14 +260,14 @@ export function nestTabOpening(tab: string | null | undefined): { tab: string; f
   return { tab: target.tab, fieldsOpen: false, ...(target.section ? { section: target.section } : {}) };
 }
 
-export type NestViewMenuKey = "grid" | "list" | "fields" | "reader";
+export type NestViewMenuKey = "copyLink" | "grid" | "list" | "fields" | "reader";
 
 /**
- * The "how this page shows" items at the top of the nest header's ⋯ menu
- * (po-1213): the list/grid switch (Documents only — it lays out nothing
- * else), Fields (not for a share-grant-only viewer) and Reader mode (for
- * whoever manages it, once the nest has loaded and while it isn't archived).
- * NestView adds the icon and the action for each key.
+ * The items in the nest header's ⋯ menu (po-1213, PO-1897): Copy link (for
+ * anyone who can open the nest), the list/grid switch (Documents only — it
+ * lays out nothing else), Fields (not for a share-grant-only viewer) and
+ * Reader mode (for whoever manages it, once the nest has loaded and while it
+ * isn't archived). NestView adds the icon and the action for each key.
  */
 export function nestViewMenuItems(o: {
   activeTab: string;
@@ -278,7 +278,9 @@ export function nestViewMenuItems(o: {
   initialLoad: boolean;
   readerModeEnabled: boolean;
 }): Array<{ key: NestViewMenuKey; label: string; testId: string }> {
-  const items: Array<{ key: NestViewMenuKey; label: string; testId: string }> = [];
+  const items: Array<{ key: NestViewMenuKey; label: string; testId: string }> = [
+    { key: "copyLink", label: "Copy link", testId: "nest-copy-link" },
+  ];
   if (o.activeTab === DEFAULT_NEST_TAB)
     items.push(
       o.viewMode === "list"

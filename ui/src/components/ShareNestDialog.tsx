@@ -15,7 +15,7 @@
  * /visibility paths require "admin" — see src/app.ts). Non-admins who
  * reach this dialog get a friendly error rather than a silent no-op.
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Dialog,
   DialogContent,
@@ -35,6 +35,76 @@ import { NestVisibilityControl } from "./NestVisibilityControl";
 import { TeamShareManager } from "./TeamShareManager";
 import { useAuth } from "../auth/AuthContext";
 import { CopyLinkRow } from "./CopyLinkRow";
+import * as api from "../lib/api";
+import { nestPath } from "../lib/nest-url";
+import { useNestMeta, keys } from "../lib/queries";
+import { useQueryClient } from "@tanstack/react-query";
+
+export interface ShareNestLinksProps {
+  nestId: string;
+  origin: string;
+  visibility?: api.NestVisibility;
+  readerMode?: boolean;
+  publicDocsUrl?: string | null;
+  documentUrl?: string;
+}
+
+/**
+ * Copy-link rows shown at the top of ShareNestDialog:
+ *  - Document link when opened from a document.
+ *  - Nest link otherwise (always), plus Public docs link when the nest is
+ *    public with reader mode on and has a live docs site.
+ */
+export function ShareNestLinks({
+  nestId,
+  origin,
+  visibility = "private",
+  readerMode = false,
+  publicDocsUrl,
+  documentUrl,
+}: ShareNestLinksProps) {
+  if (documentUrl) {
+    return (
+      <CopyLinkRow
+        url={documentUrl}
+        hint="The link opens for people who can see this nest: its visibility and the access below decide who."
+      />
+    );
+  }
+
+  const nestUrl = `${origin}${nestPath(nestId)}`;
+  const nestHint =
+    visibility === "public"
+      ? "Anyone with the link can open this public nest."
+      : visibility === "org"
+        ? "Anyone in this organization can open this nest."
+        : "Anyone with the link still needs access. Only people with access can open it.";
+  const nestToast =
+    visibility === "public"
+      ? "Nest link copied"
+      : "Nest link copied — it opens only for people with access";
+
+  return (
+    <div className="space-y-3">
+      <CopyLinkRow
+        url={nestUrl}
+        label="Nest link"
+        hint={nestHint}
+        toastMessage={nestToast}
+        testId="share-nest-copy-link"
+      />
+      {visibility === "public" && readerMode && publicDocsUrl && (
+        <CopyLinkRow
+          url={publicDocsUrl}
+          label="Public docs link"
+          hint="Anyone on the web can read the published docs site."
+          toastMessage="Public docs link copied"
+          testId="share-docs-copy-link"
+        />
+      )}
+    </div>
+  );
+}
 
 interface ShareNestDialogProps {
   nestId: string;
@@ -67,11 +137,37 @@ export function ShareNestDialog({
   const [tab, setTab] = useState<"people" | "teams">(initialTab ?? "people");
   const currentEmail = adminStatus?.me?.email?.toLowerCase() ?? "";
   const [error, setError] = useState<string | null>(null);
+  const qc = useQueryClient();
+  const meta = useNestMeta(nestId);
+  const nestMeta = (meta.data as any)?.nest;
+  const visibility = (nestMeta?.visibility as api.NestVisibility | undefined) ?? "private";
+  const readerMode = !!nestMeta?.reader_mode;
+  const showDocsLink = !documentUrl && visibility === "public" && readerMode;
+  const [publicDocsUrl, setPublicDocsUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!showDocsLink) {
+      setPublicDocsUrl(null);
+      return;
+    }
+    let cancelled = false;
+    api.getNestSite(nestId).then(
+      (info) => {
+        if (!cancelled) setPublicDocsUrl(info.live && info.url ? info.url : null);
+      },
+      () => {
+        if (!cancelled) setPublicDocsUrl(null);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [nestId, showDocsLink]);
 
   return (
     <Dialog open onOpenChange={onClose}>
-      <DialogContent className="sm:max-w-[560px]">
-        <DialogHeader>
+      <DialogContent className="flex max-h-[90vh] flex-col sm:max-w-[560px]">
+        <DialogHeader className="shrink-0">
           <DialogTitle className="flex items-center gap-2">
             <Users className="h-4 w-4" />
             Share nest: {nestName}
@@ -90,7 +186,7 @@ export function ShareNestDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4 py-1">
+        <div className="-mx-4 min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-1 sm:-mx-6 sm:px-6">
           {error && (
             <Alert variant="destructive">
               <AlertCircle className="h-4 w-4" />
@@ -98,17 +194,22 @@ export function ShareNestDialog({
             </Alert>
           )}
 
-          {documentUrl && (
-            <CopyLinkRow
-              url={documentUrl}
-              hint="The link opens for people who can see this nest: its visibility and the access below decide who."
-            />
-          )}
+          <ShareNestLinks
+            nestId={nestId}
+            origin={typeof window !== "undefined" ? window.location.origin : ""}
+            visibility={visibility}
+            readerMode={readerMode}
+            publicDocsUrl={publicDocsUrl}
+            documentUrl={documentUrl}
+          />
 
           {/* Visibility — same control the Collaborators tab renders. */}
           <NestVisibilityControl
             nestId={nestId}
-            onChanged={onChanged}
+            onChanged={() => {
+              void qc.invalidateQueries({ queryKey: keys.nest(nestId) });
+              onChanged();
+            }}
             onError={setError}
             onShareWithTeam={() => setTab("teams")}
           />
@@ -121,10 +222,7 @@ export function ShareNestDialog({
               <TabsTrigger value="people">People</TabsTrigger>
               <TabsTrigger value="teams">Teams</TabsTrigger>
             </TabsList>
-            <TabsContent
-              value="people"
-              className="mt-3 max-h-[52vh] overflow-y-auto pr-1"
-            >
+            <TabsContent value="people" className="mt-3">
               <CollaboratorManager
                 nestId={nestId}
                 nestName={nestName}
@@ -132,16 +230,13 @@ export function ShareNestDialog({
                 currentUserEmail={currentEmail}
               />
             </TabsContent>
-            <TabsContent
-              value="teams"
-              className="mt-3 max-h-[52vh] overflow-y-auto pr-1"
-            >
+            <TabsContent value="teams" className="mt-3">
               <TeamShareManager nestId={nestId} onChanged={onChanged} />
             </TabsContent>
           </Tabs>
         </div>
 
-        <DialogFooter>
+        <DialogFooter className="shrink-0">
           <Button variant="outline" onClick={onClose}>
             Done
           </Button>
