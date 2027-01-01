@@ -319,7 +319,7 @@ authRoutes.post("/hosted-seats", async (c) => {
     typeof claims.exp !== "number" || !Number.isFinite(claims.exp) ||
     claims.exp > now + HOSTED_SEAT_TICKET_MAX_TTL_SECONDS ||
     (config.PUBLIC_BASE_URL && claims.aud !== config.PUBLIC_BASE_URL) ||
-    !("members" in claims) || !Array.isArray(claims.members) || !claims.members.every((m) => typeof m === "string")
+    !("members" in claims) || !Array.isArray(claims.members) || claims.members.length > 1000 || !claims.members.every((m) => typeof m === "string")
   ) {
     return c.json({ error: "Invalid seat ticket" }, 401);
   }

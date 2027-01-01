@@ -159,7 +159,7 @@ describe("hosted subscription", () => {
       jsonRequest(app, "POST", "/hosted-subscription/members", { email: "one@acme.test" }, owner.apiKey),
       jsonRequest(app, "POST", "/hosted-subscription/members", { email: "two@acme.test" }, owner.apiKey),
     ]);
-    expect(results.map((result) => result.status).sort()).toEqual([200, 400]);
+    expect(results.map((result) => result.status).sort()).toEqual([200, 402]);
     expect(state.members).toHaveLength(2);
     expect(new Set(state.members).size).toBe(2);
   });

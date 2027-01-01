@@ -67,7 +67,7 @@ export async function addHostedMember(ownerEmail: string, email: string): Promis
   }
   const { occupied, limit } = await hostedSeats(sub);
   if (!occupied.has(normalizeEmail(email)) && occupied.size >= limit) {
-    throw new ValidationError("All Team seats are in use.");
+    throw new PlanLimitError("users", limit, "All Team seats are in use.", "hosted");
   }
   return promptOwl("/api/community/hosted-subscription", {
     method: "POST",

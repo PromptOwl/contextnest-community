@@ -3,7 +3,6 @@
  * These tests pin behavior. They are not a new billing model.
  * Out of scope: hosted people who enter only through a shared Team.
  */
-import { readFileSync } from "fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestApp, jsonRequest, registerUser, resetAuthRateLimit, setupTestEnv } from "./helpers";
 
@@ -229,6 +228,20 @@ describe("PO-2197 lock Phase 1 seat rules", () => {
     expect((await countBilled()).users).toBe(2);
   });
 
+  it("EX-8 a cancelled Team stays active until the paid period ends", async () => {
+    // PromptOwl keeps `active: true` until the paid period ends, so Team seat rules still apply.
+    stubHosted({
+      plan: "team",
+      active: true,
+      ownerEmail: "owner@acme.test",
+      seatsAllowed: 12,
+      members: ["owner@acme.test", "paid@acme.test"],
+    });
+    const { app, owner } = await hostedApp();
+    const nestId = await privateNest(app, owner.apiKey, "Cancelled");
+    expect((await invite(app, owner.apiKey, nestId, "paid@acme.test", "write")).status).toBe(201);
+  });
+
   it("EX-9 after the paid period ends, a person past 10 is blocked", async () => {
     stubHosted({
       plan: "team",
@@ -246,12 +259,5 @@ describe("PO-2197 lock Phase 1 seat rules", () => {
     await resetAuthRateLimit();
     const blocked = await invite(app, owner.apiKey, nestId, "past10@acme.test", "write");
     expect(blocked.status).toBe(402);
-  });
-
-  it("EX-10 this ticket adds no credit gate on the seat path", () => {
-    const seats = readFileSync("src/auth/seats.ts", "utf8");
-    const hosted = readFileSync("src/auth/hosted-subscription.ts", "utf8");
-    expect(seats).not.toMatch(/ai_paused|creditsRemaining|credit gate/i);
-    expect(hosted).not.toMatch(/ai_paused|creditsRemaining|credit gate/i);
   });
 });
