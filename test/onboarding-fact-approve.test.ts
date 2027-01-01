@@ -51,8 +51,8 @@ describe("PO-2066 the first run's Looks right on a distilled fact", () => {
     // The edit is saved, but the draft waits for a reviewer: the welcome
     // screen checks the returned status and does not call it approved.
     expect(pub.status).toBe(200);
-    expect(pub.data.node.status).not.toBe("published");
-    expect(got.data.node.status).not.toBe("published");
+    expect(pub.data.node.status).toBe("draft");
+    expect(got.data.node.status).toBe("draft");
   });
 
   it("EX-4 a reader of the nest cannot publish the draft", async () => {
