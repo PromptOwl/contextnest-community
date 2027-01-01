@@ -3,7 +3,7 @@
  *
  * - A read collaborator comments and replies, and still cannot edit.
  * - Someone who reaches the nest only through its visibility reads the
- *   document and its threads, with no comment controls.
+ *   document, with no comment controls and none of the team's threads (PO-26).
  *
  * primary_user owns each nest; secondary_user (an ordinary member, never a
  * server admin) is the reader. Nests have no stewards, so a new document is
@@ -121,8 +121,9 @@ test.describe('Comments for people who can only read', { tag: ['@regression', '@
 
         await comments.open(nest.id, doc.id);
         await expect(comments.body).toContainText(DOC_BODY);
-        // The thread on screen proves the panel has loaded, so a missing control is really hidden.
-        await expect(comments.thread(OWNER_COMMENT)).toBeVisible();
+        // This line shows only once the panel has loaded, so a missing control is really hidden.
+        await expect(comments.panel.getByText('No comments yet.')).toBeVisible();
+        await expect(comments.thread(OWNER_COMMENT), "the team's thread is not shown (PO-26)").toHaveCount(0);
         await expect(comments.commentBox).toHaveCount(0);
         await expect(comments.replyButtons).toHaveCount(0);
         await expect(comments.resolveButtons).toHaveCount(0);

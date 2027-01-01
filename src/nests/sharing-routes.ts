@@ -19,6 +19,11 @@ import { parseNote } from "../email-nest/share.js";
 import { assertCanGrant, permissionClass } from "../auth/seats.js";
 import { listNestPeople, mentionablePeople, mayNameByUserId } from "./people-service.js";
 import { setReaderMode } from "./service.js";
+import {
+  isValidPublicCommentsMode,
+  setNestPublicComments,
+} from "../annotations/public-comments.js";
+import type { PublicCommentsMode } from "../annotations/types.js";
 import { setNestVisibility } from "./visibility-service.js";
 import {
   isServerAdminUserId,
@@ -258,10 +263,15 @@ sharingRoutes.patch("/reader-mode", async (c) => {
   const body = await c.req.json<{
     enabled?: boolean;
     home_node?: string | null;
+    public_comments?: PublicCommentsMode;
   }>();
 
   if (body.enabled !== undefined && typeof body.enabled !== "boolean") {
     throw new ValidationError("enabled must be a boolean");
+  }
+
+  if (body.public_comments !== undefined && !isValidPublicCommentsMode(body.public_comments)) {
+    throw new ValidationError("public_comments must be off or moderated");
   }
 
   // home_node is a soft pointer to the landing/hub node; null (or an empty /
@@ -279,9 +289,9 @@ sharingRoutes.patch("/reader-mode", async (c) => {
     }
   }
 
-  if (body.enabled === undefined && homeNode === undefined) {
+  if (body.enabled === undefined && homeNode === undefined && body.public_comments === undefined) {
     throw new ValidationError(
-      "provide enabled and/or home_node to update",
+      "provide enabled, home_node, and/or public_comments to update",
     );
   }
 
@@ -293,14 +303,20 @@ sharingRoutes.patch("/reader-mode", async (c) => {
     throw new NotFoundError("Nest not found");
   }
 
-  await setReaderMode(nestId, { enabled: body.enabled, homeNode });
+  if (body.enabled !== undefined || homeNode !== undefined) {
+    await setReaderMode(nestId, { enabled: body.enabled, homeNode });
+  }
+  if (body.public_comments !== undefined) {
+    await setNestPublicComments(nestId, body.public_comments);
+  }
 
   const saved = (await db.get(
-    "SELECT reader_mode, reader_home_node FROM nests WHERE id = ?",
+    "SELECT reader_mode, reader_home_node, public_comments FROM nests WHERE id = ?",
     [nestId],
-  )) as { reader_mode: number; reader_home_node: string | null };
+  )) as { reader_mode: number; reader_home_node: string | null; public_comments?: string | null };
   return c.json({
     reader_mode: saved.reader_mode,
     reader_home_node: saved.reader_home_node,
+    public_comments: saved.public_comments ?? "off",
   });
 });

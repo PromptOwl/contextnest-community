@@ -3420,6 +3420,26 @@ export function runMigrations(db: Database.Database): void {
     }
     recordMigration("136_license_cache_credits");
   }
+
+  // 137: Public reader comment model (CU-wdqcq01xc2). Adds per-nest
+  //   public_comments posture ('off' | 'moderated', default 'off')
+  //   and moderation/origin columns on annotation_threads & annotation_comments.
+  if (!hasMigration("137_public_reader_comments")) {
+    addColumnsIfMissing(db, [
+      ["nests", "public_comments", "TEXT NOT NULL DEFAULT 'off'"],
+      ["annotation_threads", "moderation_status", "TEXT NOT NULL DEFAULT 'approved'"],
+      ["annotation_threads", "origin", "TEXT NOT NULL DEFAULT 'member'"],
+      ["annotation_comments", "moderation_status", "TEXT NOT NULL DEFAULT 'approved'"],
+      ["annotation_comments", "moderated_by", "TEXT"],
+      ["annotation_comments", "moderated_at", "TEXT"],
+      ["annotation_comments", "origin", "TEXT NOT NULL DEFAULT 'member'"],
+    ]);
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_annot_comments_moderation
+        ON annotation_comments(moderation_status);
+    `);
+    recordMigration("137_public_reader_comments");
+  }
 }
 
 /**

@@ -405,11 +405,13 @@ async function promoteIntoChannelNest(
 
 /** The node a promote writes: its title, the thread quoted, its folder. `from` says where it came from. */
 async function nodeFromThread(threadId: string, kind: PromoteKind, input: { title?: unknown; folder?: unknown }, summary: string, from: string) {
+  // Approved only: a reader's waiting or rejected comment is not copied into a node (PO-26).
   const comments = (await getDb().all(
     `SELECT id, author, body, created_at, client_json FROM annotation_comments
-      WHERE thread_id = ? ORDER BY created_at ASC, id ASC`,
+      WHERE thread_id = ? AND moderation_status = 'approved' ORDER BY created_at ASC, id ASC`,
     [threadId],
   )) as Array<{ id: string; author: string; body: string; created_at: string; client_json: string | null }>;
+  if (comments.length === 0) throw new NotFoundError("Thread not found");
   const title = (typeof input.title === "string" && input.title.trim() ? input.title.trim() : deriveTitle(comments[0]?.body ?? "", kind)).slice(0, MAX_TITLE);
   const names = await displayNames(comments.map((c) => c.author));
   const quoted: string[] = [];

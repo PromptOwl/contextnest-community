@@ -120,7 +120,17 @@ export function projectThreadsToMarkdown(
   );
   lines.push("");
 
-  if (threads.length === 0) {
+  // Public-reader moderation (CU-wdqcq01xc2): never project pending or
+  // rejected comments into the derived markdown node.
+  const approvedThreads = threads
+    .filter((t) => (t.moderationStatus ?? "approved") === "approved")
+    .map((t) => ({
+      ...t,
+      comments: t.comments.filter((c) => (c.moderationStatus ?? "approved") === "approved"),
+    }))
+    .filter((t) => t.comments.length > 0);
+
+  if (approvedThreads.length === 0) {
     lines.push("_No annotations yet._");
     lines.push("");
     return lines.join("\n");
@@ -128,7 +138,7 @@ export function projectThreadsToMarkdown(
 
   // Bucket by snapshot version, newest-first (null sorts last).
   const buckets = new Map<number | null, AnnotationThread[]>();
-  for (const t of threads) {
+  for (const t of approvedThreads) {
     const key = t.snapshotVersion ?? null;
     (buckets.get(key) ?? buckets.set(key, []).get(key)!).push(t);
   }

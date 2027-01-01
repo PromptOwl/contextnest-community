@@ -211,6 +211,7 @@ export const keys = {
   homeRail: () => [...keys.myWorkAll(), "home-rail"] as const,
   myWork: (limit?: number, offset?: number, mentionsOffset?: number, doneTasks?: boolean) =>
     [...keys.myWorkAll(), limit ?? null, offset ?? null, mentionsOffset ?? null, doneTasks ?? null] as const,
+  readerComments: () => [...keys.myWorkAll(), "reader-comments"] as const,
   /** The badge's totals (PO-2078); under myWorkAll, so every My Work signal re-reads it. */
   myWorkCount: () => [...keys.myWorkAll(), "count"] as const,
   /** Every My Drafts read (Drafts and Sent back); re-read on a work event. */
@@ -1378,6 +1379,13 @@ export const reads = {
       staleTime: STALE.governance,
       // No timer of its own: lib/work-events.ts says when to re-read it
       // (a /me/events signal, a stream open, the one slow fallback; PO-1681).
+      refetchOnWindowFocus: "always",
+    }),
+  readerComments: () =>
+    queryOptions({
+      queryKey: keys.readerComments(),
+      queryFn: () => api.listPendingReaderComments(),
+      staleTime: STALE.governance,
       refetchOnWindowFocus: "always",
     }),
   /** What the header ribbon, the rail badge and the preview count: one read

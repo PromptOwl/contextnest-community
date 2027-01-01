@@ -909,7 +909,8 @@ Configure **Public Docs Reader Mode** — a clean, read-only public docs view of
 ```
 - `enabled` (optional boolean) — toggle reader mode. When on, read-only callers (public/anonymous readers) get a stripped three-pane docs reader instead of the tabbed authoring UI; owners/editors/reviewers/admins keep the full UI.
 - `home_node` (optional string | null) — the designated landing/hub node id. `null` (or a blank string) clears it, so the landing node resolves by convention (first node whose id/title is `welcome | index | readme | home | overview`, case-insensitive; else the synthesized Contents table). A non-string, non-null value is rejected `400`.
-- At least one of `enabled` / `home_node` must be present (`400` otherwise).
+- `public_comments` (optional, `"off"` | `"moderated"`, default `"off"`) — whether signed-in people who reach the nest only through its visibility may comment. See **Public reader comments** below.
+- At least one of `enabled` / `home_node` / `public_comments` must be present (`400` otherwise).
 - **`home_node` is a soft pointer, not validated at write time.** An id matching no node in the nest is stored as sent, and the reader falls back to the convention as if it were unset — so an API caller gets no signal that the designation missed. The reader and the public docs site (`/d/:key/`) match it the same way: on the full node id (`nodes/welcome`) or its bare slug — the last id segment, so `welcome` also finds `nodes/docs/welcome` — case-insensitively. A full-id match wins; a full id that matches no node (say the page was deleted) still falls back to any node with the same last segment; when several nodes share the slug, the lowest node id wins; the UI picks the id from the nest's document list rather than accepting typed input, so it never sends one that resolves to nothing.
 
 Rejections are the standard error shape:
@@ -921,9 +922,19 @@ Rejections are the standard error shape:
 
 Response (200) echoes the persisted row:
 ```json
-{ "reader_mode": 1, "reader_home_node": "welcome" }
+{ "reader_mode": 1, "reader_home_node": "welcome", "public_comments": "off" }
 ```
 The two additive columns (`nests.reader_mode`, `nests.reader_home_node`) also surface on `GET /nests/:nestId` via the `SELECT *` nest payload.
+
+### Public reader comments
+A **public reader** here is someone whose only access is the nest's visibility (`public` or `org`). A member, a steward or a person the document is shared with is not one, and comments as before.
+
+- With `public_comments: "off"` a public reader's comment is `403`. With `"moderated"` it is stored as `moderationStatus: "pending"`, `origin: "public_reader"`: only its author and the people who may decide it see it. It mentions nobody and wakes no agent. Editing it makes it `pending` again; editing a rejected one is `409`. Promote, remember and correct read approved comments only, and answer `404` for a thread with none.
+- It takes a browser session: API keys, OAuth apps and MCP `context_comment` / `context_resolve_comment` are refused. Limits: 4,000 characters, 10 pending and 20 posts or edits a day per nest (`429`).
+- Editing a reader comment sends it back to `pending`. A public reader cannot resolve or reopen a thread (`403`).
+- `GET …/annotations` and MCP `context_comments` give a public reader only the approved threads that readers opened, with their replies, plus their own. Names are display names or `Reader`, never an email. The REST list also returns `public_comments`.
+- `GET /me/reader-comments` → `{ comments: [{ id, threadId, nestId, nestName, nodeId, title, author, body, createdAt }] }`: the pending comments the caller may decide, across nests.
+- `POST /nests/:nestId/nodes/:nodeId/annotations/:threadId/comments/:commentId/moderate` `{ "decision": "approved" | "rejected", "body" }` → `{ thread }`. For the nest's owner, an admin, or a steward who can approve the document. Approving needs `body`, the text that was read; when the comment has changed since, or is a member's, the answer is `409`.
 
 ### Public docs site — `GET /d/:key/*` (no auth)
 A nest that is **public with Reader Mode on** is also served as a static, crawlable docs site: every **approved** document pre-rendered to complete HTML (no JavaScript needed to read it), at a clean path URL. Drafts and unapproved edits never render — the same rule as the public reader. HTML artifacts are not docs pages; a [view node](#view-nodes) renders as its intro plus a members-only note, never its blocks or data. Any other nest answers `404` (indistinguishable from "no such site").
@@ -2605,7 +2616,7 @@ Leave a comment. Body: `{ body, version?, anchor?{start,end,text?}, parentId? }`
 
 The *stream* of them is bounded too: per nest per 5 minutes, one person may cause 50 mention **emails** (`MENTION_DELIVERY_BUDGET`) and 25 mention **channel posts** (`MENTION_CHANNEL_BUDGET`) — separate pools, because emails scale with how many people were named while a channel post is one message per comment. Separate also so the email allowance doesn't depend on something invisible: the connector dispatch is a no-op on a nest with no connector configured, and a shared pool would have spent the token before it could say so, quietly halving the email budget on exactly the deployments least likely to have a connector. Past that the comment still posts and the inbox rows still land — the queue is the recipient's own record and costs one insert — and only the external fan-out is skipped, with a server-log warning. The budget sits on delivery rather than on comment creation deliberately: an agent working through a review posts a comment per finding, which is exactly what `context_comment` is for, and throttling the write would break it. The same applies to the annotation thread endpoints (§ Hosted artifacts), which are what the UI's comments panel posts.
 
-**Followers hear about every comment.** Besides the people it names, a new comment (or reply) notifies the document's **watchers** (`POST /nests/:nestId/nodes/:nodeId/watchers`) and its **reviewer stewards** at document, tag and nest scope: a `comment` row in `GET /me/notifications` linking the document, plus an email carrying the excerpt when SMTP is set up. Never the comment's author, never twice for someone the same comment mentions (they get the `mention`), never an address with no account or a person who can't open the document; at most 50 followers per comment (`MAX_COMMENT_FOLLOWERS`). Emails draw on the same per-actor budget as mention emails. There is no channel post for a plain comment — the connector audience isn't derived from who can read the document. This applies to the REST, annotation-thread and MCP `context_comment` write paths.
+**Followers hear about every comment.** Besides the people it names, a new comment (or reply) notifies the document's **watchers** (`POST /nests/:nestId/nodes/:nodeId/watchers`) and its **reviewer stewards** at document, tag and nest scope: a `comment` row in `GET /me/notifications` linking the document, plus a line in their email digest when SMTP is set up. Both name the commenter and the document, never the comment's text. Never the comment's author, never twice for someone the same comment mentions (they get the `mention`), never an address with no account or a person who can't open the document; at most 50 followers per comment (`MAX_COMMENT_FOLLOWERS`). The email gate decides when these emails go out and how many (see "How often email comes"). There is no channel post for a plain comment — the connector audience isn't derived from who can read the document. This applies to the REST, annotation-thread and MCP `context_comment` write paths.
 
 **Only on a node the caller can read.** A comment posted to a node the caller can't read → `404`, and nothing is written or sent.
 

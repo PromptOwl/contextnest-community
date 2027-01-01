@@ -25,9 +25,9 @@
  * Never called for text a model wrote (Hootie, a metacognition agent) or for
  * a server-composed reply (promote): those must not page anyone.
  */
-import type { AnnotationThread } from "../annotations/types.js";
+import type { AnnotationThread, CommentOrigin } from "../annotations/types.js";
 import { syncAnnotationsNode } from "../annotations/service.js";
-import { canOpenNode, notifyComment } from "../governance/mention-notify.js";
+import { canOpenNode, notifyComment, notifyCommentFollowers } from "../governance/mention-notify.js";
 import { indexPostedMessage, justWritten } from "../mentions/mention-index.js";
 import { wakeForPostedMessage, type WakeOutcome } from "../stream/agent-wake.js";
 import { canSeeRoster, listNestPeople } from "../nests/people-service.js";
@@ -72,14 +72,24 @@ export async function fanOutPostedMessage(params: {
   /** The poster's user id: decides whether they may be told who was reached. */
   authorUserId: string;
   baseUrl?: string;
+  /** Set for a public reader's comment, which waits for a steward. */
+  origin?: CommentOrigin;
 }): Promise<PostedMessage> {
   const { nestId, nodeId, thread, isReply, body, authorEmail, baseUrl } = params;
   // A conversation (C2) is a channel-like container: only mentions notify.
   const conversation = isConversationId(nodeId);
   const channel = conversation || (await isChannelNode(nestId, nodeId));
+  const commentId = justWritten(thread, authorEmail);
+
+  if (params.origin === "public_reader") {
+    // Nobody has approved it yet: it tells the document's watchers and reviewer
+    // stewards, and mentions, wakes and projects nothing.
+    await notifyCommentFollowers({ nestId, nodeId, body, actorEmail: authorEmail, baseUrl, exclude: [] });
+    return { node_id: nodeId, thread_id: thread.id, comment_id: commentId, mentions: [] };
+  }
+
   await notifyComment({ nestId, nodeId, body, actorEmail: authorEmail, baseUrl, channel, ...(isReply ? { thread } : {}) });
   await indexPostedMessage({ nestId, nodeId, thread, body, authorEmail });
-  const commentId = justWritten(thread, authorEmail);
   // `@channel` / `@here`: a row for every other member (channels only; after
   // the named rows, which it skips). Never wakes anyone.
   const reached =

@@ -148,6 +148,32 @@ describe("annotations: anchor + markdown projection", () => {
     // Newest snapshot heading precedes the older one.
     expect(md.indexOf("## Snapshot v2")).toBeLessThan(md.indexOf("## Snapshot v1"));
   });
+
+  it("PO-26 leaves out a reader's comment that is waiting or rejected", () => {
+    const thread = (id: string, statuses: Array<"approved" | "pending" | "rejected">): AnnotationThread => ({
+      id,
+      nestId: "n",
+      nodeId: "nodes/deck",
+      snapshotVersion: 1,
+      anchor: null,
+      status: "open",
+      createdBy: "a@b.com",
+      createdAt: "2026-12-25",
+      resolvedBy: null,
+      resolvedAt: null,
+      moderationStatus: statuses[0],
+      comments: statuses.map((s, i) => ({
+        id: `${id}-${i}`,
+        author: "a@b.com",
+        body: `${id}_${s}`,
+        createdAt: "2026-12-25",
+        moderationStatus: s,
+      })),
+    });
+    const md = projectThreadsToMarkdown("Deck", [thread("MIXED", ["approved", "pending", "rejected"]), thread("HELD", ["pending"])]);
+    expect(md).toContain("MIXED_approved");
+    expect(md).not.toMatch(/_pending|_rejected/);
+  });
 });
 
 // ═══════════════════════════════════════════════════════════════════════════

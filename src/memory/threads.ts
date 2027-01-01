@@ -47,13 +47,16 @@ export async function readableThread(caller: MemoryCaller, rawThreadId: unknown)
   return row;
 }
 
-/** Every message of a thread, oldest first. */
+/** Every approved message of a thread, oldest first; NotFound when a public
+ *  reader's comment waiting for approval is all there is (PO-26). */
 export async function threadMessages(threadId: string): Promise<SourceMessage[]> {
-  return (await getDb().all(
+  const messages = (await getDb().all(
     `SELECT id, author, body, created_at, client_json FROM annotation_comments
-      WHERE thread_id = ? ORDER BY created_at ASC, id ASC`,
+      WHERE thread_id = ? AND moderation_status = 'approved' ORDER BY created_at ASC, id ASC`,
     [threadId],
   )) as SourceMessage[];
+  if (messages.length === 0) throw new NotFoundError("Thread not found");
+  return messages;
 }
 
 /** One message of the thread, or NotFound (a message id from another thread is not here). */

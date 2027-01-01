@@ -174,6 +174,7 @@ export const HISTORICAL_MIGRATIONS = [
   "134_unify_comments",
   "135_node_version_marks",
   "136_license_cache_credits",
+  "137_public_reader_comments",
 ];
 
 /** Migration ids whose Postgres backfill must run once, not on every boot. */
@@ -1937,6 +1938,18 @@ async function migrate(db: DatabaseAdapter): Promise<void> {
       max_version INTEGER NOT NULL,
       PRIMARY KEY (nest_id, node_id)
     );
+  `);
+
+  // Migration 137 parity: public reader comment model (CU-wdqcq01xc2).
+  await db.exec(`
+    ALTER TABLE nests ADD COLUMN IF NOT EXISTS public_comments TEXT NOT NULL DEFAULT 'off';
+    ALTER TABLE annotation_threads ADD COLUMN IF NOT EXISTS moderation_status TEXT NOT NULL DEFAULT 'approved';
+    ALTER TABLE annotation_threads ADD COLUMN IF NOT EXISTS origin TEXT NOT NULL DEFAULT 'member';
+    ALTER TABLE annotation_comments ADD COLUMN IF NOT EXISTS moderation_status TEXT NOT NULL DEFAULT 'approved';
+    ALTER TABLE annotation_comments ADD COLUMN IF NOT EXISTS moderated_by TEXT;
+    ALTER TABLE annotation_comments ADD COLUMN IF NOT EXISTS moderated_at TEXT;
+    ALTER TABLE annotation_comments ADD COLUMN IF NOT EXISTS origin TEXT NOT NULL DEFAULT 'member';
+    CREATE INDEX IF NOT EXISTS idx_annot_comments_moderation ON annotation_comments(moderation_status);
   `);
 
   // Migration 123 parity: Approvals in Slack (PO-1762). The DM rows and the

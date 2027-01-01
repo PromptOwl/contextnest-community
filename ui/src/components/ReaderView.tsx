@@ -4,6 +4,7 @@ import { NodeTypeGlyph } from "./nest/NodeTypeIcon";
 import { FolderTree } from "./FolderTree";
 import { DocumentViewer } from "./DocumentViewer";
 import { PdfDocumentPanel } from "./PdfDocumentPanel";
+import { ReaderDiscussion } from "./ReaderDiscussion";
 import * as api from "../lib/api";
 import { conventionKey, pickHomeNode } from "@/lib/nest-caps";
 import { extractHeadings } from "@/lib/toc";
@@ -59,6 +60,8 @@ export interface ReaderViewProps {
   approvedOnly?: boolean;
   /** Per-nest branding (nest.branding). Null/absent → the reader renders exactly as unbranded. */
   branding?: NestBranding | null;
+  /** Whether the viewer is signed in (controls comment composer vs sign-in CTA). */
+  isSignedIn?: boolean;
 }
 
 export function ReaderView({
@@ -75,6 +78,7 @@ export function ReaderView({
   loadedFolders,
   approvedOnly = false,
   branding = null,
+  isSignedIn = false,
 }: ReaderViewProps) {
   const branded = isBranded(branding);
   const homeNode = useMemo(() => {
@@ -378,6 +382,14 @@ export function ReaderView({
             onWikiLinkClick={openWikiLink}
             plainLinks
             className="max-w-none px-0 py-0 min-h-0 max-h-none overflow-visible prose-base prose-headings:scroll-mt-24 prose-h2:mt-10 prose-h2:text-xl prose-h3:text-base prose-p:leading-7 prose-pre:rounded-sm prose-code:before:content-none prose-code:after:content-none"
+          />
+        )}
+        {selectedId && body !== undefined && (
+          <ReaderDiscussion
+            nestId={nestId}
+            nodeId={selectedId}
+            isSignedIn={isSignedIn}
+            preview={approvedOnly}
           />
         )}
         {(prev || next) && (
