@@ -13,6 +13,7 @@ import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as Reac
 import { createPortal } from "react-dom";
 import * as api from "../lib/api";
 import { DOCUMENT_SHARED_EVENT, type DocumentShared } from "../lib/mention-invite";
+import { mergeDocument, type MergeDoc } from "../lib/merge-conflict";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { SuggestDialog } from "./OrgContribution";
 import { invalidateForPath, keys, reads, useNestMeta, useNestSettings, useNodeStewards } from "../lib/queries";
@@ -216,6 +217,17 @@ function normalizeHtml(s: string): string {
   } catch {
     return s.trim();
   }
+}
+
+/** One side of a save conflict: the fields shown above its text. */
+function ConflictDetails({ doc }: { doc: MergeDoc }) {
+  return (
+    <div className="break-words text-xs text-muted-foreground">
+      <div>Title: {doc.title}</div>
+      {doc.tags.length > 0 && <div>Tags: {doc.tags.join(", ")}</div>}
+      {doc.schedule && <div>Schedule: {doc.schedule}</div>}
+    </div>
+  );
 }
 
 interface DocumentEditorProps {
@@ -1776,7 +1788,8 @@ export function DocumentEditor({
     });
   };
 
-  const persistCurrent = async (): Promise<{
+  // `over` saves a resolved conflict (po-2148): that text, on top of that version.
+  const persistCurrent = async (over?: { doc: MergeDoc; baseVersion: number }): Promise<{
     ok: boolean;
     savedId?: string;
     noop?: boolean;
@@ -1795,7 +1808,10 @@ export function DocumentEditor({
       );
       return { ok: true, savedId: nodeId, noop: true };
     }
-    const payload = { title: title.trim(), content, tags };
+    const payload = over
+      ? { title: over.doc.title, content: over.doc.content, tags: over.doc.tags }
+      : { title: title.trim(), content, tags };
+    const scheduleToSave = over ? over.doc.schedule : schedule.trim();
     let savedId: string | undefined;
     let createdStatus: string | undefined;
     if (isNew) {
@@ -1841,9 +1857,9 @@ export function DocumentEditor({
         nodeId,
         // Only runnable nodes accept schedule; "" clears it server-side.
         isRunnable
-          ? { ...payload, ...primePatch, ...viewPatch, schedule: schedule.trim() }
+          ? { ...payload, ...primePatch, ...viewPatch, schedule: scheduleToSave }
           : { ...payload, ...primePatch, ...viewPatch },
-        baseVersionRef.current,
+        over ? over.baseVersion : baseVersionRef.current,
       );
       if (viewMeta) loadedViewRef.current = viewJson(viewMeta);
       setPreviewNonce((n) => n + 1);
@@ -1864,9 +1880,9 @@ export function DocumentEditor({
     }
     initialSnapshotRef.current = {
       title: payload.title,
-      content,
-      tags: [...tags],
-      schedule: schedule.trim(),
+      content: payload.content,
+      tags: [...payload.tags],
+      schedule: scheduleToSave,
     };
     // Edits are on the server now; the local draft is spent.
     if (!isNew) clearDraft(nestId, nodeId);
@@ -1927,8 +1943,107 @@ export function DocumentEditor({
     run: () => void;
   } | null>(null);
 
+  // Save conflict (po-2148): open only when both people changed the same thing,
+  // so neither person's words are overwritten without a choice.
+  const [saveConflict, setSaveConflict] = useState<{
+    version: number;
+    by?: string;
+    theirs: MergeDoc;
+    mine: MergeDoc;
+    /** Both people's changes, with mine where they clash. */
+    resolved: MergeDoc;
+    clashes: string[];
+    afterSave: (savedId: string) => void;
+  } | null>(null);
+
+  // Show the server's copy of every field, not only the body.
+  const reloadFromServer = async () => {
+    clearDraft(nestId, nodeId);
+    await qc.invalidateQueries({ queryKey: keys.node(nestId, nodeId), exact: true });
+    await loadNode();
+  };
+
+  // Save a resolved conflict on top of the version it was resolved against.
+  // Throws when that save is refused: nothing is written and the edits stay.
+  const saveResolved = async (
+    doc: MergeDoc,
+    version: number,
+    message: string,
+    afterSave: (savedId: string) => void,
+  ) => {
+    // Typing during the save would be lost when the saved text is loaded.
+    editorRef.current?.setLocked(true);
+    try {
+      await persistCurrent({ doc, baseVersion: version });
+      toast.success(message);
+      await reloadFromServer();
+      setJustSaved(true);
+      bypassNavGuard(() => afterSave(nodeId));
+    } finally {
+      editorRef.current?.setLocked(false);
+    }
+  };
+
+  const resolveErrorText = (err: any) =>
+    err?.status === 409 && err.body?.error === "Version conflict"
+      ? "The document changed again. Nothing was saved — save again to compare with the latest version."
+      : `Nothing was saved: ${err?.message || "the save failed"}`;
+
+  // The document moved on since it was opened: merge what does not clash, ask about the rest.
+  const resolveConflict = async (by: string | undefined, afterSave: (savedId: string) => void) => {
+    const { node } = await api.getNode(nestId, nodeId);
+    const version = Number(node.version);
+    const base = { ...initialSnapshotRef.current };
+    const theirs: MergeDoc = {
+      title: String(node.title ?? ""),
+      content: String(node.content ?? ""),
+      tags: newTags([], (node.tags ?? []).map((t: unknown) => tagKey(String(t)))),
+      schedule: String(node.schedule ?? ""),
+    };
+    const mine: MergeDoc = {
+      title: title.trim(),
+      // The editor can reformat text nobody edited; that is not a change.
+      content: normalizeHtml(content) === normalizeHtml(base.content) ? base.content : content,
+      tags,
+      schedule: schedule.trim(),
+    };
+    const { doc, clashes } = mergeDocument(base, mine, theirs);
+    // Sent whole, so changes on both sides cannot be combined.
+    const bothChanged = (was: unknown, now: unknown, server: unknown) =>
+      now !== was && server !== was && now !== server;
+    if (bothChanged(loadedPrimeRef.current, prime, node.prime ?? null)) clashes.push("prime setting");
+    if (bothChanged(loadedAlwaysIncludeRef.current, alwaysInclude, node.always_include ?? null))
+      clashes.push("always-include setting");
+    if (viewMeta && bothChanged(loadedViewRef.current, viewJson(viewMeta), node.view ? viewJson(node.view) : ""))
+      clashes.push("view blocks");
+
+    if (clashes.length === 0) {
+      await saveResolved(doc, version, `Merged with ${by ? `${by}'s` : "newer"} changes.`, afterSave);
+      return;
+    }
+    setSaveConflict({ version, by, theirs, mine, resolved: doc, clashes, afterSave });
+    setError(
+      `Version conflict: changed${by ? ` by ${by}` : ""} (now v${version}). Nothing was saved — save again to compare both versions.`,
+    );
+  };
+
+  const saveMineInstead = async () => {
+    if (!saveConflict) return;
+    const { resolved, version, afterSave } = saveConflict;
+    setSaveConflict(null);
+    setSaving(true);
+    setError(null);
+    try {
+      await saveResolved(resolved, version, "Saved your version.", afterSave);
+    } catch (err: any) {
+      setError(resolveErrorText(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   // Single save path; afterSave continuation feeds onSaved or stashed intent.
-  const runSave = async (afterSave: (savedId: string) => void, retried = false) => {
+  const runSave = async (afterSave: (savedId: string) => void) => {
     // A plain save of someone else's pending submission is refused (locked);
     // the reviewer's edits only land through Save & approve.
     if (reviewerEditing) {
@@ -1980,20 +2095,11 @@ export function DocumentEditor({
     } catch (err: any) {
       if (err.status === 409 && err.body?.error === "Version conflict") {
         console.warn("[version-conflict]", err.body);
-        const { current_version: current, updated_by: by } = err.body;
-        if (!retried && typeof current === "number") {
-          // Re-base on the server's head and save again. The server decides the
-          // landing: a draft is updated in place, a published or pending
-          // document gets a new draft on top of the current version.
-          baseVersionRef.current = current;
-          setBaseVersion(current);
-          toast.info(`Changed${by ? ` by ${by}` : ""} meanwhile (now v${current}) — saving your edits on top.`);
-          setSaving(false);
-          return runSave(afterSave, true);
+        try {
+          await resolveConflict(err.body.updated_by, afterSave);
+        } catch (e: any) {
+          setError(resolveErrorText(e));
         }
-        setError(
-          `Version conflict: changed${by ? ` by ${by}` : ""} (now v${current ?? "?"}). Reload to take theirs.`,
-        );
       } else {
         setError(err.message);
         // po-1814: the title belongs to an archived document; the error banner offers Restore.
@@ -5180,6 +5286,54 @@ export function DocumentEditor({
                   <Save className="h-4 w-4 mr-2" />
                 )}
                 Save & leave
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+
+      {saveConflict && (
+        <Dialog open onOpenChange={(o) => !o && setSaveConflict(null)}>
+          <DialogContent className="sm:max-w-[720px]" data-testid="version-conflict-dialog">
+            <DialogHeader>
+              <DialogTitle>Resolve editing conflict</DialogTitle>
+            </DialogHeader>
+            <p className="text-sm text-muted-foreground">
+              Changed{saveConflict.by ? ` by ${saveConflict.by}` : ""} meanwhile (now v{saveConflict.version}).
+              Nothing has been saved yet. You both changed: {saveConflict.clashes.join(", ")}.
+            </p>
+            <div className="grid gap-3 py-2 sm:grid-cols-2">
+              <div className="min-w-0 space-y-1">
+                <div className="text-xs font-semibold">Their version (v{saveConflict.version})</div>
+                <ConflictDetails doc={saveConflict.theirs} />
+                <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-md border bg-muted/40 p-2.5 font-mono text-xs">
+                  {saveConflict.theirs.content}
+                </pre>
+              </div>
+              <div className="min-w-0 space-y-1">
+                <div className="text-xs font-semibold">Your edits</div>
+                <ConflictDetails doc={saveConflict.mine} />
+                <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-md border bg-background p-2.5 font-mono text-xs">
+                  {saveConflict.mine.content}
+                </pre>
+              </div>
+            </div>
+            <DialogFooter className="flex-wrap gap-2">
+              <Button variant="outline" onClick={() => setSaveConflict(null)}>
+                Keep editing mine
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setError(null);
+                  setSaveConflict(null);
+                  void reloadFromServer();
+                }}
+              >
+                Use theirs
+              </Button>
+              <Button onClick={() => void saveMineInstead()}>
+                Save mine instead
               </Button>
             </DialogFooter>
           </DialogContent>
