@@ -4921,7 +4921,7 @@ export function createApp(): Hono<AuthEnv> {
     }
     if (err instanceof OutOfCreditsError) {
       // A REST call that ran a model on PromptOwl's gateway with no credits left (PO-1865).
-      return c.json(await outOfCreditsBody((c as any).get?.("userId") as string | undefined), 402);
+      return c.json(await outOfCreditsBody((c as any).get?.("userId") as string | undefined, err), 402);
     }
     if (err instanceof CodedError) {
       return c.json({ ...err.extra, error: err.message, code: err.code }, err.statusCode as any, err.headers);

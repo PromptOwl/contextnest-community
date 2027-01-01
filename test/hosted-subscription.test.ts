@@ -91,6 +91,12 @@ describe("hosted subscription", () => {
     expect(r.status).toBe(200);
     expect(r.data).toMatchObject({ plan: "team", seatsAllowed: 6, canManage: true });
     expect(r.data.credits).toMatchObject({ included: 500, extra: 200, remaining: 600 });
+
+    // A caller cannot select another account by supplying its email or Team ID.
+    const other = await jsonRequest(app, "GET", "/hosted-subscription?email=other@example.org&subscriptionId=other", undefined, user.apiKey);
+    expect(other.data.ownerEmail).toBe("owner@acme.test");
+    const calls = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("credits=1"));
+    expect(new URL(String(calls.at(-1)?.[0])).searchParams.get("email")).toBe("owner@acme.test");
   });
 
   it("creates the Hosted Team from the subscription on login", async () => {

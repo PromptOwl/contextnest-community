@@ -42,6 +42,13 @@ describe("Team credentials", () => {
   });
   it("never switches payers on a gateway failure", async () => {
     setup().mockResolvedValueOnce(new Response(null, { status: 503 }));
-    await expect(teamCredential({ userId: "a" })).rejects.toThrow("unavailable");
+    await expect(teamCredential({ userId: "a" })).rejects.toMatchObject({ statusCode: 503 });
+  });
+  it("keeps timeouts and invalid gateway replies distinct from free routing", async () => {
+    const request = setup();
+    request.mockRejectedValueOnce(new Error("timeout")).mockResolvedValueOnce(Response.json({}));
+    for (let i = 0; i < 2; i++) {
+      await expect(teamCredential({ userId: "a" })).rejects.toMatchObject({ statusCode: 503 });
+    }
   });
 });

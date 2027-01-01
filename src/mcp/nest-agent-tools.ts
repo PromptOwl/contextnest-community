@@ -29,6 +29,7 @@ import { config } from "../config.js";
 import { AppError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
 import { askNest, askText } from "../agents/ask-nest.js";
 import { NoModelKeyError } from "../hootie/runner.js";
+import { TeamAccessUnavailable } from "../shared/team-credential.js";
 import { OutOfCreditsError, outOfCreditsBody } from "../shared/out-of-credits.js";
 import { agentsText, agentText, getAgent, listAgents, setAgentDescription } from "../agents/profiles.js";
 import { createHandoff, handoffText, updateHandoff } from "../agents/handoffs.js";
@@ -132,6 +133,7 @@ export function isNestAgentTool(name: string): boolean {
 }
 
 function refusal(err: unknown): ToolResult {
+  if (err instanceof TeamAccessUnavailable) return toolError(err.message, "INTERNAL");
   if (err instanceof NoModelKeyError) return toolError(err.message, "UNAUTHORIZED_ACTION");
   if (err instanceof NotFoundError) return toolError(err.message, "DOCUMENT_NOT_FOUND");
   if (err instanceof ForbiddenError) return toolError(err.message, "UNAUTHORIZED_ACTION");
@@ -144,7 +146,7 @@ function refusal(err: unknown): ToolResult {
 /** refusal(), and OUT_OF_CREDITS with the caller's own text (PO-1865). */
 async function refusalOrCredits(err: unknown, ctx: McpToolContext): Promise<ToolResult> {
   if (!(err instanceof OutOfCreditsError)) return refusal(err);
-  const { error, code: _code, ...links } = await outOfCreditsBody(ctx.userId);
+  const { error, code: _code, ...links } = await outOfCreditsBody(ctx.userId, err);
   return toolError(error, "OUT_OF_CREDITS", links);
 }
 

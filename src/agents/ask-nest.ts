@@ -141,7 +141,7 @@ export interface AskResult {
   /** What shaped the answer (PO-1657). */
   shaped?: ShapedCard;
   /** PromptOwl's gateway is out of the owner's credits (PO-1865): `answer` is the neutral line. */
-  out_of_credits?: true;
+  out_of_credits?: true | "team";
   /** Asked without a place: nothing could be written (askText says so). */
   read_only?: boolean;
   /** The turn failed: `answer` is the "I couldn't answer" line. */
@@ -290,7 +290,7 @@ interface TurnOutcome {
   /** The turn ended in a model or tool failure: `answer` is the short reason. */
   failed: boolean;
   /** The failure was PromptOwl's gateway out of credits (PO-1865). */
-  outOfCredits?: boolean;
+  outOfCredits?: true | "team";
   /** The channel's audience couldn't read enough: `answer` is the decline, posted as is. */
   declined?: boolean;
   /** po-1419: the turn was answered on PromptOwl's gateway after the own key failed. */
@@ -381,7 +381,7 @@ async function runTurn(caller: AskCaller, question: string, conversation: string
       return { answer: `${answer.trim() ? `${answer}\n\n` : ""}${stoppedLine(turn)}`, cited: citedNodes(answer, citable()), proposals, trail: trail(), failed: false };
     }
     const text = failureText(err, route);
-    if (err instanceof OutOfCreditsError) return { answer: text, cited: [], proposals: new Proposals(userId), trail: trail(), failed: true, outOfCredits: true };
+    if (err instanceof OutOfCreditsError) return { answer: text, cited: [], proposals: new Proposals(userId), trail: trail(), failed: true, outOfCredits: err.hostedTeam ? "team" : true };
     console.error("[ask-nest] model call failed", nestId, err);
     return { answer: text, cited: [], proposals: new Proposals(userId), trail: trail(), failed: true };
   }
@@ -590,7 +590,7 @@ export async function askNest(caller: AskCaller & { surface?: "mcp" | "rest" | "
  * An emailed question gets the neutral line as a failed answer instead.
  */
 function creditsOrThrow(caller: { surface?: string }, result: AskResult): AskResult {
-  if (result.out_of_credits && caller.surface !== "email") throw new OutOfCreditsError();
+  if (result.out_of_credits && caller.surface !== "email") throw new OutOfCreditsError(undefined, result.out_of_credits === "team");
   return result;
 }
 
@@ -609,7 +609,7 @@ async function answerPlaceless(caller: AskCaller, question: string, signal: Abor
       trail: outcome.trail,
       read_only: true,
       ...(outcome.failed ? { failed: true } : {}),
-      ...(outcome.outOfCredits ? { out_of_credits: true as const } : {}),
+      ...(outcome.outOfCredits ? { out_of_credits: outcome.outOfCredits } : {}),
       ...(outcome.shaped ? { shaped: outcome.shaped } : {}),
     };
   } finally {
@@ -711,7 +711,7 @@ export async function answerAndMaybePost(
       run?.finish(outcome.failed ? "failed" : "done", first.message_id);
     }
     const proposals = proposed.map((x) => ({ ...x, status }));
-    return { answer: outcome.failed ? couldNotAnswer(outcome.answer) : outcome.answer, cited, proposals, posted, trail: outcome.trail, ...(outcome.shaped ? { shaped: outcome.shaped } : {}), ...(outcome.outOfCredits ? { out_of_credits: true as const } : {}) };
+    return { answer: outcome.failed ? couldNotAnswer(outcome.answer) : outcome.answer, cited, proposals, posted, trail: outcome.trail, ...(outcome.shaped ? { shaped: outcome.shaped } : {}), ...(outcome.outOfCredits ? { out_of_credits: outcome.outOfCredits } : {}) };
   } catch (err) {
     // The working reply never stays "Looking in the nest…": removed when the
     // asker lost the nest (nothing retrieved for them stays), else it says why.

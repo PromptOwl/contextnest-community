@@ -315,7 +315,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
         await stream.writeSSE({ event: "delta", data: JSON.stringify({ text: line }) });
       } else if (err instanceof OutOfCreditsError) {
         // Not a fault (PO-1865): admins get the top-up link, everyone else one neutral line.
-        await stream.writeSSE({ event: "error", data: JSON.stringify(err.hostedTeam ? { code: err.code, error: err.message } : await outOfCreditsBody(userId)) });
+        await stream.writeSSE({ event: "error", data: JSON.stringify(await outOfCreditsBody(userId, err)) });
         return;
       } else {
         const text = failureText(err, route);

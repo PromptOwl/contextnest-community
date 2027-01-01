@@ -14,11 +14,17 @@ vi.mock("../src/auth/license.js", async (importOriginal) => ({
 }));
 
 const { ModelRoute } = await import("../src/shared/model-route.js");
-const { OutOfCreditsError } = await import("../src/shared/out-of-credits.js");
+const { OutOfCreditsError, outOfCreditsBody } = await import("../src/shared/out-of-credits.js");
 
 /** LiteLLM's answer for a key past its max_budget, as the Anthropic SDK throws it. */
 const budget = () => Object.assign(new Error("429 Budget has been exceeded!"), { status: 429, error: { error: { type: "budget_exceeded", message: "Budget has been exceeded!" } } });
 const gateway = { apiKey: "sk-po-licence", baseUrl: "http://127.0.0.1:1", source: "promptowl" as const, defaultModel: null };
+
+it("returns Team exhaustion without server licence links", async () => {
+  const err = new OutOfCreditsError(undefined, true);
+  expect(await outOfCreditsBody("member", err)).toEqual({ code: "out_of_credits", error: err.message });
+  expect(err.message).toContain("Team");
+});
 
 it("does not retry a spent Team key on the server licence", async () => {
   const call = vi.fn(async () => { throw budget(); });

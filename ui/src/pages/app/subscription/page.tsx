@@ -21,7 +21,7 @@ async function promptOwlOrigin(): Promise<string | null> {
   }
 }
 
-function TeamCredits({ sub, refresh }: { sub: api.HostedSubscription; refresh: () => void }) {
+export function TeamCredits({ sub, refresh }: { sub: api.HostedSubscription; refresh: () => void }) {
   const c = sub.credits;
   if (sub.plan !== "team" || !c) return null;
   return (
