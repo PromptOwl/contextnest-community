@@ -9,6 +9,7 @@
  * its sources.
  */
 import { createHash } from "crypto";
+import { teamCredential } from "../shared/team-credential.js";
 import { getDb } from "../db/client.js";
 import { getApprovedVersions } from "../governance/version-service.js";
 import { createTurn } from "../metacognition/model.js";
@@ -63,7 +64,7 @@ export async function summarizeNodes(
   const flightKey = `${nestId}|${key}`;
   let flight = inFlight.get(flightKey);
   if (!flight) {
-    flight = generate(nestId, key, picked, approved, system, model, truncated, readMd).finally(() =>
+    flight = generate(nestId, key, picked, approved, system, model, truncated, readMd, input.userId).finally(() =>
       inFlight.delete(flightKey),
     );
     inFlight.set(flightKey, flight);
@@ -80,6 +81,7 @@ async function generate(
   modelName: string,
   truncated: boolean,
   readMd: ViewDeps["readMd"],
+  userId?: string,
 ): Promise<SummaryResult> {
   try {
     const docs: Array<{ id: string; ref: string; text: string }> = [];
@@ -90,7 +92,7 @@ async function generate(
     }
     if (docs.length === 0) return { ok: false, error: "not_found" };
 
-    const credential = resolveModelCredential(await storedEnvValues(nestId));
+    const credential = (userId ? await teamCredential({ userId }) : null) ?? resolveModelCredential(await storedEnvValues(nestId));
     if (!credential) return { ok: false, error: "query_failed" };
     const perDoc = Math.floor(INPUT_CHAR_BUDGET / docs.length);
     const content = docs

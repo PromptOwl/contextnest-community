@@ -5,10 +5,11 @@
  * call, one way rounds end. What each caller does with the events is its
  * sink: an SSE stream, a posted reply, a helper's answer.
  */
+import { teamCredential } from "../shared/team-credential.js";
 import { noModelKeyReason } from "../shared/model-key-copy.js";
 import { resolveModelCredential, hootieModel, resolveGatewayModel, credentialLabel, ownModelRoute } from "../shared/model-credential.js";
 import { ModelRoute } from "../shared/model-route.js";
-import { OUT_OF_CREDITS_NEUTRAL, OutOfCreditsError } from "../shared/out-of-credits.js";
+import { OutOfCreditsError } from "../shared/out-of-credits.js";
 import { AppError } from "../shared/errors.js";
 import { hasEntitlement } from "../auth/entitlements.js";
 import { runAgent, type AgentEvent, type HootieTool } from "./agent.js";
@@ -27,12 +28,12 @@ export interface HootieRoute {
  * provider the admin added their own key for runs on that key and falls back
  * to the gateway when it fails. Null: no model credential at all.
  */
-export async function hootieRoute(): Promise<HootieRoute | null> {
-  const base = resolveModelCredential();
+export async function hootieRoute(userId?: string): Promise<HootieRoute | null> {
+  const base = (userId && await teamCredential({ userId })) || resolveModelCredential();
   if (!base) return null;
   const picked = hootieModel(base);
   const gatewayModel = await resolveGatewayModel(base, picked);
-  const own = base.source === "promptowl" ? ownModelRoute(gatewayModel) : null;
+  const own = !base.hostedTeam && base.source === "promptowl" ? ownModelRoute(gatewayModel) : null;
   const credential = own?.credential ?? base;
   const model = own?.model ?? gatewayModel;
   console.log(`[hootie] model=${picked} call=${model} ${credentialLabel(credential)}`);
@@ -54,7 +55,7 @@ export class NoModelKeyError extends AppError {
 /** What the person is told when a model round fails: the same words on every surface. */
 export function failureText(err: unknown, route: HootieRoute["route"]): string {
   // Out of credits: the neutral line, because a thread or channel reply is read by everyone.
-  if (err instanceof OutOfCreditsError) return OUT_OF_CREDITS_NEUTRAL;
+  if (err instanceof OutOfCreditsError) return err.message;
   return err instanceof ModelRefusedError ? err.message : describeModelError(err, { model: hootieModel(route.credential), gateway: !!route.credential.baseUrl });
 }
 

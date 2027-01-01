@@ -40,6 +40,7 @@
  *
  * Channels only for now; a DM to Hootie (C2's conversations) is deferred.
  */
+import { teamCredential } from "../shared/team-credential.js";
 import { config } from "../config.js";
 import { getDb } from "../db/client.js";
 import { resolveModelCredential } from "../shared/model-credential.js";
@@ -338,7 +339,7 @@ interface TurnOptions {
 async function runTurn(caller: AskCaller, question: string, conversation: string, signal: AbortSignal, opts: TurnOptions = {}): Promise<TurnOutcome> {
   const { nestId, userId, userEmail, baseUrl } = caller;
   // The turn's model (runner.ts): Hootie's fallback to PromptOwl's gateway (po-1419).
-  const hr = await hootieRoute();
+  const hr = await hootieRoute(userId);
   if (!hr) throw new NoModelKeyError();
   const { route } = hr;
   // Writes are proposals on the one card, bound to the asker (confirm.ts).
@@ -540,7 +541,7 @@ export async function askNest(caller: AskCaller & { surface?: "mcp" | "rest" | "
   const question = questionOf(typeof input.question === "string" ? input.question : "");
   if (!question) throw new ValidationError("question is required");
   if (question.length > MAX_QUESTION_CHARS) throw new ValidationError(`question is too long (max ${MAX_QUESTION_CHARS} characters)`);
-  if (!resolveModelCredential()) throw new NoModelKeyError();
+  if (!resolveModelCredential() && !(await teamCredential({ userId: caller.userId }))) throw new NoModelKeyError();
   if (place && input.post === true) {
     // Posting the answer is a post: the channel's rule applies (archived
     // channel or nest, not a member) before any model call.

@@ -9,6 +9,7 @@
  * preview of the nest (spend.ts), so the cap is never passed (S1, S2).
  * Lines go to reviewers as digests (service.fileDigests); a person decides each.
  */
+import { teamCredential } from "../shared/team-credential.js";
 import { createTurn, estimateCostUsd } from "../metacognition/model.js";
 import { hootieModel, resolveGatewayModel, resolveModelCredential, type ModelCredential } from "../shared/model-credential.js";
 import { storedEnvValues } from "../workflow/env-routes.js";
@@ -65,8 +66,8 @@ interface Judge {
   price: core.ModelPrice;
 }
 
-async function judgeModel(nestId: string): Promise<Judge> {
-  const credential = resolveModelCredential(await storedEnvValues(nestId));
+async function judgeModel(nestId: string, userId: string): Promise<Judge> {
+  const credential = await teamCredential({ userId }) ?? resolveModelCredential(await storedEnvValues(nestId));
   if (!credential) throw new MemoryError(409, "no_model", "No model is configured for this nest. Add a model key in Settings.");
   const picked = hootieModel(credential);
   const model = credential.source === "promptowl" ? await resolveGatewayModel(credential, picked) : picked;
@@ -306,7 +307,7 @@ async function runLocked(rule: RuleRec, ctx: Awaited<ReturnType<typeof gate>> | 
   const versions: Record<string, number> = {};
   for (const n of notes) if (!n.meta.archived && !open.has(n.meta.id)) versions[n.meta.id] = n.meta.version; // on an open digest: a held verdict on it is dropped
   const plan = core.planRun(candidates, rule.state.held, versions, alloc);
-  const judge = alloc.refusal || !plan.toJudge.length ? null : await judgeModel(nestId);
+  const judge = alloc.refusal || !plan.toJudge.length ? null : await judgeModel(nestId, ctx?.userId ?? rule.ownerId);
 
   let status: "ok" | "quiet" | "budget" | "cap" | "failed" = due === 0 && !plan.sendHeld.length ? "quiet" : "ok";
   if (alloc.refusal) status = "budget";
@@ -495,7 +496,7 @@ export async function previewRule(nestId: string, caller: Caller, body: { draft?
     return { matched, due: 0, lines_left_this_week: left, samples: [], estimated_run_cost_usd: 0, text: `${matched} match · 0 due today · nothing to judge · no model called · $0` };
   }
   const size = Math.max(1, Math.min(5, Number(body.sample_size) || 5));
-  const judge = await judgeModel(nestId);
+  const judge = await judgeModel(nestId, caller.userId!);
   const byId = new Map(notes.map((n) => [n.meta.id, n]));
   const spend = new SpendSession(nestId, now);
   const samples = [];

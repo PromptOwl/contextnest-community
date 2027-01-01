@@ -37,6 +37,7 @@
  * model's text never reaches the channel: it can only land as a draft under
  * review, requested by the persona, whose body ends with a source line.
  */
+import { teamCredential } from "../shared/team-credential.js";
 import { randomBytes } from "node:crypto";
 import { v4 as uuid } from "uuid";
 import type Anthropic from "@anthropic-ai/sdk";
@@ -170,9 +171,9 @@ export async function watchedChannels(nestId: string): Promise<Set<string>> {
   return out;
 }
 
-async function credentialFor(nestId: string): Promise<ModelCredential | null> {
+async function credentialFor(nestId: string, email?: string): Promise<ModelCredential | null> {
   if (watcherTestHooks.credential !== undefined) return watcherTestHooks.credential;
-  return resolveModelCredential(await storedEnvValues(nestId));
+  return (email ? await teamCredential({ email }) : null) ?? resolveModelCredential(await storedEnvValues(nestId));
 }
 
 /** What a member is told when there is no key (EX-6): why, without the server's setup. */
@@ -499,7 +500,7 @@ export async function onPostedMessage(params: { nestId: string; nodeId: string; 
 async function turnCheckOn(nestId: string, channelId: string, name: string, agent: MetacognitionAgent, entry: ChannelWatchConfig): Promise<void> {
   if (!config.CHANNEL_TURN_CHECK) return;
   turnCheckTestHooks.gapMs = watcherTestHooks.checkGapMs;
-  const credential = await credentialFor(nestId);
+  const credential = await credentialFor(nestId, agent.created_by);
   if (!credential || !(await ownerCanRun(nestId, agent.created_by))) return;
   const claim = await claimTurnCheck({ nestId, channelId, agent, entry });
   if (!claim) return;
@@ -579,7 +580,7 @@ export async function runChannelWatch(
   // Re-checked per run: a channel made private after the watch was set.
   if (await isPrivateChannel(nestId, channelId)) return silent(opts.trigger, "private channel");
   if (!(await ownerCanRun(nestId, agent.created_by))) return silent(opts.trigger, "owner has no write access");
-  const credential = await credentialFor(nestId);
+  const credential = await credentialFor(nestId, agent.created_by);
   if (!credential) return silent(opts.trigger, "no model key");
   const db = getDb();
 

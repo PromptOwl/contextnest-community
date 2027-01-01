@@ -20,6 +20,7 @@
  * or deleted. A delete keeps the row, paused, with `deleted_at`: its owner can
  * restore it (it comes back inactive) or delete it again, for good.
  */
+import { teamCredential } from "../shared/team-credential.js";
 import { randomUUID } from "crypto";
 import { getDb } from "../db/client.js";
 import { config } from "../config.js";
@@ -131,7 +132,7 @@ async function assertSchedulable(userId: string, nestId: string, source: unknown
   if (parsed.source.agentOnly) {
     throw new CodedError(400, "Only your own agent can read this source, so a schedule cannot run it. Choose a source that the server reads.", "needs_server_read");
   }
-  if (!config.DISTILL_ENABLED || !distillCredential(await storedEnvValues(nestId))) {
+  if (!config.DISTILL_ENABLED || (!distillCredential(await storedEnvValues(nestId)) && !(await teamCredential({ userId })))) {
     throw new CodedError(409, "This server has no model key for the distill, so a schedule cannot run. Ask a server admin to set the model gateway in Server settings.", "needs_server_model");
   }
   await parsed.source.preflight?.(parsed.ref, userId);

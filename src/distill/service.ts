@@ -35,6 +35,7 @@
  *   - Secrets: redactSecrets runs on the text of a repository before a model
  *     call, and on every title, tag and body before the write.
  */
+import { teamCredential } from "../shared/team-credential.js";
 import { createHash, randomUUID } from "crypto";
 import { existsSync, readFileSync } from "fs";
 import { join } from "path";
@@ -47,7 +48,7 @@ import { approvedBodyOrNull } from "../nodes/readable-body.js";
 import { bundledSeedsDir } from "../surfaces/services/seed-service.js";
 import { createTurn } from "../metacognition/model.js";
 import { defang } from "../metacognition/tools.js";
-import { distillCredential, hootieModel, type ModelCredential } from "../shared/model-credential.js";
+import { distillCredential, resolveGatewayModel, hootieModel, type ModelCredential } from "../shared/model-credential.js";
 import { storedEnvValues } from "../workflow/env-routes.js";
 import { tryConsume, isLimited, retryAfterSeconds } from "../shared/rate-limit.js";
 import { AppError, CodedError, ForbiddenError, NotFoundError, ValidationError } from "../shared/errors.js";
@@ -519,7 +520,7 @@ export type StartDistillResult =
 export async function startDistill(opts: StartOptions): Promise<StartDistillResult> {
   const parsed = opts.source === undefined ? sourceFromUrl(opts.url) : parseSource(opts.source);
   await assertMayDistillInto(opts.nestId, opts.userId);
-  const credential = config.DISTILL_ENABLED ? distillCredential(await storedEnvValues(opts.nestId)) : null;
+  const credential = config.DISTILL_ENABLED ? await teamCredential({ userId: opts.userId }) ?? distillCredential(await storedEnvValues(opts.nestId)) : null;
   const pre = await parsed.source.preflight?.(parsed.ref, opts.userId);
   if (pre?.private && !credential) {
     throw new CodedError(
@@ -669,7 +670,7 @@ async function runJob(
       await opts.run.onFinish({ ok: true, drafts: 0, consumed });
       return;
     }
-    const model = hootieModel(credential);
+    const model = await resolveGatewayModel(credential, hootieModel(credential));
     // Steps: each chunk, the organize pass, then each write (added once known).
     await update(id, { phase: "extracting", done_steps: 0, total_steps: chunks.length + 1 });
     const notes: unknown[] = [];

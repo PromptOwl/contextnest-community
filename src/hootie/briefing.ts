@@ -425,7 +425,7 @@ export async function summarize(userId: string, b: Omit<Briefing, "summary" | "p
     import("./system-nest.js"),
     import("./turn.js"),
   ]);
-  const hr = await hootieRoute();
+  const hr = await hootieRoute(userId);
   if (!hr) return null;
   // One round, no tools: the turn exists only for the loop's bookkeeping.
   const turn = new TurnContext({ nestId: null, turnId: randomUUID(), caller: { userId, email: "" }, userText: "", budget: { searches: 0, reads: 0, lookups: 0, wallClockMs: 30_000 } });

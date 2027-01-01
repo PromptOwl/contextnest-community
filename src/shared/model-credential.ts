@@ -10,6 +10,7 @@ export interface ModelCredential {
   baseUrl: string | null;
   /** own = the customer's key (unmetered); promptowl = the licence gateway (credits). */
   source: "own" | "promptowl";
+  hostedTeam?: boolean;
   /** The gateway's default model name (PromptOwl team names, e.g. "default-claude/…"). */
   defaultModel: string | null;
 }
@@ -132,7 +133,7 @@ export function ownModelRoute(callModel: string): { credential: ModelCredential;
  */
 export async function resolveModelCall(base: ModelCredential, picked: string): Promise<{ credential: ModelCredential; model: string }> {
   const model = await resolveGatewayModel(base, picked);
-  return (base.source === "promptowl" && ownModelRoute(model)) || { credential: base, model };
+  return (!base.hostedTeam && base.source === "promptowl" && ownModelRoute(model)) || { credential: base, model };
 }
 
 /** For logs: which key a call uses and why; the key only by its last 4 characters. */

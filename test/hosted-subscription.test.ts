@@ -36,6 +36,7 @@ function stubPromptOwl(state: {
       const ownerEmail = state.plan === "free" ? requestedEmail : state.ownerEmail;
       return new Response(
         JSON.stringify({
+          ...(new URL(url).searchParams.get("credits") === "1" && { credits: { included: 500, extra: 200, used: 100, remaining: 600, resetAt: "2027-03-01T00:00:00Z" } }),
           plan: state.plan,
           ownerEmail,
           subscriptionId: state.plan === "team" ? "sub1" : null,
@@ -89,6 +90,7 @@ describe("hosted subscription", () => {
     const r = await jsonRequest(app, "GET", "/hosted-subscription", undefined, user.apiKey);
     expect(r.status).toBe(200);
     expect(r.data).toMatchObject({ plan: "team", seatsAllowed: 6, canManage: true });
+    expect(r.data.credits).toMatchObject({ included: 500, extra: 200, remaining: 600 });
   });
 
   it("creates the Hosted Team from the subscription on login", async () => {

@@ -20,6 +20,15 @@ const { OutOfCreditsError } = await import("../src/shared/out-of-credits.js");
 const budget = () => Object.assign(new Error("429 Budget has been exceeded!"), { status: 429, error: { error: { type: "budget_exceeded", message: "Budget has been exceeded!" } } });
 const gateway = { apiKey: "sk-po-licence", baseUrl: "http://127.0.0.1:1", source: "promptowl" as const, defaultModel: null };
 
+it("does not retry a spent Team key on the server licence", async () => {
+  const call = vi.fn(async () => { throw budget(); });
+  await expect(new ModelRoute({ ...gateway, hostedTeam: true }, "m").call(call)).rejects.toMatchObject({
+    code: "out_of_credits", hostedTeam: true,
+  });
+  expect(call).toHaveBeenCalledTimes(1);
+  expect(validateLicense).not.toHaveBeenCalled();
+});
+
 describe("a refused licence key gets one fresh licence check", () => {
   it("budget_exceeded, one check, then the retry answers; a burst shares the check", async () => {
     const runs = [0, 0];

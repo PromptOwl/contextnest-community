@@ -133,7 +133,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
   }
   // The turn's model (runner.ts): an own key that fails for billing, auth,
   // rate limit or an outage is asked again on PromptOwl's gateway (po-1419).
-  const hr = await hootieRoute();
+  const hr = await hootieRoute(c.get("userId"));
   if (!hr) {
     const none = new NoModelKeyError();
     return c.json({ error: none.message, reason: none.reason }, 503);
@@ -315,7 +315,7 @@ async function chat(c: Context<AuthEnv>, nestId: string | null) {
         await stream.writeSSE({ event: "delta", data: JSON.stringify({ text: line }) });
       } else if (err instanceof OutOfCreditsError) {
         // Not a fault (PO-1865): admins get the top-up link, everyone else one neutral line.
-        await stream.writeSSE({ event: "error", data: JSON.stringify(await outOfCreditsBody(userId)) });
+        await stream.writeSSE({ event: "error", data: JSON.stringify(err.hostedTeam ? { code: err.code, error: err.message } : await outOfCreditsBody(userId)) });
         return;
       } else {
         const text = failureText(err, route);

@@ -209,7 +209,7 @@ export class ModelRoute {
 
   /** PromptOwl's gateway out of the owner's credits (PO-1865): one error every surface knows. */
   private credits(err: unknown): unknown {
-    return isOutOfCredits(err, this.credential.source) && !(err instanceof OutOfCreditsError) ? new OutOfCreditsError(err) : err;
+    return isOutOfCredits(err, this.credential.source) && !(err instanceof OutOfCreditsError) ? new OutOfCreditsError(err, this.credential.hostedTeam) : err;
   }
 
   /** Spread into a run trace: `model_route` only when the route fell back. */
@@ -228,6 +228,7 @@ export class ModelRoute {
    * the balance. A nested route's OutOfCreditsError has had its check already.
    */
   private async retryFor(err: unknown, signal?: AbortSignal): Promise<boolean> {
+    if (this.credential.hostedTeam) return false;
     if (await this.switchFor(err, signal)) return true;
     if (signal?.aborted || err instanceof OutOfCreditsError || !isOutOfCredits(err, this.credential.source)) return false;
     await recheckCredits();

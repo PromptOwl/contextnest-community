@@ -18,6 +18,7 @@
  *  - The verdict write and the buffer purge commit in ONE transaction
  *    (AC-BUF-03), guarded by a compare-and-set on (status, claim_token).
  */
+import { teamCredential } from "../../shared/team-credential.js";
 import { v4 as uuid } from "uuid";
 import { randomBytes } from "crypto";
 import { recordPurge } from "./purge-audit.js";
@@ -689,7 +690,7 @@ async function judgeClaimed(w: WindowRow, token: string, nowMs: number, progress
     await alertNoTargetFolder(binding);
     return;
   }
-  const baseCredential = resolveModelCredential(await storedEnvValues(binding.nest_id));
+  const baseCredential = await teamCredential({ userId: owner.userId }) ?? resolveModelCredential(await storedEnvValues(binding.nest_id));
   if (!baseCredential) {
     await end({ status: "judged", verdict: "error", reason_code: "no_model" });
     return;

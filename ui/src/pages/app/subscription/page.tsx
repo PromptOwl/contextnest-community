@@ -21,6 +21,39 @@ async function promptOwlOrigin(): Promise<string | null> {
   }
 }
 
+function TeamCredits({ sub, refresh }: { sub: api.HostedSubscription; refresh: () => void }) {
+  const c = sub.credits;
+  if (sub.plan !== "team" || !c) return null;
+  return (
+    <Card data-testid="team-credits">
+      <CardHeader className="flex flex-row items-center justify-between">
+        <CardTitle className="text-base">Team AI credits</CardTitle>
+        <Button variant="ghost" size="sm" onClick={refresh}>Refresh balance</Button>
+      </CardHeader>
+      <CardContent className="space-y-3 text-sm">
+        {"unavailable" in c ? <p>Credit balance temporarily unavailable.</p> : (
+          <>
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <span><strong className="text-2xl tabular-nums">{c.remaining.toLocaleString()}</strong> remaining</span>
+              <span className="text-muted-foreground">{c.used.toLocaleString()} of {(c.included + c.extra).toLocaleString()} used</span>
+            </div>
+            <progress aria-label="Team credits used" className="h-2 w-full accent-primary" value={c.used} max={c.included + c.extra} />
+            <p>{c.included.toLocaleString()} monthly credits + {c.extra.toLocaleString()} purchased credits, shared by the team.</p>
+            <p className="text-muted-foreground">
+              {sub.teamEndsAt && Date.parse(sub.teamEndsAt) <= Date.parse(c.resetAt) ? "Access ends" : "Monthly credits reset"} on{" "}
+              <time dateTime={c.resetAt}>{new Date(c.resetAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time>.
+              {" "}Unused credits, including top-ups, expire then.
+            </p>
+            {sub.canManage && c.topUpUrl ? (
+              <Button asChild><a href={c.topUpUrl} target="_blank" rel="noreferrer" data-testid="team-top-up">Top up Team credits</a></Button>
+            ) : !sub.canManage && <p>Ask your Team owner to buy more credits.</p>}
+          </>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 export default function SubscriptionPage() {
   const [sub, setSub] = useState<api.HostedSubscription | null>(null);
   const [usage, setUsage] = useState<Usage | null>(null);
@@ -45,6 +78,9 @@ export default function SubscriptionPage() {
   useEffect(() => {
     void load();
     void promptOwlOrigin().then(setPromptOwl);
+    const refresh = () => { void load(); };
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
   }, []);
 
   const add = async () => {
@@ -88,6 +124,8 @@ export default function SubscriptionPage() {
   return (
     <div className="space-y-6" data-testid="hosted-subscription-page">
       <PageTitle title="Subscription" description="What this hosted account bought, and who can use it." />
+
+      <TeamCredits sub={sub} refresh={load} />
 
       {/* Usage block per PDF spec §2.2 and engineering plan Area 2 */}
       {usage && (

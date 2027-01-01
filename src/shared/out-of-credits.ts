@@ -26,8 +26,8 @@ export class OutOfCreditsError extends Error {
   readonly code = "out_of_credits";
   /** Payment Required: every status-based classifier reads it as a model failure. */
   readonly status = 402;
-  constructor(cause?: unknown) {
-    super(OUT_OF_CREDITS_NEUTRAL, { cause });
+  constructor(cause?: unknown, readonly hostedTeam = false) {
+    super(hostedTeam ? "Your Team has used its monthly AI credits. Try again after the next reset." : OUT_OF_CREDITS_NEUTRAL, { cause });
     this.name = "OutOfCreditsError";
   }
 }
