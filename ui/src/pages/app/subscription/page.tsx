@@ -1,0 +1,154 @@
+import { useEffect, useState } from "react";
+import { toast } from "sonner";
+import { PageTitle } from "@/components/ui/page-title";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import * as api from "../../../lib/api";
+
+type HostedSubscription = {
+  plan: "free" | "team";
+  ownerEmail: string;
+  seatsAllowed: number;
+  seatsUsed: number;
+  members: string[];
+  canManage: boolean;
+  canBuyTeam?: boolean;
+};
+
+async function promptOwlOrigin(): Promise<string | null> {
+  try {
+    const health = await fetch("/health").then((r) => r.json());
+    const google = String(health.promptowl_google_url || "");
+    return google ? new URL(google).origin : null;
+  } catch {
+    return null;
+  }
+}
+
+export default function SubscriptionPage() {
+  const [sub, setSub] = useState<HostedSubscription | null>(null);
+  const [email, setEmail] = useState("");
+  const [addError, setAddError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [promptOwl, setPromptOwl] = useState<string | null>(null);
+
+  const load = async () => {
+    try {
+      setSub(await api.getHostedSubscription());
+    } catch (err: any) {
+      toast.error(err?.message || "Could not load the subscription.");
+    }
+  };
+
+  useEffect(() => {
+    void load();
+    void promptOwlOrigin().then(setPromptOwl);
+  }, []);
+
+  const add = async () => {
+    setBusy(true);
+    try {
+      setAddError("");
+      const address = email.trim().toLowerCase();
+      const updated = await api.addHostedSubscriptionMember(address);
+      if (!updated.members.includes(address)) {
+        setAddError("The server did not confirm this member. Refresh the Team and try again.");
+        return;
+      }
+      setSub(updated);
+      setEmail("");
+    } catch (err: any) {
+      setAddError(err?.message || "Could not add that person.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async (member: string) => {
+    setBusy(true);
+    try {
+      setSub(await api.removeHostedSubscriptionMember(member));
+    } catch (err: any) {
+      toast.error(err?.message || "Could not remove that person.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!sub) return <div className="py-12 text-center text-muted-foreground">Loading subscription…</div>;
+
+  const buyHref = promptOwl ? `${promptOwl}/community-license?plan=team` : null;
+  const addHref = promptOwl ? `${promptOwl}/community-license?add=team` : null;
+  const manageHref = promptOwl ? `${promptOwl}/community-license?manage=team` : null;
+
+  return (
+    <div className="space-y-6" data-testid="hosted-subscription-page">
+      <PageTitle title="Subscription" description="What this hosted account bought, and who can use it." />
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">
+            {sub.plan === "team" ? "Team" : "Free"} · {sub.seatsUsed} of {sub.seatsAllowed} seats
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {sub.plan === "free" ? (
+            <p className="text-sm text-muted-foreground">
+              Free hosted accounts can have up to {sub.seatsAllowed} users. Buy Team on PromptOwl to add more people.
+            </p>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              You bought {sub.seatsAllowed} Team seats. Add people here, then share a nest with the Hosted Team.
+            </p>
+          )}
+          <ul className="space-y-2" data-testid="hosted-subscription-members">
+            {sub.members.map((member) => (
+              <li key={member} className="flex items-center justify-between gap-2 text-sm">
+                <span>{member}</span>
+                {sub.canManage && member !== sub.ownerEmail ? (
+                  <Button size="sm" variant="outline" disabled={busy} onClick={() => remove(member)} data-testid={`hosted-subscription-remove-${member}`}>
+                    Remove
+                  </Button>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+          {sub.canManage && sub.plan === "team" && sub.seatsUsed >= sub.seatsAllowed ? (
+            <p role="status" className="text-sm">All Team seats are in use. Add a new seat to invite another person.</p>
+          ) : sub.canManage && sub.plan === "team" ? (
+            <div className="flex gap-2">
+              <Input
+                value={email}
+                disabled={busy}
+                onChange={(e) => { setEmail(e.target.value); setAddError(""); }}
+                placeholder="email@company.com"
+                data-testid="hosted-subscription-email"
+              />
+              <Button disabled={busy || !email.trim()} onClick={add} data-testid="hosted-subscription-add">
+                Add
+              </Button>
+            </div>
+          ) : null}
+          {addError && <p role="alert" className="text-sm text-destructive">{addError}</p>}
+          {sub.canManage && sub.plan === "free" && sub.canBuyTeam && buyHref ? (
+            <a href={buyHref}>
+              <Button data-testid="hosted-subscription-buy-team">Buy Team</Button>
+            </a>
+          ) : null}
+          {sub.canManage && sub.plan === "team" && addHref ? (
+            <a href={addHref}>
+              <Button data-testid="hosted-subscription-add-seats">Add seats</Button>
+            </a>
+          ) : null}
+          {sub.canManage && sub.plan === "team" && manageHref ? (
+            <a href={manageHref}>
+              <Button variant="outline" data-testid="hosted-subscription-manage">
+                Manage subscription
+              </Button>
+            </a>
+          ) : null}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

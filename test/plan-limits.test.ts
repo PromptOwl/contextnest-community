@@ -33,7 +33,7 @@ describe("plan limits at role grant", () => {
 
   beforeAll(async () => {
     env = setupTestEnv();
-    app = await createTestApp("key", { ownerEmail: "owner@co.com", entitlement });
+    app = await createTestApp("key", { ownerEmail: "owner@co.com", entitlement, credits: null });
     owner = await registerUser(app, "owner@co.com");
     alice = await registerUser(app, "alice@co.com");
     await resetAuthRateLimit();
@@ -42,6 +42,9 @@ describe("plan limits at role grant", () => {
     const n = await newNest(alice, "Alice");
     expect(n.status).toBe(201);
     nestId = n.data.id ?? n.data.nest?.id;
+    // PO-1868: on a private nest every role is a seat; viewers are free on a public one.
+    const v = await jsonRequest(app, "PATCH", `/nests/${nestId}/visibility`, { visibility: "public", acknowledge_public: true }, alice.apiKey);
+    expect(v.status).toBe(200);
   });
 
   afterAll(() => env.cleanup());
@@ -179,7 +182,7 @@ describe("PO-1807 editors are paid seats", () => {
   let ownerNest: string;
   const entitlement: Record<string, any> = { plan: "free", maxUsers: 10, maxAccountOwners: 1 };
   const SEATS_FULL =
-    "This server's plan includes 10 seats (people who author or approve), and all are in use. Upgrade the plan from Settings → License to add more.";
+    "This server's plan includes 10 seats (people who author or approve, and everyone with access to a private nest), and all are in use. Upgrade the plan from Settings → License to add more.";
 
   /** jsonRequest always confirms; this sends X-Confirm-Billing only when asked. */
   async function req(method: string, path: string, body: unknown, u: U, confirm = false) {
@@ -199,7 +202,7 @@ describe("PO-1807 editors are paid seats", () => {
 
   beforeAll(async () => {
     env = setupTestEnv();
-    app = await createTestApp("key", { ownerEmail: "owner@co.com", entitlement });
+    app = await createTestApp("key", { ownerEmail: "owner@co.com", entitlement, credits: null });
     owner = await registerUser(app, "owner@co.com"); // seat 1: the Account Owner
     alice = await registerUser(app, "alice@co.com");
     await resetAuthRateLimit();
@@ -208,6 +211,10 @@ describe("PO-1807 editors are paid seats", () => {
     aliceNest = a.data.id ?? a.data.nest?.id;
     const o = await req("POST", "/nests", { name: "Owner HQ" }, owner, true); // still seat 1
     ownerNest = o.data.id ?? o.data.nest?.id;
+    // PO-1868: on a private nest every role is a seat; viewers are free on a public one.
+    for (const [nest, u] of [[aliceNest, alice], [ownerNest, owner]] as const) {
+      expect((await req("PATCH", `/nests/${nest}/visibility`, { visibility: "public", acknowledge_public: true }, u)).status).toBe(200);
+    }
     // Seats 3-9: seven editors on Alice's nest.
     const { getDb } = await import("../src/db/client.js");
     for (let i = 0; i < 7; i++) {

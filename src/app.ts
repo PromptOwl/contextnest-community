@@ -53,6 +53,7 @@ import { emailPublicRoutes, emailMeRoutes, emailAccountRoutes } from "./email-ne
 import { serviceDeskRoutes } from "./email-nest/service-desk-routes.js";
 import { peopleRoutes } from "./nests/people-routes.js";
 import { teamRoutes } from "./governance/team-routes.js";
+import { hostedSubscriptionRoutes } from "./auth/hosted-subscription-routes.js";
 import { listVisibleNests } from "./nests/service.js";
 import { listMyDrafts } from "./governance/version-service.js";
 import { streamForCaller } from "./governance/stream-read.js";
@@ -203,6 +204,7 @@ import {
   AppError,
   ValidationError,
   VaultBusyError,
+  HostedInviteError,
   PlanLimitError,
   BillingConfirmError,
   CodedError,
@@ -228,15 +230,17 @@ import {
   getEntitlement,
   getOwnGateway,
   getModelGateway,
+  getCreditState,
   setOwnProviderKey,
   validateLicense,
   OWN_KEY_PROVIDERS,
   DEFAULT_LICENSE_CONTACT,
   type LicenseInfo,
 } from "./auth/license.js";
+import { OutOfCreditsError, outOfCreditsBody } from "./shared/out-of-credits.js";
 import { markOAuthAppUser, runWithRequestCache } from "./shared/request-cache.js";
 import { runWithServerTiming, serverTimingHeader, startPhase } from "./shared/server-timing.js";
-import { countBilled, assertCanGrant, assertCanAddAccountOwner, planLimitMessage, billingConfirmed } from "./auth/seats.js";
+import { countBilled, assertCanGrant, assertCanAddAccountOwner, planLimitText, billingConfirmed, withSeatLock } from "./auth/seats.js";
 import { hasEntitlement } from "./auth/entitlements.js";
 import {
   resolveModelCredential,
@@ -245,7 +249,7 @@ import {
   bareModelName,
   modelProvider,
 } from "./shared/model-credential.js";
-import { NEUTRAL_READ_ONLY, canSeeLicenseDetail, offlineLockMessage } from "./auth/license-copy.js";
+import { NEUTRAL_READ_ONLY, canSeeLicenseDetail, isLicenseOwnerUser, offlineLockMessage } from "./auth/license-copy.js";
 import { tryConsume, retryAfterSeconds } from "./shared/rate-limit.js";
 import { clientIp } from "./shared/request-ip.js";
 import { FREE_TIER_EXCEEDED_MESSAGE, licensedReadsAllowed, withinFreeTier, writesAllowed } from "./auth/free-tier.js";
@@ -841,7 +845,7 @@ export function createApp(): Hono<AuthEnv> {
 
   // Pricing spec v21: a role change that raises someone's billed class needs
   // explicit confirmation; apps and scripts give it with this header.
-  app.use("*", (c, next) => billingConfirmed.run(c.req.header("X-Confirm-Billing") === "true", next));
+  app.use("*", (c, next) => withSeatLock(() => billingConfirmed.run(c.req.header("X-Confirm-Billing") === "true", next)));
   // Where the time went (po-1998). Not on a refusal: its timings could hint
   // that something the caller may not see exists.
   app.use("*", (c, next) =>
@@ -1140,6 +1144,8 @@ export function createApp(): Hono<AuthEnv> {
       suspended_reason: lic?.suspendedReason || null,
       limits: lic?.limits || null,
       setup_required: !lic?.valid && !getLicenseOwnerEmail(),
+      // Out of PromptOwl credits (PO-1865). No balance or links: this is public.
+      ai_paused: getCreditState()?.state === "out",
     });
   });
 
@@ -1155,6 +1161,7 @@ export function createApp(): Hono<AuthEnv> {
     const licensed = ent.maxUsers;
     const billed = await countBilled();
     const used = billed.users;
+    const isOwner = await isLicenseOwnerUser(c.get("userId"));
     return c.json({
       plan: ent.plan,
       max_account_owners: ent.maxAccountOwners,
@@ -1180,10 +1187,29 @@ export function createApp(): Hono<AuthEnv> {
       last_checked_at: getLastLicenseCheck(),
       // Own model keys / LLM gateway (licence feature byok), for the License tab.
       byok: hasEntitlement("byok"),
+      // The billing links below open PromptOwl as whoever is signed in there,
+      // so only the key's owner gets them. A server admin who is not the owner
+      // gets a read-only view (PO-1865, PO-1867, PO-1871).
       // PromptOwl's page for this key (plan, Upgrade); ?key= is the last 4 only.
-      manage_url: config.PROMPTOWL_KEY
-        ? `${config.PROMPTOWL_API_URL.replace(/\/$/, "")}/community-license?key=${config.PROMPTOWL_KEY.slice(-4)}`
-        : null,
+      manage_url:
+        isOwner && config.PROMPTOWL_KEY
+          ? `${config.PROMPTOWL_API_URL.replace(/\/$/, "")}/community-license?key=${config.PROMPTOWL_KEY.slice(-4)}`
+          : null,
+      // Free or trial: "Upgrade to Self-Hosted" / "Buy seats" opens the checkout for this key (PO-1869 EX-3).
+      upgrade_url:
+        isOwner && config.PROMPTOWL_KEY && (ent.plan === "free" || ent.plan === "trial")
+          ? `${config.PROMPTOWL_API_URL.replace(/\/$/, "")}/community-license?plan=self-hosted&key=${config.PROMPTOWL_KEY.slice(-4)}`
+          : null,
+      // The key owner's PromptOwl credits (PO-1865, PO-1871): balance, auto top-up, links.
+      credits: (() => {
+        const c = getCreditState();
+        if (!c || isOwner) return c;
+        const { top_up_url: _t, manage_billing_url: _m, fix_payment_url: _f, ...rest } = c;
+        return rest;
+      })(),
+      // Credit warnings and "Change on PromptOwl" are the key owner's (PO-1865 EX-5).
+      is_owner: isOwner,
+      auto_top_up_url: isOwner && getCreditState() ? `${config.PROMPTOWL_API_URL.replace(/\/$/, "")}/credits?autotopup=1` : null,
     });
   });
 
@@ -2801,6 +2827,10 @@ export function createApp(): Hono<AuthEnv> {
   app.use("/teams/*", flexAuthMiddleware);
   app.use("/teams", flexAuthMiddleware);
   app.route("/teams", teamRoutes);
+
+  app.use("/hosted-subscription/*", flexAuthMiddleware);
+  app.use("/hosted-subscription", flexAuthMiddleware);
+  app.route("/hosted-subscription", hostedSubscriptionRoutes);
 
   // People directory — the suggestions the add-a-person pickers autocomplete
   // against. Global like /teams (the answer spans every nest and team the
@@ -4874,17 +4904,29 @@ export function createApp(): Hono<AuthEnv> {
         "Retry-After": String(busy.retryAfterSeconds),
       });
     }
+    if (err instanceof HostedInviteError) {
+      const userId = (c as any).get?.("userId");
+      const email = userId ? await resolveCallerEmail(userId).catch(() => undefined) : undefined;
+      return c.json(err.forCaller(email), err.full ? 402 : 409);
+    }
     if (err instanceof PlanLimitError) {
-      // Only a server admin can change the plan; everyone else is told who to ask.
-      const userId = (c as any).get?.("userId") as string | undefined;
-      const forAdmin = !!userId && (await isServerAdminUserId(userId).catch(() => false));
+      // Only the license owner can change the plan; everyone else is told who to ask.
       return c.json(
-        { error: planLimitMessage(err.limit, err.max, forAdmin), code: "plan_limit", limit: err.limit, max: err.max },
+        {
+          error: await planLimitText(err, (c as any).get?.("userId")),
+          code: "plan_limit",
+          limit: err.limit,
+          max: err.max,
+        },
         402,
       );
     }
     if (err instanceof BillingConfirmError) {
       return c.json({ error: err.message, code: "billing_confirm", changes: err.changes }, 409);
+    }
+    if (err instanceof OutOfCreditsError) {
+      // A REST call that ran a model on PromptOwl's gateway with no credits left (PO-1865).
+      return c.json(await outOfCreditsBody((c as any).get?.("userId") as string | undefined), 402);
     }
     if (err instanceof CodedError) {
       return c.json({ ...err.extra, error: err.message, code: err.code }, err.statusCode as any, err.headers);

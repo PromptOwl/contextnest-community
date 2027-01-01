@@ -39,6 +39,8 @@ function defaultSite() {
 const model = {
   requests: [] as any[],
   run: 0,
+  /** When set, every call throws it (the out-of-credits test). */
+  fail: null as Error | null,
   /** The source text of each pass-1 call. */
   extracts: () => model.requests.filter((r) => /PASS 1 of 2/.test(r.system)).map((r) => JSON.stringify(r.messages)).join("\n"),
 };
@@ -63,6 +65,7 @@ beforeAll(async () => {
     ...(await vi.importActual<typeof import("../src/metacognition/model.js")>("../src/metacognition/model.js")),
     createTurn: async (params: any) => {
       model.requests.push(JSON.parse(JSON.stringify(params.request)));
+      if (model.fail) throw model.fail;
       const reply = /PASS 2 of 2/.test(params.request.system)
         ? {
             nodes: [
@@ -366,6 +369,26 @@ describe("distill schedules", () => {
     const patch = await jsonRequest(app, "PATCH", `/distill/schedules/${s.id}`, { enabled: true }, p.apiKey);
     expect(patch.status, JSON.stringify(patch.data)).toBe(200);
     expect(patch.data.schedule).toMatchObject({ enabled: true, failures: 0, last_error: null });
+  });
+
+  it("PO-1865 out-of-credits runs never pause the schedule (never latched)", async () => {
+    const { OutOfCreditsError } = await import("../src/shared/out-of-credits.js");
+    const p = await person();
+    const s = await schedule(p);
+    model.fail = new OutOfCreditsError();
+    try {
+      let now = T0;
+      for (let i = 1; i <= 4; i++) {
+        expect(await tick(now), `run ${i}`).toHaveLength(1);
+        now += 61 * 60_000;
+      }
+      const row = await rowOf(s.id);
+      expect(row.failures).toBe(0);
+      expect(Number(row.enabled)).toBe(1);
+      expect(row.last_error).toMatch(/AI is paused/);
+    } finally {
+      model.fail = null;
+    }
   });
 
   it("S10 the check starts nothing for a schedule in an archived nest", async () => {

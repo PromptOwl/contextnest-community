@@ -27,6 +27,7 @@
 import { config } from "../config.js";
 import { getModelGateway } from "../auth/license.js";
 import { bareModelName, credentialLabel, resolveGatewayModel, resolveModelCredential, type ModelCredential } from "./model-credential.js";
+import { isOutOfCredits, OutOfCreditsError, recheckCredits } from "./out-of-credits.js";
 
 /**
  * An out-of-credit / billing refusal. Anthropic answers 400 "Your credit
@@ -45,7 +46,9 @@ export type ModelFailureCode =
   | "model_timeout"
   | "model_rejected"
   | "model_unavailable"
-  | "model_error";
+  | "model_error"
+  // PromptOwl's gateway: the owner's credits are spent (PO-1865). Never a fallback reason.
+  | "out_of_credits";
 
 /** Every message the error carries (the SDK puts the API's under error.error.message). */
 export function messagesOf(err: unknown): string {
@@ -80,6 +83,7 @@ export function isBillingError(err: unknown): boolean {
 
 /** A failed model call's reason code: the judge's model-stage classification. */
 export function modelFailureCode(err: unknown): ModelFailureCode {
+  if (err instanceof OutOfCreditsError) return "out_of_credits";
   const name = errorNameOf(err);
   const status = httpStatusOf(err);
   if (TIMEOUT_NAMES.has(name)) return "model_timeout";
@@ -91,7 +95,7 @@ export function modelFailureCode(err: unknown): ModelFailureCode {
   return "model_error";
 }
 
-export type FallbackReason = Exclude<ModelFailureCode, "model_rejected" | "model_unavailable">;
+export type FallbackReason = Exclude<ModelFailureCode, "model_rejected" | "model_unavailable" | "out_of_credits">;
 
 /**
  * Whether this failure is about the account or the endpoint, so PromptOwl's
@@ -161,14 +165,18 @@ export class ModelRoute {
     this.model = model;
   }
 
-  /** One call; on a fallback reason, the same call once more on PromptOwl's gateway. */
+  /** One call; on a fallback reason or a used-up key part, the same call once more (retryFor). */
   async call<T>(run: (credential: ModelCredential, model: string) => Promise<T>, signal?: AbortSignal): Promise<T> {
     try {
       return await run(this.credential, this.model);
     } catch (err) {
-      if (!(await this.switchFor(err, signal))) throw err;
+      if (!(await this.retryFor(err, signal))) throw this.credits(err);
     }
-    return run(this.credential, this.model);
+    try {
+      return await run(this.credential, this.model);
+    } catch (err) {
+      throw this.credits(err);
+    }
   }
 
   /**
@@ -190,9 +198,18 @@ export class ModelRoute {
         yield next.value;
       }
     } catch (err) {
-      if (yielded || !(await this.switchFor(err, signal))) throw err;
+      if (yielded || !(await this.retryFor(err, signal))) throw this.credits(err);
     }
-    return yield* open(this.credential, this.model);
+    try {
+      return yield* open(this.credential, this.model);
+    } catch (err) {
+      throw this.credits(err);
+    }
+  }
+
+  /** PromptOwl's gateway out of the owner's credits (PO-1865): one error every surface knows. */
+  private credits(err: unknown): unknown {
+    return isOutOfCredits(err, this.credential.source) && !(err instanceof OutOfCreditsError) ? new OutOfCreditsError(err) : err;
   }
 
   /** Spread into a run trace: `model_route` only when the route fell back. */
@@ -203,6 +220,18 @@ export class ModelRoute {
   /** "own_key" | "promptowl_credits", for the credential that answered. */
   billing(): "own_key" | "promptowl_credits" {
     return this.credential.source === "own" ? "own_key" : "promptowl_credits";
+  }
+
+  /**
+   * The one retry: on PromptOwl's gateway after an own-key failure, or on the
+   * same gateway after a fresh licence check when the key used up its part of
+   * the balance. A nested route's OutOfCreditsError has had its check already.
+   */
+  private async retryFor(err: unknown, signal?: AbortSignal): Promise<boolean> {
+    if (await this.switchFor(err, signal)) return true;
+    if (signal?.aborted || err instanceof OutOfCreditsError || !isOutOfCredits(err, this.credential.source)) return false;
+    await recheckCredits();
+    return true;
   }
 
   private async switchFor(err: unknown, signal?: AbortSignal): Promise<boolean> {

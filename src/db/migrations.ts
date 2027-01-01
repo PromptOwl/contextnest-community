@@ -3409,9 +3409,21 @@ export function runMigrations(db: Database.Database): void {
     recordMigration("135_node_version_marks");
   }
 
-  // 136: message_attachments (po-2017). A file on a chat message; no
+  // 136: license_cache.credits_json — the key owner's PromptOwl credit state
+  //   (PO-1865), so an outage keeps the last known balance and links.
+  if (!hasMigration("136_license_cache_credits")) {
+    const cols = (
+      db.prepare("PRAGMA table_info(license_cache)").all() as Array<{ name: string }>
+    ).map((c) => c.name);
+    if (!cols.includes("credits_json")) {
+      db.exec("ALTER TABLE license_cache ADD COLUMN credits_json TEXT");
+    }
+    recordMigration("136_license_cache_credits");
+  }
+
+  // 137: message_attachments (po-2017). A file on a chat message; no
   //   comment_id = uploaded, not sent yet. Bytes: chat/attachments.ts.
-  if (!hasMigration("136_message_attachments")) {
+  if (!hasMigration("137_message_attachments")) {
     db.exec(`
       CREATE TABLE IF NOT EXISTS message_attachments (
         id TEXT PRIMARY KEY,
@@ -3428,8 +3440,8 @@ export function runMigrations(db: Database.Database): void {
       CREATE INDEX IF NOT EXISTS idx_message_attachments_comment ON message_attachments(comment_id);
       CREATE INDEX IF NOT EXISTS idx_message_attachments_unsent ON message_attachments(nest_id, created_at) WHERE comment_id IS NULL;
     `);
-    recordMigration("136_message_attachments");
-  }
+    recordMigration("137_message_attachments");
+    }
 }
 
 /**

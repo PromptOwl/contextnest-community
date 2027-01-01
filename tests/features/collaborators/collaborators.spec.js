@@ -112,17 +112,27 @@ test.describe('Collaborators', { tag: ['@regression', '@area-sharing-visibility-
    * paid seat asks first ("This gives someone a billed role"); the case
    * confirms it, as the admin would.
    */
+  /** The billing confirm while it is open (a closing one fades out with data-state="closed"). */
+  const billingOpen = (page) => page.page.locator('[data-testid="billing-confirm-dialog"][data-state="open"]');
+
   async function addThroughUi(page, email, roleLabel) {
     await page.addPerson(email, roleLabel);
     const settle = () =>
       Promise.race([
         page.row(email).waitFor({ state: 'visible', ...WRITE }).then(() => 'added'),
         page.errorAlert.first().waitFor({ state: 'visible', ...WRITE }).then(() => 'error'),
-        page.billingDialog.waitFor({ state: 'visible', ...WRITE }).then(() => 'billing'),
+        billingOpen(page).waitFor({ state: 'visible', ...WRITE }).then(() => 'billing'),
       ]);
     let outcome = await settle();
-    if (outcome === 'billing') {
-      await page.billingConfirm.click();
+    // PO-1868: on a private nest the add itself takes a seat, and "Also make
+    // them a reviewer" asks again for the reviewer role: confirm each one.
+    // The next ask reuses the same dialog: wait for the confirmed request, then
+    // count the dialog only while it is open (not while it fades out).
+    for (let asked = 0; outcome === 'billing' && asked < 3; asked++) {
+      await Promise.all([
+        page.page.waitForResponse((r) => r.request().headers()['x-confirm-billing'] === 'true', WRITE),
+        page.billingConfirm.click(),
+      ]);
       outcome = await settle();
     }
     if (outcome === 'error') {
@@ -376,7 +386,14 @@ test.describe('Collaborators', { tag: ['@regression', '@area-sharing-visibility-
     await owner.page.inviteReviewer.click();
     await addThroughUi(owner.page, email, 'Viewer');
 
-    await expect.poll(() => owner.api.isNestReviewer(owner.nest.id, email), WRITE).toBe(true);
+    // PO-1868: on a private nest the add and the reviewer role each ask; the
+    // second ask can open after the row shows, so confirm it when it does.
+    await expect
+      .poll(async () => {
+        if (await billingOpen(owner.page).isVisible()) await owner.page.billingConfirm.click().catch(() => {});
+        return owner.api.isNestReviewer(owner.nest.id, email);
+      }, WRITE)
+      .toBe(true);
     await expect(owner.page.rowReviewer(email)).toBeChecked(WRITE);
   });
 
@@ -466,6 +483,8 @@ test.describe('Collaborators', { tag: ['@regression', '@area-sharing-visibility-
 
     await owner.page.goto(owner.nest.id);
     await owner.page.shareTeam(team.name);
+    // PO-1868: a team shared onto a private nest makes its members seats.
+    await owner.page.billingConfirm.click();
 
     await expect(owner.page.toasts.filter({ hasText: 'Team shared' })).toBeVisible(WRITE);
     const shared = (await owner.api.nestTeams(owner.nest.id)).find((t) => t.teamId === team.id);
@@ -689,6 +708,8 @@ test.describe('Collaborators', { tag: ['@regression', '@area-sharing-visibility-
     if (!health.shared_deployment) {
       await owner.page.headerVisibility.click();
       await owner.page.headerVisibilityOption('org').click();
+      // PO-1868: an org nest makes every account a seat, so it asks first.
+      await owner.page.billingConfirm.click();
       await expect.poll(() => owner.api.visibility(owner.nest.id), WRITE).toBe('org');
       await expect(owner.page.headerVisibility).toHaveText(/Organization/);
     }
@@ -753,8 +774,13 @@ test.describe('Collaborators', { tag: ['@regression', '@area-sharing-visibility-
   });
 
   test('CN-COLLAB-038 EX-1 making a viewer an editor shows "Viewer → Seat" in the billing confirm, and once confirmed they are an Editor', { tag: ['@po-1807'] }, async ({ primary_user, secondary_user, commonFunction }) => {
-    // Given: a nest with secondary_user as a Viewer.
+    // Given: a public nest (on a private one a Viewer holds a seat already,
+    // PO-1868) with secondary_user as a Viewer.
     const owner = await ownerNest(primary_user, commonFunction, 'collab-viewer-seat');
+    const pub = await primary_user.page.request.patch(`/nests/${owner.nest.id}/visibility`, {
+      data: { visibility: 'public', acknowledge_public: true },
+    });
+    expect(pub.ok()).toBe(true);
     const person = await share(owner, secondary_user, 'read');
 
     // When: the owner makes them an Editor.
@@ -788,8 +814,10 @@ test.describe('Collaborators', { tag: ['@regression', '@area-sharing-visibility-
   /**
    * Hold every PATCH to `url` at the network until `release()`, recording each
    * body, so the control stays in its saving state as long as a test needs.
+   * `confirmed`: let the first try through (its answer opens the billing
+   * confirm, PO-1868) and hold only the save the owner confirmed.
    */
-  async function holdPatch(page, url) {
+  async function holdPatch(page, url, { confirmed = false } = {}) {
     let release = () => {};
     const released = new Promise((resolve) => {
       release = resolve;
@@ -797,6 +825,7 @@ test.describe('Collaborators', { tag: ['@regression', '@area-sharing-visibility-
     const bodies = [];
     const hold = async (route) => {
       if (route.request().method() !== 'PATCH') return route.fallback();
+      if (confirmed && route.request().headers()['x-confirm-billing'] !== 'true') return route.fallback();
       bodies.push(route.request().postDataJSON());
       await released;
       await route.continue().catch(() => {});
@@ -820,6 +849,8 @@ test.describe('Collaborators', { tag: ['@regression', '@area-sharing-visibility-
     await expect(header).toHaveText(/Private/, WRITE);
     await header.click();
     await owner.page.openVisibilityOption('org').click();
+    // PO-1868: an org nest makes every account a seat, so it asks first.
+    await owner.page.billingConfirm.click();
     await expect(header).toHaveText(/Organization/, WRITE);
 
     // When: they click the header control again at once. No API read comes
@@ -866,6 +897,8 @@ test.describe('Collaborators', { tag: ['@regression', '@area-sharing-visibility-
     await expect(compact).toHaveAttribute('aria-label', 'Nest visibility: Private', WRITE);
     await compact.click();
     await owner.page.openVisibilityOption('org').click();
+    // PO-1868: an org nest makes every account a seat, so it asks first.
+    await owner.page.billingConfirm.click();
     await expect(compact).toHaveAttribute('aria-label', 'Nest visibility: Organization', WRITE);
 
     // When: they click the compact control again at once, with no API read
@@ -895,7 +928,7 @@ test.describe('Collaborators', { tag: ['@regression', '@area-sharing-visibility-
     const page = primary_user.page;
     const header = owner.page.headerVisibility;
 
-    const { bodies, release } = await holdPatch(page, `**/nests/${owner.nest.id}/visibility`);
+    const { bodies, release } = await holdPatch(page, `**/nests/${owner.nest.id}/visibility`, { confirmed: true });
 
     // Given: the owner chose Organization from the header menu and the change
     // is still saving (spinner on the control, control disabled).
@@ -903,6 +936,8 @@ test.describe('Collaborators', { tag: ['@regression', '@area-sharing-visibility-
     await expect(header).toHaveText(/Private/, WRITE);
     await header.click();
     await owner.page.openVisibilityOption('org').click();
+    // PO-1868: an org nest makes every account a seat, so it asks first.
+    await owner.page.billingConfirm.click();
     await expect(header).toBeDisabled();
     await expect(owner.page.headerVisibilitySpinner).toBeVisible();
     // The save is the one held at the network, so the control is saving now.
@@ -940,7 +975,7 @@ test.describe('Collaborators', { tag: ['@regression', '@area-sharing-visibility-
     const page = primary_user.page;
     const compact = owner.page.compactVisibility;
 
-    const { bodies, release } = await holdPatch(page, `**/nests/${owner.nest.id}/visibility`);
+    const { bodies, release } = await holdPatch(page, `**/nests/${owner.nest.id}/visibility`, { confirmed: true });
     /** The tier each save asked for, held or not. */
     const saves = () => bodies.map((b) => b?.visibility);
 
@@ -956,6 +991,8 @@ test.describe('Collaborators', { tag: ['@regression', '@area-sharing-visibility-
     // At once, a second click where Private was, on the menu still fading out.
     // The raw mouse: a locator click waits for a stable box and misses the fade.
     await page.mouse.click(privateBox.x + privateBox.width / 2, privateBox.y + privateBox.height / 2);
+    // PO-1868: an org nest makes every account a seat, so it asks first.
+    await owner.page.billingConfirm.click();
     await expect(compact).toBeDisabled();
     await expect(owner.page.compactVisibilitySpinner).toBeVisible();
     // The save is the one held at the network, so the control is saving now.

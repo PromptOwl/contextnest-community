@@ -776,7 +776,7 @@ async function grantRequested(
     // Only ever an upgrade: approving "write" must not demote an admin who
     // asked while a cap was in force.
     if (permissionLevel(existing.permission) >= permissionLevel(level)) return;
-    await assertCanGrant([{ userId, next: permissionClass(level), email: request.requested_by, from: permissionClass(existing.permission) }]);
+    await assertCanGrant([{ userId, next: permissionClass(level), email: request.requested_by, from: permissionClass(existing.permission), nestId }]);
     await db.run("UPDATE nest_collaborators SET permission = ? WHERE id = ?", [level, existing.id]);
     return;
   }

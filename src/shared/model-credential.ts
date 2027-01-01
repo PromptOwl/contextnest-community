@@ -170,20 +170,28 @@ export async function listCredentialModels(credential: ModelCredential): Promise
   const cacheKey = `${base}|${credential.apiKey}`;
   const hit = listCache.get(cacheKey);
   if (hit && Date.now() - hit.at < 5 * 60_000) return hit.ids;
-  const res = await fetch(`${base}/v1/models`, {
-    headers: {
-      // Anthropic reads x-api-key; LiteLLM accepts the bearer form too.
-      "x-api-key": credential.apiKey,
-      authorization: `Bearer ${credential.apiKey}`,
-      "anthropic-version": "2023-06-01",
-    },
-    signal: AbortSignal.timeout(10_000),
-  });
-  if (!res.ok) throw new Error(`model list answered ${res.status}`);
-  const body = (await res.json()) as { data?: Array<{ id?: unknown }> };
-  const ids = (body.data ?? []).map((m) => m.id).filter((id): id is string => typeof id === "string");
-  listCache.set(cacheKey, { at: Date.now(), ids });
-  return ids;
+  try {
+    const res = await fetch(`${base}/v1/models`, {
+      headers: {
+        // Anthropic reads x-api-key; LiteLLM accepts the bearer form too.
+        "x-api-key": credential.apiKey,
+        authorization: `Bearer ${credential.apiKey}`,
+        "anthropic-version": "2023-06-01",
+      },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) throw new Error(`model list answered ${res.status}`);
+    const body = (await res.json()) as { data?: Array<{ id?: unknown }> };
+    const ids = (body.data ?? []).map((m) => m.id).filter((id): id is string => typeof id === "string");
+    listCache.set(cacheKey, { at: Date.now(), ids });
+    return ids;
+  } catch (err) {
+    // A licence key past its allowance cannot list (429 budget_exceeded). The
+    // last list still names the models: without it the call would go out with
+    // a bare name, fail as "model not available" and skip the credit re-check.
+    if (hit) return hit.ids;
+    throw err;
+  }
 }
 
 /**
