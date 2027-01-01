@@ -259,7 +259,7 @@ export function claudeConnectorSteps(ctx: ConnectorContext): string {
 export interface AiTool {
   id: string;
   name: string;
-  /** Matches what the tool calls itself in the connect proof. */
+  /** Matches what the tool calls itself in the connect proof. Claude and Claude Code share one on purpose: a read from either proves the same account is connected. */
   clientPattern: RegExp;
 }
 
@@ -318,6 +318,7 @@ export interface ToolSteps {
 export function toolSteps(id: string, ctx: ToolStepsContext): ToolSteps | null {
   const h = harnessById(id);
   if (!h) return null;
+  // On purpose: a key is made for this nest, so key steps use the nest's own address. Sign-in covers every nest the person can open, so it uses the server's.
   const byKey = h.body({ serverUrl: ctx.serverUrl, openMode: ctx.openMode }, cleanUrl(ctx.nestMcpUrl));
   if (ctx.openMode) return { steps: byKey, needsKey: false, keyFallback: null, docs: h.docs };
   const signIn = ctx.oauth ? renderSignIn(h, ctx.serverUrl, pluginFits(ctx.serverUrl)) : null;

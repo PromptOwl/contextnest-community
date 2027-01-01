@@ -9,7 +9,7 @@ import { FIRST_RUN_PROGRESS_KEY, nextScreenNest, writeFirstRunProgress, type Fir
 
 vi.mock("../lib/analytics", () => ({ track: () => {} }));
 
-import { WelcomeScreen, putOnboardingState } from "./WelcomeScreen";
+import { OtherToolPanel, WelcomeScreen, putOnboardingState } from "./WelcomeScreen";
 
 const base: OnboardingState = {
   enabled: true,
@@ -98,6 +98,34 @@ describe("the welcome screen, final flow", () => {
     expect(html).toContain('data-testid="welcome-screen"');
     expect(html).toContain('data-testid="welcome-skip"');
     expect(html).toContain('data-testid="welcome-done"');
+  });
+});
+
+describe("one AI tool's panel in the connect step", () => {
+  const panel = (id: string, over: Partial<OnboardingState> = {}) =>
+    renderToStaticMarkup(
+      <QueryClientProvider client={new QueryClient()}>
+        <OtherToolPanel id={id} state={{ ...base, nest: nest(new Date().toISOString()), ...over }} onManageKeys={() => {}} />
+      </QueryClientProvider>,
+    );
+
+  it("EX-24 keeps a coding agent's key steps, and the button that makes a key, folded under the sign-in steps", () => {
+    const [steps, fallback] = panel("codex").split('data-testid="other-tool-key-codex"');
+    expect(steps).toContain("codex mcp add contextnest");
+    expect(steps).not.toContain("Create an API key");
+    expect(fallback).toContain("Use an API key instead.");
+    expect(fallback).toContain("https://nest.promptowl.ai/nests/n1/mcp");
+    expect(fallback).toContain("Create an API key");
+    expect(panel("chatgpt")).not.toContain("other-tool-key-");
+  });
+  it("EX-25 EX-26 offers a key up front when sign-in is off, and none in open mode", () => {
+    const keyed = panel("codex", { mcp_oauth_enabled: false });
+    expect(keyed).toContain("Create an API key");
+    expect(keyed).not.toContain("other-tool-key-");
+    expect(panel("codex", { open_mode: true })).not.toContain("API key");
+  });
+  it("EX-27 waits for a read from the tool that is open", () => {
+    expect(panel("antigravity")).toContain('data-testid="connection-antigravity"');
   });
 });
 

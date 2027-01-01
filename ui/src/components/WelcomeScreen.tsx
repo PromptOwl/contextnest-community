@@ -457,7 +457,7 @@ function FactCard({
 }
 
 /** One AI tool's guided screen: its steps on this server, the key steps as a fallback, and the connect proof. */
-function OtherToolPanel({ id, state, onManageKeys }: { id: string; state: OnboardingState; onManageKeys: () => void }) {
+export function OtherToolPanel({ id, state, onManageKeys }: { id: string; state: OnboardingState; onManageKeys: () => void }) {
   const nest = state.nest!;
   const tool = aiTool(id);
   const s = toolSteps(id, {
