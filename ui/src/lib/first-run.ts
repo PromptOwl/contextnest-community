@@ -247,7 +247,7 @@ export interface ConnectorContext {
 export function claudeConnectorSteps(ctx: ConnectorContext): string {
   const where = [
     "1. In Claude, open **Plugins** in the sidebar and filter to **Connectors**. Click **+ Add** → **Add custom connector**. If the menu shows **Custom**, hover **Custom** → **Web**.",
-    "   On Team and Enterprise plans, ask an **Owner** to add it under **Organization settings → Connectors**; then find it under **Plugins → Connectors**.",
+    "   On Team and Enterprise plans, ask an **Owner** or **Primary Owner** to add it under **Organization settings → Connectors → Add → Custom → Web**; members then find it under **Plugins → Connectors** and click **Connect**.",
   ];
   if (ctx.openMode) {
     return [...where, `2. Enter the name \`ContextNest\` and paste \`${ctx.nestMcpUrl}\`. Choose no authentication.`, "3. Click **Add**."].join("\n");

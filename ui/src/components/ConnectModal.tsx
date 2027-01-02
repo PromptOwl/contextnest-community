@@ -551,8 +551,11 @@ export function ConnectModal({
                 <div className="space-y-2">
                   <p className="text-sm">
                     <strong>Claude connector</strong> (claude.ai, Claude Desktop
-                    or Cowork): <em>Settings → Connectors → Add custom
-                    connector</em>, and paste this URL.
+                    or Cowork): in Claude, open <em>Plugins → Connectors → + Add → Add custom connector</em>,
+                    and paste this URL. If the menu shows <em>Custom</em>, hover <em>Custom → Web</em>.
+                    On Team and Enterprise plans, an Owner or Primary Owner adds
+                    it under <em>Organization settings → Connectors → Add → Custom → Web</em>;
+                    members then find it under <em>Plugins → Connectors</em> and click <em>Connect</em>.
                   </p>
                   {/* With sign-in on, the nest's deep link (Email a nest §5.9):
                       the same address the welcome email gives. */}

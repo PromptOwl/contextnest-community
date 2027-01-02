@@ -149,13 +149,13 @@ export const HARNESSES: Harness[] = [
     id: "claude-desktop",
     name: "Claude (claude.ai and Claude Desktop)",
     kind: "chat",
-    where: "Customize → Connectors → Add custom connector",
+    where: "Plugins → Connectors → Add custom connector",
     open: "https://claude.ai/customize/connectors",
     docs: "https://claude.com/docs/connectors/custom/remote-mcp",
     support: "header",
     body: (ctx, mcp) =>
       renderBody(
-        "1. Open **Customize → Connectors** and click **Add custom connector**. On Team and Enterprise plans an Owner adds it once under **Organization settings → Connectors → Add → Custom → Web**; members then find it under **Customize → Connectors** and click **Connect**.",
+        "1. In Claude, open **Plugins** in the sidebar and filter to **Connectors**. Click **+ Add** → **Add custom connector**. If the menu shows **Custom**, hover **Custom** → **Web**. On Team and Enterprise plans, an **Owner** or **Primary Owner** adds it once under **Organization settings → Connectors → Add → Custom → Web**; members then find it under **Plugins → Connectors** and click **Connect**.",
         `2. Set the MCP server URL to \`${mcp}\`.`,
         ctx.openMode
           ? "3. For **Authentication**, choose **No sign-in** — this server needs no credential."

@@ -277,7 +277,7 @@ export function nestSetupPrompt(
     "         something between you and the server is blocking this — a sandbox or network egress",
     "         policy. Either nothing answered, or a gateway answered instead of ContextNest.",
     "         Do not retry and do not tunnel around it. This one is mine to fix, not yours: ask me",
-    "         to add ContextNest as a custom connector in my client (Settings → Connectors), which",
+    "         to add ContextNest as a custom connector in my client (in Claude: Plugins → Connectors), which",
     "         is dialled server-side and is not subject to your egress rules.",
     "",
     "WHAT YOU CAN DO — if step 1 returned 503 this server is unlicensed: read it as above, and",
