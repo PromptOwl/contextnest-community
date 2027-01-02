@@ -208,6 +208,12 @@ test.describe('First-run onboarding: the final flow', { tag: ['@regression', '@a
       await expect(claude).not.toContainText('Customize');
       await page.getByTestId('welcome-tool-chatgpt').click();
       await expect(page.getByTestId('other-tool-chatgpt')).toBeVisible();
+      await expect(claude).toHaveCount(0);
+      await page.getByTestId('welcome-tool-codex').click();
+      await expect(page.getByTestId('other-tool-codex')).toContainText('codex mcp add contextnest');
+      await page.getByTestId('welcome-tool-antigravity').click();
+      await expect(page.getByTestId('other-tool-antigravity')).toContainText('MCP Servers');
+      await expect(page.getByTestId('other-tool-codex')).toHaveCount(0);
       await step(page, 'connect').getByRole('button', { name: 'Continue' }).click();
 
       // 8. Invite a reviewer.
